@@ -28,6 +28,8 @@ pub const have_crawler = build_options.crawler;
 pub const crawl = if (have_crawler) @import("connectors/crawl.zig") else struct {};
 /// The Internet Archive metadata connector shares the crawler's HTTP client.
 pub const archive = if (have_crawler) @import("connectors/archive.zig") else struct {};
+/// Pages of chosen sites as Common Crawl archived them (network, like the crawler).
+pub const commoncrawl = if (have_crawler) @import("connectors/commoncrawl.zig") else struct {};
 /// Copies a shared source of another dksearch node (network, like the crawler).
 pub const peer = if (have_crawler) @import("connectors/peer.zig") else struct {};
 
@@ -36,7 +38,7 @@ pub const kinds = blk: {
     var k: []const []const u8 = &.{ files.kind, gutenberg.kind, zim.kind, dump.kind };
     if (have_wikipedia) k = k ++ &[_][]const u8{wikipedia.kind};
     if (have_feeds) k = k ++ &[_][]const u8{feeds.kind};
-    if (have_crawler) k = k ++ &[_][]const u8{ crawl.kind, archive.kind, peer.kind };
+    if (have_crawler) k = k ++ &[_][]const u8{ crawl.kind, archive.kind, peer.kind, commoncrawl.kind };
     break :blk k;
 };
 
@@ -45,7 +47,7 @@ pub const kinds_text = blk: {
     var t: []const u8 = "files, gutenberg, zim, dump";
     if (have_wikipedia) t = t ++ ", wikipedia";
     if (have_feeds) t = t ++ ", feeds";
-    if (have_crawler) t = t ++ ", crawl, archive, peer";
+    if (have_crawler) t = t ++ ", crawl, archive, peer, commoncrawl";
     break :blk t;
 };
 
@@ -68,6 +70,7 @@ pub const Instance = union(enum) {
     crawl: if (have_crawler) crawl.CrawlConnector else Absent,
     archive: if (have_crawler) archive.ArchiveConnector else Absent,
     peer: if (have_crawler) peer.PeerConnector else Absent,
+    commoncrawl: if (have_crawler) commoncrawl.CommonCrawlConnector else Absent,
 
     pub fn deinit(self: *Instance) void {
         switch (self.*) {
@@ -94,6 +97,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
     if (have_crawler and std.mem.eql(u8, source.kind, "crawl")) return crawl.validate(source, diag);
     if (have_crawler and std.mem.eql(u8, source.kind, "archive")) return archive.validate(source, diag);
     if (have_crawler and std.mem.eql(u8, source.kind, "peer")) return peer.validate(source, diag);
+    if (have_crawler and std.mem.eql(u8, source.kind, "commoncrawl")) return commoncrawl.validate(source, diag);
     var kbuf: [128]u8 = undefined;
     diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].kind", .{source.name}) catch "kind", "unknown connector kind \"{s}\" (this build has: {s})", .{ source.kind, kinds_text });
     return error.InvalidValue;
@@ -117,6 +121,7 @@ pub fn create(gpa: Allocator, io: Io, source: config.Source) Allocator.Error!Ins
     if (have_crawler and std.mem.eql(u8, source.kind, "crawl")) return .{ .crawl = try crawl.CrawlConnector.init(gpa, io, source) };
     if (have_crawler and std.mem.eql(u8, source.kind, "archive")) return .{ .archive = try archive.ArchiveConnector.init(gpa, io, source) };
     if (have_crawler and std.mem.eql(u8, source.kind, "peer")) return .{ .peer = try peer.PeerConnector.init(gpa, io, source) };
+    if (have_crawler and std.mem.eql(u8, source.kind, "commoncrawl")) return .{ .commoncrawl = try commoncrawl.CommonCrawlConnector.init(gpa, io, source) };
     unreachable; // `validate` rejects unknown kinds
 }
 

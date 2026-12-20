@@ -204,6 +204,17 @@ pub const DumpConnector = struct {
         };
     }
 
+    /// Reads one gzip member holding WARC records, as fetched from a web archive by byte range.
+    pub fn readMember(self: *DumpConnector, sink: api.Sink, control: *api.Control, gz: []const u8) FileResult {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        var ctx: Ctx = .{ .conn = self, .sink = sink, .control = control, .rel = "", .file_arena = arena.allocator() };
+        var src: Io.Reader = .fixed(gz);
+        const win = arena.allocator().alloc(u8, std.compress.flate.max_window_len) catch return .out_of_memory;
+        var dec = std.compress.flate.Decompress.init(&src, .gzip, win);
+        return warcRecords(&ctx, &dec.reader);
+    }
+
     pub fn deinit(self: *DumpConnector) void {
         self.gpa.free(self.name);
         self.gpa.free(self.root);

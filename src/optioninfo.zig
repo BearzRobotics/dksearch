@@ -141,6 +141,19 @@ const archive = [_]Option{
     lang,
 };
 
+const commoncrawl = [_]Option{
+    .{ .key = "sites", .label = "Sites", .type = .text, .required = true, .placeholder = "example.org/*, *.example.net", .help = "Comma-separated: example.org (that page), example.org/docs/* (pages below) or *.example.org (the domain and its subdomains)." },
+    user_agent,
+    .{ .key = "collection", .label = "Crawl", .type = .text, .default = "latest", .placeholder = "CC-MAIN-2026-47", .help = "Which monthly crawl, or latest." },
+    .{ .key = "max_records", .label = "Most pages per run", .type = .number, .min = 1, .max = 1000000, .default = "1000", .help = "A safety limit: large sites have millions of pages." },
+    delay,
+    timeout,
+    .{ .key = "index_url", .label = "Index address", .type = .text, .default = "https://index.commoncrawl.org", .help = "For a mirror; no trailing slash." },
+    .{ .key = "data_url", .label = "Data address", .type = .text, .default = "https://data.commoncrawl.org", .help = "For a mirror; no trailing slash." },
+    ca,
+    lang,
+};
+
 /// The options of a kind, in the order the form shows them.
 pub fn forKind(kind: []const u8) []const Option {
     if (std.mem.eql(u8, kind, "files")) return &files;
@@ -152,6 +165,7 @@ pub fn forKind(kind: []const u8) []const Option {
     if (std.mem.eql(u8, kind, "crawl")) return &crawl;
     if (std.mem.eql(u8, kind, "archive")) return &archive;
     if (std.mem.eql(u8, kind, "peer")) return &peer;
+    if (std.mem.eql(u8, kind, "commoncrawl")) return &commoncrawl;
     return &.{};
 }
 
@@ -290,7 +304,7 @@ const FakeParams = struct {
 };
 
 test "every kind has fields, every key appears once, and required ones are marked" {
-    for ([_][]const u8{ "files", "gutenberg", "wikipedia", "zim", "dump", "feeds", "crawl", "archive", "peer" }) |k| {
+    for ([_][]const u8{ "files", "gutenberg", "wikipedia", "zim", "dump", "feeds", "crawl", "archive", "peer", "commoncrawl" }) |k| {
         const opts = forKind(k);
         try testing.expect(opts.len >= 3);
         var required: usize = 0;

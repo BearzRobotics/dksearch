@@ -568,6 +568,20 @@ Example:
     max_depth = 3
     max_pages = 500
 
+Kind `commoncrawl` indexes the pages of chosen sites as Common Crawl (https://commoncrawl.org) archived them. It asks the URL index which records hold those sites and fetches only those records, by byte range; the sites are not contacted. It uses the network and is used only when such a source is imported. Each page is a document with its archived address, title, text and capture date; pages not in UTF-8 are skipped. The index service is often busy (errors 502 to 504), so requests are repeated with growing waits, and an import can take several times the delay between requests would suggest. A stopped run goes on in the same crawl.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| sites | String | required | Comma-separated, at most 100: `example.org` (that page), `example.org/docs/*` (pages below) or `*.example.org` (the domain and its subdomains). |
+| user_agent | String | required | As for `crawl`. |
+| collection | String | latest | The monthly crawl, for example `CC-MAIN-2026-47`, or `latest`. |
+| max_records | Integer | 1000 | Most pages fetched in one run. |
+| delay_ms | Integer | 1000 | Milliseconds between requests. |
+| timeout_seconds | Integer | 30 | Deadline for one request; 60 suits the index. |
+| index_url, data_url | String | Common Crawl's | For a mirror; no trailing slash. |
+| ca_bundle | String | builtin | As for `crawl`. |
+| language | String | none | Language tag recorded for every page. |
+
 Kind `archive` indexes the metadata of Internet Archive items (title, creator, description, subjects, dates, license fields) for the items that match a search query. It does not download the items themselves, only what the Archive's search service says about them. It uses the Archive's "scrape" search interface, which pages through any number of results with a cursor, so a run can resume where it stopped. It waits `delay_ms` between requests, identifies itself with the user agent you set, gives every request a deadline and a size cap, and verifies HTTPS against the bundled certificates.
 
 | Key | Type | Default | Description |

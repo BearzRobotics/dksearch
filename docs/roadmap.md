@@ -51,7 +51,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | 5 | Test a source before importing | M | done (ADR 0088) |
 | 6 | Seed bank | L | done (ADR 0089) |
 | 7 | Configuration checks through the API, and reload | L | done (ADR 0090) |
-| 8 | Fetch chosen sites from Common Crawl | L | to do |
+| 8 | Fetch chosen sites from Common Crawl | L | done (ADR 0091) |
 | L1 | Legal: design of fields, section splitting, overlaps | M | done (ADR 0084) |
 | L2 | Legal: Harvard case law reader | M | done |
 | L3 | Legal: United States Code and GovInfo XML reader | L | done (ADR 0085) |
@@ -119,7 +119,7 @@ Today: `check-config` on the command line; the panel's own edits apply at once; 
 Done when a bad file leaves the running configuration untouched and says why.
 
 ### 8. Selective Common Crawl retrieval (L) — SPEC 4.1
-- [ ] Look up chosen sites in Common Crawl's URL index and fetch only those records. It uses the network, so it is opt-in like the crawler. Measure size and time on a few sites before going further.
+- [x] Look up chosen sites in Common Crawl's URL index and fetch only those records. It uses the network, so it is opt-in like the crawler. Measure size and time on a few sites before going further.
 
 ## Public legal collections (asked for by the owner, not in the specification)
 

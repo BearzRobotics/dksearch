@@ -155,6 +155,7 @@ test {
     _ = @import("fuzz.zig");
     if (connectors.have_crawler) _ = connectors.crawl;
     if (connectors.have_crawler) _ = connectors.archive;
+    if (connectors.have_crawler) _ = connectors.commoncrawl;
     if (connectors.have_crawler) _ = connectors.peer;
     _ = @import("sqlite.zig");
 }

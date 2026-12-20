@@ -106,3 +106,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0088 | Testing a source before importing from it |
 | 0089 | A seed bank over the seeds file |
 | 0090 | Checking the configuration through the API, and reload |
+| 0091 | Fetching chosen sites from Common Crawl |

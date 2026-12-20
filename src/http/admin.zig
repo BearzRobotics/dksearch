@@ -3852,6 +3852,13 @@ const kind_infos = [_]KindInfo{
         .template = "path = \"/data/wikipedia_en_all_maxi.zim\"   # the downloaded .zim file (change this)\n# url_base = \"http://localhost:8080/content/wikipedia_en_all_maxi/\"   # optional: makes each result link to a kiwix-serve\n",
     },
     .{
+        .kind = "commoncrawl",
+        .title = "Sites from Common Crawl",
+        .blurb = "Indexes the pages of chosen sites as Common Crawl archived them: only their records are downloaded, and the sites themselves are not contacted. Uses the network.",
+        .needs = "The sites, and a user agent naming you or your install.",
+        .template = "sites = \"example.org/*\"   # which sites (change this)\nuser_agent = \"mysearch/1.0 (+https://example.org/about)\"\nmax_records = 1000\n",
+    },
+    .{
         .kind = "peer",
         .title = "A copy of another node's source",
         .blurb = "Copies the documents of a source on another dksearch node into this one, so they are searchable here when that node is away. The other node's owner must share the source with your key.",
