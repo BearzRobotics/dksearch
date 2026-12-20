@@ -53,7 +53,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, home, search_page, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, home, search_page, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, saved_page, search_script, api_export, api_peers, api_health, style, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -70,6 +70,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/logout")) return .logout_action;
     if (std.mem.eql(u8, path, "/feedback")) return .feedback_action;
     if (std.mem.eql(u8, path, "/suggest")) return .suggest_action;
+    if (std.mem.eql(u8, path, "/saved")) return .saved_page;
     if (std.mem.eql(u8, path, "/api/v1/suggest")) return .api_suggest;
     if (std.mem.eql(u8, path, "/api/v1/similar")) return .api_similar;
     if (std.mem.eql(u8, path, "/api/v1/export")) return .api_export;
@@ -449,7 +450,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .logout_action or r == .feedback_action or r == .suggest_action) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .saved_page) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -525,6 +526,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .logout_action => try logoutAction(arena, services),
         .feedback_action => try feedbackAction(arena, services, method, caller),
         .suggest_action => try suggestAction(arena, services, method, caller),
+        .saved_page => try savedPage(arena, services, method, caller),
         .lock_action => try lockAction(arena, services, caller),
         .api_similar => try apiSimilar(arena, searcher, services, t.params),
         .api_export => try apiExport(arena, searcher, services, t.params),
@@ -1108,6 +1110,56 @@ fn feedbackAction(arena: Allocator, services: Services, method: http.Method, cal
     var resp = plain(.ok, "ok\n");
     resp.headers = headersWith(arena, &.{no_store});
     return resp;
+}
+
+/// `/saved`: the searches the owner kept. GET lists them; POST `s` (the query part of a search address) keeps one,
+/// with `do=remove` forgets it. For the owner signed in only.
+fn savedPage(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
+    const store = services.feedback orelse return htmlError(arena, .not_found, "Not found", "Searches cannot be saved on this server.");
+    if (!services.is_owner) return htmlError(arena, .forbidden, "Sign in", "Saved searches are the owner's: sign in first.");
+    if (method == .POST) {
+        const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
+        const t = query.parseTarget(arena, form_target) catch return plain(.bad_request, "the form could not be read\n");
+        const keep = !std.mem.eql(u8, t.params.get("do") orelse "", "remove");
+        store.setSaved(arena, t.params.get("s") orelse "", keep) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Invalid => plain(.bad_request, "that is not a search\n"),
+            error.TooBig => plain(.insufficient_storage, "too many saved searches\n"),
+            error.Io => plain(.service_unavailable, "the search could not be saved\n"),
+        };
+        return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = "/saved" }, no_store }) };
+    }
+    const list = store.saved(arena) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return htmlError(arena, .service_unavailable, "Error", "The saved searches could not be read."),
+    };
+    const items = try arena.alloc(html.Saved, list.len);
+    for (list, items) |qs, *item| {
+        var label: []const u8 = qs;
+        if (query.parseTarget(arena, try std.fmt.allocPrint(arena, "/?{s}", .{qs}))) |t| {
+            var text: std.ArrayList(u8) = .empty;
+            try text.appendSlice(arena, t.params.get("q") orelse "");
+            for (t.params.pairs) |p| if (!std.mem.eql(u8, p.name, "q") and p.value.len > 0) try text.print(arena, "  [{s}: {s}]", .{ p.name, p.value });
+            label = text.items;
+        } else |_| {}
+        item.* = .{ .query_string = qs, .label = label };
+    }
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    html.writeSaved(&aw.writer, items) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
+}
+
+/// The query part of the page's own address without the place in its results, to be saved.
+fn savable(arena: Allocator, target: []const u8) Allocator.Error![]const u8 {
+    const qs = if (std.mem.indexOfScalar(u8, target, '?')) |i| target[i + 1 ..] else return "";
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, qs, '&');
+    while (it.next()) |pair| {
+        if (std.mem.startsWith(u8, pair, "offset=") or std.mem.startsWith(u8, pair, "cursor=") or std.mem.endsWith(u8, pair, "=")) continue;
+        if (out.items.len > 0) try out.append(arena, '&');
+        try out.appendSlice(arena, pair);
+    }
+    return out.items;
 }
 
 /// `/suggest`: the owner says sites should have been among the results of a search (POST `q`, `url`: one address or several,
@@ -2579,6 +2631,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     }
     try applyFallback(arena, services, params, &form, shown.hits.len, q.offset);
     if (shown.hits.len == 0 and q.offset == 0) form.did_you_mean = try didYouMean(arena, searcher, q);
+    if (form.feedback) form.save = try savable(arena, services.request_target);
     var aw: std.Io.Writer.Allocating = .init(arena);
     html.writeResults(&aw.writer, form, shown, q.offset, if (gallery) gallery_page_size else html_page_size) catch return error.OutOfMemory;
     return htmlResponse(arena, .ok, aw.written());
@@ -4926,4 +4979,23 @@ test "byte ranges are read, and anything else is ignored" {
     try testing.expectEqual(@as(?u64, 500), byteRange("bytes=-500").?[1]);
     try testing.expectEqual(@as(?u64, 9), byteRange("bytes=2-9").?[1]);
     for ([_][]const u8{ "", "bytes=-", "bytes=a-", "bytes=1-2,4-5", "items=1-2", "bytes=99999999999999999999-" }) |bad| try testing.expect(byteRange(bad) == null);
+}
+
+test "a saved search is the owner's: kept from the results page, listed and removed" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store = dk.feedback.Store.init(testing.io, tmp.dir);
+    var owner: Services = .{ .feedback = &store };
+    owner.is_owner = true;
+    const anyone: Services = .{ .feedback = &store };
+    try testing.expectEqual(http.Status.forbidden, (try savedPage(a, anyone, .POST, .{ .body = "s=q%3Dbread" })).status);
+    try testing.expectEqualStrings("q=a+b&source=x", try savable(a, "/search?q=a+b&regex=&source=x&offset=20"));
+    try testing.expectEqual(http.Status.see_other, (try savedPage(a, owner, .POST, .{ .body = "s=q%3Da%2Bb%26source%3Dx" })).status);
+    const listed = (try savedPage(a, owner, .GET, .{})).body;
+    try testing.expect(std.mem.indexOf(u8, listed, "<a href=\"/search?q=a+b&amp;source=x\">a b  [source: x]</a>") != null);
+    _ = try savedPage(a, owner, .POST, .{ .body = "do=remove&s=q%3Da%2Bb%26source%3Dx" });
+    try testing.expectEqual(@as(usize, 0), (try store.saved(a)).len);
 }

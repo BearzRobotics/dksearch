@@ -138,6 +138,8 @@ pub const Form = struct {
     q: []const u8 = "",
     /// The owner is signed in and feedback is kept: the results carry good and bad buttons (added by search.js).
     feedback: bool = false,
+    /// The query part of this search's address, for the owner's "Save this search" button; empty: no button.
+    save: []const u8 = "",
     /// Words that recur in the titles of the results (`related.zig`): offered under the results as searches with the word added.
     related: []const []const u8 = &.{},
     /// Show the gallery through the thumbnail cache (`/thumb`) instead of the originals.
@@ -637,6 +639,11 @@ pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page
         }
         try w.writeAll("</p>\n");
     }
+    if (f.save.len > 0) {
+        try w.writeAll("<form class=\"saved\" method=\"post\" action=\"/saved\"><input type=\"hidden\" name=\"s\" value=\"");
+        try writeEscaped(w, f.save);
+        try w.writeAll("\"><button type=\"submit\">Save this search</button> <a href=\"/saved\">Saved searches</a></form>\n");
+    }
     if (f.feedback and f.q.len > 0 and !f.images) {
         try w.writeAll("<details class=\"suggest\"><summary>A site missing from these results?</summary><form class=\"suggest\" data-q=\"");
         try writeEscaped(w, f.q);
@@ -1012,6 +1019,27 @@ pub fn writeArticle(w: *Writer, title: []const u8, source: []const u8, body: []c
     try w.writeAll("</a></p>\n<div class=\"doctext rendered article\">");
     try w.writeAll(body);
     try w.writeAll("</div>\n<p><a href=\"/\">&larr; New search</a></p></main></body></html>\n");
+}
+
+pub const Saved = struct { query_string: []const u8, label: []const u8 };
+
+pub fn writeSaved(w: *Writer, items: []const Saved) Writer.Error!void {
+    try writeHead(w, "Saved searches");
+    try w.writeAll("<body>");
+    try writeTopBar(w, .all);
+    try w.writeAll("<main class=\"docpage\"><h2>Saved searches</h2>\n");
+    if (items.len == 0) try w.writeAll("<p class=\"muted\">None yet. Press <em>Save this search</em> under a page of results.</p>");
+    try w.writeAll("<ul class=\"saved-list\">");
+    for (items) |i| {
+        try w.writeAll("<li><a href=\"/search?");
+        try writeEscaped(w, i.query_string);
+        try w.writeAll("\">");
+        try writeEscaped(w, i.label);
+        try w.writeAll("</a> <form class=\"saved\" method=\"post\" action=\"/saved\"><input type=\"hidden\" name=\"do\" value=\"remove\"><input type=\"hidden\" name=\"s\" value=\"");
+        try writeEscaped(w, i.query_string);
+        try w.writeAll("\"><button type=\"submit\">Remove</button></form></li>");
+    }
+    try w.writeAll("</ul></main></body></html>\n");
 }
 
 /// The recording a document page plays.

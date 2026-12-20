@@ -453,3 +453,5 @@ p.tags a.tag:hover { text-decoration: underline; }
 .imgpage dl.photometa dd { margin: 0; overflow-wrap: anywhere; }
 .imgpage p.tags, .imgpage h3, .imgpage p, .imgpage section.similar { max-width: 60rem; margin-left: auto; margin-right: auto; }
 .player { display: block; width: 100%; max-width: 48rem; max-height: 70vh; margin: 0 0 1rem; }
+form.saved { display: inline-block; margin: .5rem 0; }
+.saved-list li { margin-bottom: .4rem; }

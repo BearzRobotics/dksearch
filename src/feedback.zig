@@ -16,6 +16,10 @@ pub const file_name = "feedback.jsonl";
 /// Sites the owner suggests: one address per line, the seeds file of a crawl source (`seeds_file`).
 pub const suggested_file = "suggested-sites.txt";
 pub const max_suggested_sites = 5000;
+/// Searches the owner asked to keep (docs/decisions/0099): the query part of each `/search?` address, one a line.
+/// Nothing is written unless the owner presses the button.
+pub const saved_file = "saved-searches.txt";
+pub const max_saved = 200;
 /// The file stops growing here (a mark is about a hundred bytes: this is a couple hundred thousand of them).
 pub const max_file_bytes: u64 = 32 * 1024 * 1024;
 pub const max_url_bytes = 2000;
@@ -29,6 +33,41 @@ pub const Store = struct {
 
     pub fn init(io: Io, dir: Io.Dir) Store {
         return .{ .io = io, .dir = dir };
+    }
+
+    /// The saved searches, oldest first.
+    pub fn saved(self: *Store, arena: Allocator) Error![]const []const u8 {
+        const text = self.dir.readFileAlloc(self.io, saved_file, arena, .limited(1024 * 1024)) catch |e| switch (e) {
+            error.FileNotFound => "",
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.Io,
+        };
+        var out: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.tokenizeAny(u8, text, "\r\n");
+        while (it.next()) |line| if (validSaved(line)) try out.append(arena, line);
+        return out.items;
+    }
+
+    /// Keeps (`keep`) or forgets the search `query_string`. Keeping one already there changes nothing.
+    pub fn setSaved(self: *Store, arena: Allocator, query_string: []const u8, keep: bool) Error!void {
+        if (!validSaved(query_string)) return error.Invalid;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var text: std.ArrayList(u8) = .empty;
+        var n: usize = 0;
+        for (try self.saved(arena)) |line| {
+            if (std.mem.eql(u8, line, query_string)) {
+                if (keep) return;
+                continue;
+            }
+            try text.print(arena, "{s}\n", .{line});
+            n += 1;
+        }
+        if (keep) {
+            if (n >= max_saved) return error.TooBig;
+            try text.print(arena, "{s}\n", .{query_string});
+        }
+        self.dir.writeFile(self.io, .{ .sub_path = saved_file, .data = text.items }) catch return error.Io;
     }
 
     /// Adds `url` to the suggested sites (the seeds file of a crawl source); false if it was already there.
@@ -102,11 +141,35 @@ pub fn validSiteUrl(url: []const u8) bool {
     return std.mem.indexOfScalar(u8, authority, '.') != null;
 }
 
+/// A query string as a browser writes one.
+fn validSaved(s: []const u8) bool {
+    if (s.len < 3 or s.len > max_url_bytes) return false;
+    for (s) |c| if (c <= 0x20 or c >= 0x7f or c == '"' or c == '<' or c == '>' or c == '#') return false;
+    return std.mem.startsWith(u8, s, "q=") or std.mem.indexOf(u8, s, "&q=") != null;
+}
+
 fn sameSeed(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(std.mem.trimEnd(u8, a, "/"), std.mem.trimEnd(u8, b, "/"));
 }
 
 const testing = std.testing;
+
+test "searches are kept once each and can be forgotten" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store = Store.init(testing.io, tmp.dir);
+    try testing.expectEqual(@as(usize, 0), (try store.saved(a)).len);
+    try store.setSaved(a, "q=kernel+scheduler&source=wiki", true);
+    try store.setSaved(a, "q=bread", true);
+    try store.setSaved(a, "q=bread", true);
+    try testing.expectEqual(@as(usize, 2), (try store.saved(a)).len);
+    try store.setSaved(a, "q=kernel+scheduler&source=wiki", false);
+    try testing.expectEqualStrings("q=bread", (try store.saved(a))[0]);
+    for ([_][]const u8{ "", "x=1", "q=a b", "q=a\nq=b", "q=<x>" }) |bad| try testing.expectError(error.Invalid, store.setSaved(a, bad, true));
+}
 
 test "marks are appended one to a line and checked" {
     var tmp = testing.tmpDir(.{});
