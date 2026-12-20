@@ -488,6 +488,8 @@ pub const Config = struct {
     safe_search: SafeSearch = .{},
     /// `[server] public_mode`: refuse to start with a configuration that gives the public more than intended.
     public_mode: bool = false,
+    /// `[server] statistics`: keep daily counts of searches (numbers only).
+    statistics: bool = false,
     images: Images = .{},
     ollama: ?Ollama = null,
     answers: Answers = .{},
@@ -560,9 +562,10 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
     errdefer cfg.arena.deinit();
     const a = cfg.arena.allocator();
 
-    cfg.server = try readListener(a, src, root, "server", &(server_keys ++ [_][]const u8{"public_mode"}), cfg.server, diag);
+    cfg.server = try readListener(a, src, root, "server", &(server_keys ++ [_][]const u8{ "public_mode", "statistics" }), cfg.server, diag);
     if (try subTable(src, root, "server", diag)) |st| {
         if (try optBool(src, "server", st, "public_mode", diag)) |b| cfg.public_mode = b;
+        if (try optBool(src, "server", st, "statistics", diag)) |b| cfg.statistics = b;
     }
     cfg.admin = try readListener(a, src, root, "admin", &admin_keys, cfg.admin, diag);
     if (try subTable(src, root, "admin", diag)) |t| {

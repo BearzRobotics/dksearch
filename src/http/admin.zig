@@ -68,6 +68,8 @@ pub const Options = struct {
     /// Add `Secure` to the session cookie (set when a proxy serves HTTPS).
     cookie_secure: bool = false,
     public_stats: *const server.Stats,
+    /// Daily counts of searches, when `[server] statistics` is on.
+    usage: ?*dk.usage.Store = null,
     admin_stats: *const server.Stats,
     /// Name of the index tokenizer, shown on the query-testing page.
     tokenizer: []const u8 = "unicode61",
@@ -3802,6 +3804,19 @@ fn writeDashboard(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot
     }
     try w.writeAll("</tbody></table></div>\n");
 
+    if (app.opts.usage) |u| {
+        var days: [30]dk.usage.Day = undefined;
+        const got = u.recent(&days);
+        try w.writeAll("<details><summary>Searches by day</summary><p class=\"muted\">Counts only, days in UTC; nothing about what was searched for is kept.</p><div class=\"tablewrap\"><table class=\"data\"><thead><tr><th>Day</th><th class=\"num\">Searches</th><th class=\"num\">Found nothing</th><th class=\"num\">Through the API</th></tr></thead><tbody>\n");
+        var i = got.len;
+        while (i > 0) {
+            i -= 1;
+            try w.writeAll("<tr><th>");
+            try html.writeDate(w, got[i].day * std.time.s_per_day);
+            try w.print("</th><td class=\"num\">{d}</td><td class=\"num\">{d}</td><td class=\"num\">{d}</td></tr>\n", .{ got[i].searches, got[i].nothing_found, got[i].api });
+        }
+        try w.writeAll("</tbody></table></div></details>\n");
+    }
     try w.writeAll("<details><summary>Traffic since start</summary><div class=\"tablewrap\"><table class=\"data\"><thead><tr><th></th><th class=\"num\">Requests</th><th class=\"num\">2xx</th><th class=\"num\">3xx</th><th class=\"num\">4xx</th><th class=\"num\">5xx</th><th class=\"num\">&le;10 ms</th><th class=\"num\">&le;50 ms</th><th class=\"num\">&le;250 ms</th><th class=\"num\">&le;1 s</th><th class=\"num\">slower</th><th class=\"num\">Refused busy</th><th class=\"num\">Timed out</th></tr></thead><tbody>\n");
     for ([_]struct { []const u8, *const server.Stats }{ .{ "Public", app.opts.public_stats }, .{ "Admin", app.opts.admin_stats } }) |row| {
         const c = App.counters(row.@"1");

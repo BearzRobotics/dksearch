@@ -73,6 +73,7 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
         .title = "Public server",
         .note = "The search page and API. Changing the address or port moves the server; make sure you can still reach it.",
         .fields = &.{
+            .{ .table = "server", .key = "statistics", .label = "Count searches", .type = .flag, .default = "false", .help = "Keep daily counts of searches, of those that found nothing and of API searches, shown on the Status page. Numbers only: nothing about what was searched for." },
             .{ .table = "server", .key = "address", .label = "Address", .type = .text, .placeholder = "127.0.0.1", .help = "The network address to listen on. 127.0.0.1 is this machine only." },
             .{ .table = "server", .key = "port", .label = "Port", .type = .number, .min = 1, .max = 65535, .help = "" },
             .{ .table = "server", .key = "max_connections", .label = "Most connections", .type = .number, .min = 1, .max = 65535, .default = "256", .help = "Extra connections are closed at once." },

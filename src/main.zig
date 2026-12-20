@@ -1416,6 +1416,21 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         }
         if (unlock_state) |*u| err(io, "safe search PIN: {s}", .{if (u.hasPin()) "set (visitors can unlock at /unlock)" else "not set (run `dksearch safesearch-pin`); safe search cannot be unlocked"});
     }
+    // Daily counts of searches, only when asked for.
+    var usage_dir: ?Io.Dir = if (cfg.statistics) Io.Dir.cwd().openDir(io, cfg.data_dir, .{}) catch null else null;
+    defer if (usage_dir) |*d| d.close(io);
+    var usage_store: ?*dk.usage.Store = null;
+    defer if (usage_store) |u| {
+        u.flush();
+        gpa.destroy(u);
+    };
+    if (usage_dir) |d| {
+        if (gpa.create(dk.usage.Store)) |u| {
+            u.* = .{ .io = io, .dir = d };
+            u.load(gpa);
+            usage_store = u;
+        } else |_| err(io, "out of memory: searches are not counted", .{});
+    }
     // The owner's password sign-in (`dksearch owner-password`, or the Access page of the administration interface).
     var owner_state: ?dk.owner.OwnerLogin = null;
     defer if (owner_state) |*o| o.deinit();
@@ -1658,6 +1673,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
             .session_max_ms = @as(u64, cfg.admin_options.session_max_hours) * 60 * 60 * 1000,
             .cookie_secure = cfg.admin_options.cookie_secure,
             .public_stats = &stats,
+            .usage = usage_store,
             .admin_stats = &admin_stats,
         });
         const admin_limits: dkhttp.server.Limits = .{
@@ -1764,7 +1780,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     defer source_stats.deinit();
     var retrieve_cache = dk.retrievecache.Cache.init(gpa, io, @as(usize, cfg.search.retrieve_cache_mb) * 1024 * 1024);
     defer retrieve_cache.deinit();
-    dkhttp.server.servePublic(gpa, io, &listener, searcher, .{ .owner = if (owner_state != null) &owner_state.? else null, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store }, if (public_log) |*l| l else null, limits, &stats, &stop_control) catch |e| {
+    dkhttp.server.servePublic(gpa, io, &listener, searcher, .{ .owner = if (owner_state != null) &owner_state.? else null, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .usage = usage_store, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store }, if (public_log) |*l| l else null, limits, &stats, &stop_control) catch |e| {
         err(io, "server stopped: {t}", .{e});
         result = exit_failure;
     };

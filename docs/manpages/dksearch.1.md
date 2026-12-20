@@ -392,6 +392,8 @@ Audio and video with `media = true`: files ending in `mp3`, `m4a`, `m4b`, `aac`,
 
 Original files with `serve_originals = true`: the viewer page of a document gets an "Open the original file" button (address `/doc/ID/file` on the search server). A file is read only from inside the source's `path` (symbolic links are resolved first, so a link cannot lead out of it), and only up to 64 MiB. PDFs and common images (PNG, JPEG, GIF, WebP, BMP) open in the browser; text, Markdown and HTML files are sent as plain text, never as a page; anything else, including SVG, is a download. Turn this on only for folders whose files anyone who can reach the search page may read. The setting is read when the server starts.
 
+Statistics: `[server] statistics = true` keeps, for each day, how many searches there were, how many found nothing and how many came through the API, in `statistics.txt` in the data directory (400 days), shown on the administration Status page. No words searched for, addresses or anything about the searcher are kept. It is off unless asked for, and read at start.
+
 Saved searches: the owner signed in has a *Save this search* button under results; `/saved` lists them, with their filters, and removes them. They are kept in `saved-searches.txt` in the data directory, at most 200. Nothing about any search is kept unless the button is pressed.
 
 Playing audio and video: with `serve_originals = true` (and `media = true`, so they are indexed) the document page of a recording has a player; `/doc/ID?t=90` starts 90 seconds in. The server hands the browser at most 4 MiB at a time, so the size of the file does not matter. Nothing is converted: the browser must be able to play the format.

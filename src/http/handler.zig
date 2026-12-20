@@ -133,6 +133,8 @@ pub const Services = struct {
     /// Where the owner's marks on results are kept (`feedback.jsonl`); null: no feedback buttons. And whether the request
     /// being answered is from the owner signed in (set per request).
     feedback: ?*dk.feedback.Store = null,
+    /// Daily counts of searches (`[server] statistics`); null: nothing is counted.
+    usage: ?*dk.usage.Store = null,
     is_owner: bool = false,
     safe: bool = false,
     /// Results of highly boosted sources first (`[search] trusted_first`, from `trusted_min_boost` percent); a request's
@@ -1476,6 +1478,8 @@ fn apiSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexse
         break :blk searcher.search(arena, q) catch |e| return searchFailure(arena, e, true);
     };
 
+    // A later page of the same search is not another search.
+    if (q.offset == 0 and q.after == null) countSearch(services, page.hits.len > 0, true);
     const local = try arena.alloc(dk.search.Hit, page.hits.len);
     for (page.hits, local) |h, *dst| dst.* = try withIdent(arena, services, h);
     const fed = try federate(arena, services, params, q, local);
@@ -1490,6 +1494,11 @@ fn apiSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexse
     else
         null;
     return jsonResponse(arena, .ok, ApiPage{ .next_cursor = next_cursor, .hits = hits, .has_more = page.has_more, .interpreted = page.interpreted, .ignored_words = page.ignored, .fuzzy = page.fuzzy, .peers = if (fed) |f| f.notes else null, .semantic = semantic, .external = ext_results, .external_status = ext_status });
+}
+
+fn countSearch(services: Services, found: bool, api: bool) void {
+    const u = services.usage orelse return;
+    u.count(std.Io.Clock.real.now(u.io).toSeconds(), found, api);
 }
 
 /// Whether a result belongs to a domain that must not be shown (the blocklist; with safe search, its ban lists too).
@@ -2631,6 +2640,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     }
     try applyFallback(arena, services, params, &form, shown.hits.len, q.offset);
     if (shown.hits.len == 0 and q.offset == 0) form.did_you_mean = try didYouMean(arena, searcher, q);
+    if (q.offset == 0) countSearch(services, shown.hits.len > 0, false);
     if (form.feedback) form.save = try savable(arena, services.request_target);
     var aw: std.Io.Writer.Allocating = .init(arena);
     html.writeResults(&aw.writer, form, shown, q.offset, if (gallery) gallery_page_size else html_page_size) catch return error.OutOfMemory;

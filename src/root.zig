@@ -5,6 +5,7 @@ pub const config = @import("config.zig");
 pub const document = @import("document.zig");
 pub const citations = @import("citations.zig");
 pub const connector = @import("connector.zig");
+pub const usage = @import("usage.zig");
 pub const storage = @import("storage.zig");
 pub const indexer = @import("indexer.zig");
 pub const memory = @import("memory.zig");
@@ -106,6 +107,7 @@ test {
     _ = reload;
     _ = legaldl;
     _ = citations;
+    _ = usage;
     _ = retrieve;
     _ = editdistance;
     _ = access;
