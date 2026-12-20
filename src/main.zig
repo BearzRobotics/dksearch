@@ -1477,7 +1477,8 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     for (cfg.sources) |src| {
         if (!std.mem.eql(u8, src.kind, "files") or !src.enabled) continue;
         if (!(src.optionBool("serve_originals") orelse false)) continue;
-        const base = src.optionString("path") orelse continue;
+        // For converted text the originals are what a result's address points at.
+        const base = src.optionString("converted_from") orelse src.optionString("path") orelse continue;
         origin_roots.append(gpa, .{ .connector = src.name, .base = base }) catch break;
     }
     // ZIM files are shown from the file itself unless a source says `serve_articles = false`.

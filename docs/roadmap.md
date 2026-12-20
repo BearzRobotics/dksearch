@@ -62,10 +62,10 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | L8 | Legal: download from the admin panel | L | done (ADR 0093) |
 | L9 | Legal: other states, one at a time | L | California and Texas done (ADRs 0095, 0096); others need their sources checked |
 | L10 | Legal: citation links between cases, statutes and regulations | L | done (ADR 0094) |
-| R1 | Library: inventory what needs Docling | S | to do |
-| R2 | Library: sample run and estimate | M | to do |
-| R3 | Library: resumable conversion script | M | to do |
-| R4 | Library: link converted files to originals, for page citations | M | to do |
+| R1 | Library: inventory what needs Docling | S | done (ADR 0097) |
+| R2 | Library: sample run and estimate | M | waiting: a Docling run needs the owner's yes |
+| R3 | Library: resumable conversion script | M | done (ADR 0097), tested with a stand-in converter |
+| R4 | Library: link converted files to originals, for page citations | M | done (ADR 0097) |
 | R5 | Library: decide where the index lives, measure its size | S | to do |
 | R6 | Library: check retrieval quality on real questions | M | to do |
 
@@ -144,10 +144,10 @@ Fetching United States and Michigan law from the admin panel, as ZIM files are f
 
 The goal: the documents under `/mnt/ebooks` that need converting are run through Docling, indexed, and offered to a RAG client through the retrieval API (ADR 0030). dksearch never starts Docling; a run is started with the owner, each time.
 
-- [ ] Inventory the library by type: what is read as it is (text, Markdown, HTML in archives, office files, ebooks, PDFs with a text layer), what needs Docling (scans, tables, several columns), what has a reader of its own (the legal collections above) and must not be converted.
+- [x] Inventory the library by type: what is read as it is (text, Markdown, HTML in archives, office files, ebooks, PDFs with a text layer), what needs Docling (scans, tables, several columns), what has a reader of its own (the legal collections above) and must not be converted.
 - [ ] A sample run: time, output size and quality for each kind of document, then an estimate for the whole.
-- [ ] A conversion script outside dksearch: Markdown with page breaks, into a separate folder, originals untouched, resumable, unchanged files skipped, failures listed.
-- [ ] Link each converted file to its original, so that a passage cites the book and the page.
+- [x] A conversion script outside dksearch: Markdown with page breaks, into a separate folder, originals untouched, resumable, unchanged files skipped, failures listed.
+- [x] Link each converted file to its original, so that a passage cites the book and the page.
 - [ ] Decide where the index lives and measure its size before the full run.
 - [ ] Check retrieval quality on real questions, with and without semantic search.
 

@@ -37,7 +37,7 @@ pub const kind = "files";
 pub const default_max_file_bytes: u32 = 4 * 1024 * 1024;
 pub const hard_max_file_bytes: u32 = 64 * 1024 * 1024;
 const checkpoint_every = 100;
-const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images" };
+const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "converted_from" };
 
 /// Checks a source's options without touching the filesystem.
 pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!void {
@@ -117,6 +117,19 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             },
         }
     }
+    if (source.option("converted_from")) |v| {
+        const key = std.fmt.bufPrint(&kbuf, "source[{s}].converted_from", .{source.name}) catch "converted_from";
+        switch (v) {
+            .string => |p| if (p.len == 0 or p[0] != '/') {
+                diag.set("", key, "must be an absolute path: the folder the files under path were converted from", .{});
+                return error.InvalidValue;
+            },
+            else => {
+                diag.set("", key, "expected string", .{});
+                return error.WrongType;
+            },
+        }
+    }
     if (source.option("language")) |v| {
         const key = std.fmt.bufPrint(&kbuf, "source[{s}].language", .{source.name}) catch "language";
         switch (v) {
@@ -168,6 +181,9 @@ pub const FilesConnector = struct {
     /// its EXIF description and camera data, and a perceptual fingerprint for finding the same picture again. Nothing is
     /// stored of the picture itself; the original is shown from its file when `serve_originals` is on.
     images: bool,
+    /// `converted_from`: `path` holds Markdown made from the files under this folder (docs/decisions/0097), so
+    /// `a/b.pdf.md` stands for `a/b.pdf` there.
+    converted_from: ?[]const u8 = null,
     /// Subtitle and lyrics files of this run, found next to their media (set by `run`).
     sidecars: SidecarMap = .empty,
     /// Backs the checkpoint handed back in an `Outcome`.
@@ -180,7 +196,10 @@ pub const FilesConnector = struct {
         const root = try gpa.dupe(u8, source.optionString("path").?);
         errdefer gpa.free(root);
         const language = if (source.optionString("language")) |l| try gpa.dupe(u8, l) else null;
+        errdefer if (language) |l| gpa.free(l);
+        const converted_from = if (source.optionString("converted_from")) |p| try gpa.dupe(u8, std.mem.trimEnd(u8, p, "/")) else null;
         return .{
+            .converted_from = converted_from,
             .gpa = gpa,
             .io = io,
             .name = name,
@@ -203,6 +222,7 @@ pub const FilesConnector = struct {
         self.gpa.free(self.name);
         self.gpa.free(self.root);
         if (self.language) |l| self.gpa.free(l);
+        if (self.converted_from) |p| self.gpa.free(p);
         self.checkpoint_buf.deinit(self.gpa);
         self.* = undefined;
     }
@@ -446,6 +466,25 @@ pub const FilesConnector = struct {
                 .extra = extras.items,
             } };
         }
+        // A conversion whose original is where it was is that original's text: its address and name are cited.
+        if (is_md) if (self.converted_from) |from| {
+            const original = rel[0 .. rel.len - ".md".len];
+            const abs = std.fs.path.join(arena, &.{ from, original }) catch return .out_of_memory;
+            const found = Io.Dir.cwd().statFile(io, abs, .{}) catch null;
+            if (found) |o| if (o.kind == .file and std.fs.path.extension(original).len > 0) {
+                return .{ .document = .{
+                    .connector = self.name,
+                    .source_id = rel,
+                    .canonical_url = fileUrl(arena, from, original) catch return .out_of_memory,
+                    .title = std.fs.path.stem(original),
+                    .text = text,
+                    .language = self.language,
+                    .content_type = "text/markdown",
+                    .modified_at = mtime_s,
+                    .extra = fileSizeExtra(arena, o.size) catch return .out_of_memory,
+                } };
+            };
+        };
         return .{ .document = .{
             .connector = self.name,
             .source_id = rel,
@@ -1001,6 +1040,33 @@ const state_sqlite = @import("../state_sqlite.zig");
 
 fn src(opts: []const config.Option) config.Source {
     return .{ .name = "notes", .kind = "files", .options = opts };
+}
+
+test "converted files stand for their originals" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(testing.io, "lib/a");
+    try tmp.dir.createDirPath(testing.io, "md/a");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "lib/a/The Book.pdf", .data = "%PDF" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "md/a/The Book.pdf.md", .data = "# Junk heading\nfirst\n<!-- page break -->\nsecond\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "md/a/own.md", .data = "# Own notes\ntext\n" });
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const md = try std.fmt.allocPrint(a, "{s}/md", .{base});
+    const lib = try std.fmt.allocPrint(a, "{s}/lib", .{base});
+    var c = try FilesConnector.init(testing.allocator, testing.io, src(&.{ .{ .key = "path", .value = .{ .string = md } }, .{ .key = "converted_from", .value = .{ .string = lib } } }));
+    defer c.deinit();
+    var dir = try Io.Dir.cwd().openDir(testing.io, md, .{});
+    defer dir.close(testing.io);
+    const book = c.readOne(a, testing.io, dir, md, "a/The Book.pdf.md").document;
+    try testing.expectEqualStrings("The Book", book.title.?);
+    try testing.expect(std.mem.endsWith(u8, book.canonical_url.?, "/lib/a/The%20Book.pdf"));
+    try testing.expectEqualStrings("a/The Book.pdf.md", book.source_id);
+    const own = c.readOne(a, testing.io, dir, md, "a/own.md").document;
+    try testing.expectEqualStrings("Own notes", own.title.?);
+    try testing.expect(std.mem.endsWith(u8, own.canonical_url.?, "/md/a/own.md"));
 }
 
 test "validate: pdf_text and serve_originals are booleans" {

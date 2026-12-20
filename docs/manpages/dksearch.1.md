@@ -376,6 +376,7 @@ Kind `files` indexes `.txt` and `.md` files (and `.pdf` files with `pdf_text`; e
 | pdf_workers | Integer | 4 | How many **pdftotext** programs run at once, 1-32, a few files ahead of the one being indexed. Raise it for a large library (a few below the number of CPU cores); each worker can hold up to `max_file_bytes` of text. The results are the same for any value. |
 | max_pdf_bytes | Integer | 536870912 | Largest PDF file accepted, 1-8589934592 (8 GiB); larger ones are skipped. The file is read by **pdftotext** itself, so this is not memory held by dksearch, only a bound on what one file may cost. |
 | pdf_timeout_seconds | Integer | 120 | How long **pdftotext** may take on one PDF, 1-3600. A file that takes longer is refused. Raise it for very large books. |
+| converted_from | String | none | `path` holds Markdown converted from the files under this folder: `a/b.pdf.md` takes the address and name of `a/b.pdf` there, so a passage cites the original (with its page, from the `<!-- page break -->` lines), and `serve_originals` serves it. See `tools/library/`. |
 | serve_originals | Boolean | false | Let the document viewer offer the original file of each document from this source, so the browser can open it. See below. |
 
 
