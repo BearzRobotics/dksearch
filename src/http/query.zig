@@ -210,3 +210,24 @@ test "random request targets never crash the parser" {
         _ = t.params.get("q");
     }
 }
+
+fn formOne(_: void, smith: *std.testing.Smith) anyerror!void {
+    var buf: [2048]u8 = undefined;
+    const text = buf[0..smith.slice(&buf)];
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    if (parseTarget(a, text)) |t| {
+        _ = t.params.get("q");
+    } else |_| {}
+    if (parseForm(a, text, 1024)) |p| {
+        try std.testing.expect(text.len <= 1024);
+        _ = try p.all(a, "source");
+    } else |_| {}
+}
+
+test "fuzz: request targets and posted forms are read or refused" {
+    // Seeds as the fuzzer encodes an input: a length, then the bytes.
+    const seeds = [_][]const u8{ "\x1a\x00\x00\x00/search?q=a+b%20c&source=x", "\x10\x00\x00\x00a=1&b=%ff%zz&=&c" };
+    try std.testing.fuzz({}, formOne, .{ .corpus = &seeds });
+}

@@ -165,7 +165,7 @@ The goal: the documents under `/mnt/ebooks` that need converting are run through
 - Other languages: question words, word forms and the language-of-address list are English only.
 
 **Engineering**
-- More fuzz targets: the zip reader (office files, EPUB), the HTTP request head and forms, the importers (export file, ZIM), the blocklist parser; a routine for running them; the "corrupted coverage file" message that ends a Zig 0.17.1 fuzz report.
+- Fuzz targets and the routine for running them: done (ADR 0070). The "corrupted coverage file" message that ends a Zig 0.17.1 fuzz report remains, harmless.
 - Big files: `admin.zig`, `handler.zig`, `crawl.zig` and `index_sqlite.zig` are 3,000 to 5,000 lines each, much of it tests; split when touching them.
 - The test suite takes several minutes, mostly writing to a slow disk (see "Build and test cache on a fast disk" in the manual).
 

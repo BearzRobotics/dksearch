@@ -25,6 +25,15 @@ const domainlist = @import("domainlist.zig");
 const docmeta = @import("docmeta.zig");
 const document = @import("document.zig");
 const config = @import("config.zig");
+const ziparchive = @import("ziparchive.zig");
+const zim = @import("connectors/zim.zig");
+const exportfile = @import("exportfile.zig");
+const citations = @import("citations.zig");
+const texas = @import("connectors/dump/texas.zig");
+const mcl = @import("connectors/dump/mcl.zig");
+const cap = @import("connectors/dump/cap.zig");
+const uslaw = @import("connectors/dump/uslaw.zig");
+const csv = @import("csv.zig");
 
 /// The bytes the fuzzer chose, at most `buf.len`.
 fn bytes(smith: *testing.Smith, buf: []u8) []u8 {
@@ -262,5 +271,135 @@ test "fuzz: a configuration file is accepted or refused, and nothing leaks eithe
         seed("[storage]\ndata_dir = \"/tmp/x\"\n[search]\nper_domain = 3\ntitle_weight = 100\n"),
         seed("[storage]\ndata_dir = \"/tmp/x\"\n[[source]]\nname = \"a\"\nkind = \"crawl\"\nseeds_file = \"/s.txt\"\nuser_agent = \"t/1 (+https://e.org)\"\n"),
         seed("[storage\ndata_dir = = \"\n"),
+    });
+}
+
+// ----------------------------------------------------------------------------------------- archives, forms, imports
+
+/// The fuzzer's bytes as a file, for the readers that want one.
+fn asFile(tmp: *testing.TmpDir, data: []const u8) !std.Io.File {
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "f", .data = data });
+    return tmp.dir.openFile(testing.io, "f", .{});
+}
+
+fn zipOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [8192]u8 = undefined;
+    const data = bytes(smith, &buf);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var file = try asFile(&tmp, data);
+    defer file.close(testing.io);
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var archive: ziparchive.Archive = undefined;
+    archive.open(ar.allocator(), testing.io, file) catch return;
+    for (archive.entries) |e| {
+        const part = archive.readEntry(ar.allocator(), e, 1 << 16) catch continue;
+        try testing.expect(part.len <= 1 << 16);
+    }
+}
+
+test "fuzz: a damaged ZIP is refused, and no part is larger than asked" {
+    try run(zipOne, &.{ seed(@embedFile("testdata/office/sample.docx")), seed("PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00") });
+}
+
+fn zimOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [8192]u8 = undefined;
+    const data = bytes(smith, &buf);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var file = try asFile(&tmp, data);
+    defer file.close(testing.io);
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const z = zim.Zim.open(ar.allocator(), testing.io, file) catch return;
+    const entry_buf = try ar.allocator().create([zim.max_entry_read]u8);
+    var i: u32 = 0;
+    while (i < 64) : (i += 1) {
+        const e = z.readEntry(i, entry_buf) orelse continue;
+        const content = z.readContent(ar.allocator(), testing.allocator, e, 1 << 16) catch continue;
+        try testing.expect(content.len <= 1 << 16);
+    }
+    _ = z.find('C', "a");
+}
+
+test "fuzz: a damaged ZIM file is refused, never a crash" {
+    try run(zimOne, &.{seed("ZIM\x04\x06\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")});
+}
+
+fn exportOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [2048]u8 = undefined;
+    const text = bytes(smith, &buf);
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    if (exportfile.decode(a, text)) |r| try testing.expect(r.id.len == 32) else |_| {}
+}
+
+test "fuzz: a line of an export file is read or refused" {
+    try run(exportOne, &.{
+        seed("{\"id\":\"0123456789abcdef0123456789abcdef\",\"text\":\"t\"}"),
+    });
+}
+
+fn blockTomlOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [2048]u8 = undefined;
+    const text = bytes(smith, &buf);
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var set: domainlist.Set = .{};
+    var visited: std.ArrayList([]const u8) = .empty;
+    var failed: []const u8 = "";
+    // With no folder, a file that names others has none to read.
+    domainlist.loadToml(testing.io, ar.allocator(), &set, text, null, 0, &visited, &failed) catch return;
+    _ = set.matches("a.example.org");
+}
+
+test "fuzz: a safe-search list file is read or refused" {
+    try run(blockTomlOne, &.{seed("[block]\ndomains = [\"example.org\"]\nhashes = []\n")});
+}
+
+// ------------------------------------------------------------------------------------------------------ legal files
+
+const Doc = document.Document;
+
+/// Takes what the legal readers give and checks it is whole.
+const LawCheck = struct {
+    pub fn document(_: LawCheck, d: Doc) uslaw.Step {
+        if (d.source_id.len == 0 or d.title == null) @panic("a document without an identifier or title");
+        return .ok;
+    }
+    pub fn tooLarge(_: LawCheck, _: []const u8) void {}
+};
+
+fn lawOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [4096]u8 = undefined;
+    const text = bytes(smith, &buf);
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var found: citations.Found = .{ .arena = a };
+    try found.scan(text);
+    try testing.expect(found.seen.count() <= citations.max_cites);
+    _ = uslaw.Reader(LawCheck).run(testing.allocator, .{}, "x.xml", text, 2048) catch {};
+    _ = mcl.run(testing.allocator, LawCheck{}, text, null, 2048) catch {};
+    if (std.unicode.utf8ValidateSlice(text)) _ = texas.run(testing.allocator, LawCheck{}, "pe.1.v2.htm", text, 2048) catch {};
+    if (cap.parse(a, text, null, "0001-01")) |d| try testing.expect(d.source_id.len > 0) else |_| {}
+    var reader = csv.Reader.init(text, .{});
+    var rows: usize = 0;
+    while (reader.next(a) catch null) |_| {
+        rows += 1;
+        try testing.expect(rows <= text.len + 1);
+    }
+}
+
+test "fuzz: the legal readers, citations and CSV never crash" {
+    try run(lawOne, &.{
+        seed("<uscDoc><main><section identifier=\"/us/usc/t1/s2\"><num>2</num><content>40 CFR 60.1 <ref href=\"/us/usc/t42/s1\">x</ref></content></section></main></uscDoc>"),
+        seed("<MCLChapterInfo><MCLDocumentInfoCollection><MCLSectionInfo><MCLNumber>1.1</MCLNumber><BodyText>b</BodyText></MCLSectionInfo></MCLDocumentInfoCollection></MCLChapterInfo>"),
+        seed("<p class=\"center\">PENAL CODE</p><p class=\"left\"><a href=\"https://statutes.capitol.texas.gov/x#1.1\" style=\"font-weight:bold;\">Sec. 1.1.  T.</a> body</p>"),
+        seed("{\"name\":\"A v. B\",\"citations\":[{\"type\":\"official\",\"cite\":\"1 Mich. 1\"}],\"casebody\":{\"opinions\":[{\"text\":\"t\"}]}}"),
+        seed("a,\"b\nc\",d\n410 U.S. 113 MCL 750.81"),
+        seed("<p cCODE</p><p class=\"left\">"),
     });
 }

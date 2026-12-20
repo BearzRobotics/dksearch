@@ -12,4 +12,8 @@ Two bugs of today (an integer underflow in the word-forms stemmer, found by an o
 
 ## Consequences
 
-New parsers of outside input get a target with a few lines. The report of Zig 0.17.1 ends with "corrupted coverage file ... pcs_len was zero" because the HTTP test binary has no fuzz target; it does not mean nothing ran. The zip reader, the HTTP request head and the importers are not fuzzed yet.
+New parsers of outside input get a target with a few lines. The report of Zig 0.17.1 ends with "corrupted coverage file ... pcs_len was zero" because the HTTP test binary has no fuzz target; it does not mean nothing ran. Added on 2026-12-20: the ZIP reader, ZIM files, export lines, safe-search list files, request targets and posted forms (in `src/http/query.zig`, which is a module of its own), and the legal readers with citations and CSV. The run at 100,000 found a crash in the Texas reader (a paragraph tag that never closes), fixed; a run at 300,000 then found nothing. The head of an HTTP request is parsed by Zig's standard library and is not fuzzed here.
+
+## Routine
+
+After adding or changing a reader of outside input, and before a release: `zig build test --fuzz=300K` (about five minutes). On a crash the input is in `.zig-cache/f/crash`; add it as a seed or a test case with the fix.

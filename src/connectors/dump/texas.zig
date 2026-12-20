@@ -22,7 +22,8 @@ const Kind = union(enum) { section: Heading, heading: []const u8, text };
 fn kindOf(a: Allocator, chunk: []const u8, preamble: bool) Allocator.Error!Kind {
     const open = std.mem.indexOfScalar(u8, chunk, '>') orelse return .text;
     const tag = chunk[0..open];
-    const end = std.mem.indexOf(u8, chunk, "</p>") orelse chunk.len;
+    // After the tag: in a damaged file the first `>` may be the one of `</p>`.
+    const end = std.mem.indexOfPos(u8, chunk, open + 1, "</p>") orelse chunk.len;
     if (std.mem.indexOf(u8, tag, "class=\"center\"") != null) {
         if (end <= open) return .text;
         const words = try plain(a, chunk[open + 1 .. end]);
@@ -245,6 +246,8 @@ test "the sections of a chapter, the headings over them, and a number that stand
     try testing.expect(std.mem.indexOf(u8, d[1].text.?, "SUBCHAPTER A") == null);
     try testing.expectEqualStrings("Civil Practice and Remedies Code", try titleCase(a, "CIVIL PRACTICE AND REMEDIES CODE"));
     try testing.expect(!wanted("pe.22_old.htm"));
+    // A paragraph whose tag never closes (found by the fuzzer).
+    try testing.expectEqual(@as(usize, 0), try run(testing.allocator, sink, "pe.1.htm", "<p cCODE</p>", 1 << 20));
 
     // Headings without bold, a centred line of a form inside a section, and another version of a chapter.
     docs.clearRetainingCapacity();
