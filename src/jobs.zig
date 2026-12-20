@@ -26,6 +26,7 @@ const events = @import("events.zig");
 const rebuild = @import("rebuild.zig");
 const sourcestore = @import("sourcestore.zig");
 const kiwix = @import("kiwix.zig");
+const legaldl = @import("legaldl.zig");
 const ollama = @import("ollama.zig");
 const sourceedit = @import("sourceedit.zig");
 const embed = @import("embed.zig");
@@ -56,6 +57,8 @@ pub const Options = struct {
     backup_dir: ?[]const u8 = null,
     /// Where ZIM files downloaded from the Kiwix library go. Null turns downloads off.
     zim_dir: ?[]const u8 = null,
+    legal_dir: ?[]const u8 = null,
+    legal_options: legaldl.Options = .{},
     /// The Ollama server (`[ollama] url`, or the default address) that `model_pull` talks to.
     ollama_url: []const u8 = "http://127.0.0.1:11434",
     /// The configuration file, so that a downloaded ZIM file can be added as a source (null: it is not).
@@ -83,6 +86,10 @@ pub const Op = enum {
     rebuild,
     /// Download a ZIM file from the Kiwix library into `zim_dir`.
     download,
+    /// List what a legal collection holds (the collection is the argument).
+    legal_list,
+    /// Download the files of a saved list into `legal_dir`.
+    legal_fetch,
     /// Pull a model into the local Ollama (the model name is the argument).
     model_pull,
     /// Make the vectors of semantic search for every document that has none yet.
@@ -355,6 +362,11 @@ pub const Manager = struct {
         return self.begin(op, arg, null);
     }
 
+    /// Lists a legal collection, or downloads the files of its saved list.
+    pub fn startLegal(self: *Manager, spec: []const u8, fetch_files: bool) StartError!void {
+        return self.begin(if (fetch_files) .legal_fetch else .legal_list, spec, null);
+    }
+
     /// Starts downloading a ZIM file in the background. It does not touch the data files, so it takes
     /// no writer lock, but only one background task runs at a time.
     pub fn startDownload(self: *Manager, d: Download) StartError!void {
@@ -408,6 +420,11 @@ pub const Manager = struct {
             .backup => if (self.opts.backup_dir == null) return error.NotConfigured,
             .check, .rebuild => {},
             .download => source.name = arg orelse return error.BadArgument,
+            .legal_list, .legal_fetch => {
+                if (self.opts.legal_dir == null) return error.NotConfigured;
+                source.name = arg orelse return error.BadArgument;
+                if (!legaldl.validSpec(source.name)) return error.BadArgument;
+            },
             .model_pull => source.name = arg orelse return error.BadArgument,
             .embed => source.name = arg orelse return error.BadArgument,
         }
@@ -419,7 +436,7 @@ pub const Manager = struct {
         // The lock is taken here, so a conflict is reported to the caller,
         // and handed to the task, which releases it when the run ends.
         var lock: ?maintenance.WriterLock = null;
-        if (op != .download and op != .model_pull and op != .embed) {
+        if (op != .download and op != .model_pull and op != .embed and op != .legal_list and op != .legal_fetch) {
             var dir = Io.Dir.cwd().openDir(self.io, self.opts.data_dir, .{}) catch return error.DataDirUnavailable;
             defer dir.close(self.io);
             lock = maintenance.WriterLock.acquire(self.io, dir, "write.lock") catch |e| return switch (e) {
@@ -578,6 +595,42 @@ pub const Manager = struct {
         }
     };
 
+    fn runLegal(self: *Manager, spec: []const u8, fetch_files: bool, control: *connector.Control, out: *Outcome) void {
+        const dir = self.opts.legal_dir orelse return self.fail(out, "no folder for legal collections is configured ([admin] legal_dir)");
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        if (!fetch_files) {
+            const p = legaldl.plan(self.gpa, self.io, arena, spec, control, self.opts.legal_options) catch |e| return self.legalFailed(out, e);
+            legaldl.savePlan(self.io, arena, dir, p) catch |e| return self.legalFailed(out, e);
+            out.state = .completed;
+            out.submitted = p.items.len;
+            return self.summaryPrint(out, "Listed: {d} files, {d} MB{s}. Nothing was downloaded yet.", .{ p.items.len, p.bytes / (1024 * 1024), if (p.unknown > 0) " plus files whose size is not published" else "" });
+        }
+        const p = (legaldl.loadPlan(self.io, arena, dir, spec) catch return self.fail(out, "out of memory")) orelse return self.fail(out, "list the collection first");
+        const r = legaldl.download(self.gpa, self.io, p, dir, control, self.opts.legal_options) catch |e| return self.legalFailed(out, e);
+        out.state = .completed;
+        out.submitted = r.fetched;
+        out.rejected = r.failed;
+        self.summaryPrint(out, "{d} files fetched ({d} MB), {d} already there, {d} failed. They are in {s}; add them as a source to search them.", .{ r.fetched, r.bytes / (1024 * 1024), r.skipped, r.failed, dir });
+    }
+
+    fn legalFailed(self: *Manager, out: *Outcome, e: legaldl.Error) void {
+        switch (e) {
+            error.Cancelled => {
+                out.state = .cancelled;
+                self.summaryPrint(out, "Stopped. Finished files stay, and downloading again continues the part-fetched one.", .{});
+            },
+            error.NoSpace => self.fail(out, "not enough room on the disk (5 GB is kept free)"),
+            error.BadListing => self.fail(out, "the publisher's listing could not be understood"),
+            error.Network => self.fail(out, "network problem; downloading again continues where it left off"),
+            error.NotAvailable => self.fail(out, "this build has no network support (-Dcrawler)"),
+            error.UnknownCollection => self.fail(out, "unknown collection"),
+            error.Io => self.fail(out, "cannot write in the folder"),
+            error.OutOfMemory => self.fail(out, "out of memory"),
+        }
+    }
+
     fn runDownload(self: *Manager, d: *OwnedDownload, control: *connector.Control, out: *Outcome) void {
         const dir = self.opts.zim_dir orelse return self.fail(out, "no ZIM folder is configured ([admin] zim_dir)");
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
@@ -722,6 +775,8 @@ pub const Manager = struct {
             .remove => runRemove(self, source.name, control, &outcome),
             .rebuild => runRebuild(self, control, &outcome),
             .download => runDownload(self, dl.?, control, &outcome),
+            .legal_list => runLegal(self, source.name, false, control, &outcome),
+            .legal_fetch => runLegal(self, source.name, true, control, &outcome),
             .model_pull => runPull(self, source.name, control, &outcome),
             .embed => runEmbed(self, control, &outcome),
         }
@@ -733,7 +788,7 @@ pub const Manager = struct {
     }
 
     fn noteOutcome(io: Io, op: Op, name: []const u8, o: Outcome) void {
-        const area: events.Area = if (op == .import or op == .download) .import else .maintenance;
+        const area: events.Area = if (op == .import or op == .download or op == .legal_list or op == .legal_fetch) .import else .maintenance;
         const space: []const u8 = if (name.len > 0) " " else "";
         switch (o.state) {
             .failed => events.add(io, .@"error", area, "{s}{s}{s} failed: {s}", .{ @tagName(op), space, name, o.failure orelse "no reason was given" }),

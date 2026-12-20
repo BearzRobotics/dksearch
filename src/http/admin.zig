@@ -172,7 +172,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/seeds", "/actions/seeds", "/actions/config-check", "/actions/config-reload", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/api/v1/admin/seeds", "/api/v1/admin/seeds/export", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/legal", "/actions/legal", "/seeds", "/actions/seeds", "/actions/config-check", "/actions/config-reload", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/api/v1/admin/seeds", "/api/v1/admin/seeds/export", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -180,7 +180,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, action_config_check, action_config_reload, api_config_check, api_config_reload, seeds_page, action_seeds, api_seeds, api_seeds_export, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, legal_page, action_legal, action_config_check, action_config_reload, api_config_check, api_config_reload, seeds_page, action_seeds, api_seeds, api_seeds_export, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
@@ -196,6 +196,8 @@ pub const App = struct {
             .{ "/actions/sources", .action_sources },
             .{ "/actions/source-test", .action_source_test },
             .{ "/seeds", .seeds_page },
+            .{ "/legal", .legal_page },
+            .{ "/actions/legal", .action_legal },
             .{ "/actions/config-check", .action_config_check },
             .{ "/actions/config-reload", .action_config_reload },
             .{ "/api/v1/admin/config/check", .api_config_check },
@@ -285,7 +287,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_seeds or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_legal or route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_seeds or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -315,6 +317,8 @@ pub const App = struct {
             .action_maintenance => self.startOperation(arena, req, auth, false),
             .action_source_test => self.testSource(arena, req, auth, csrf, false),
             .seeds_page => self.pageSeeds(arena, csrf, t.params),
+            .legal_page => self.pageLegal(arena, csrf),
+            .action_legal => self.legalAction(arena, req, auth),
             .action_config_check => self.configAction(arena, req, auth, false, false),
             .action_config_reload => self.configAction(arena, req, auth, false, true),
             .api_config_check => self.configAction(arena, req, auth, true, false),
@@ -479,6 +483,67 @@ pub const App = struct {
         writeSourceTest(w, name, report) catch return error.OutOfMemory;
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    // ----------------------------------------------------- legal collections
+
+    fn pageLegal(self: *App, arena: Allocator, csrf: ?[]const u8) error{OutOfMemory}!Response {
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Legal collections", csrf, "legal") catch return error.OutOfMemory;
+        self.writeLegal(arena, w, csrf) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    fn writeLegal(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
+        try w.writeAll("<p class=\"muted\">United States and Michigan law from its publishers. <strong>List</strong> asks what a collection holds and how big it is; nothing is downloaded until you press <strong>Download</strong>. Most publishers give no checksums, so files are checked by size and first bytes.</p>");
+        const dir = (if (self.opts.jobs) |m| m.opts.legal_dir else null) orelse {
+            try w.writeAll("<p class=\"notice\">Not set up: turn on <code>actions</code> and set <code>legal_dir</code> (the Legal collections folder on the Settings page), then restart.</p>");
+            return;
+        };
+        try w.writeAll("<p>Folder: <code>");
+        try html.writeEscaped(w, dir);
+        try w.writeAll("</code></p><table><thead><tr><th>Collection</th><th>Files</th><th>Size</th><th></th></tr></thead><tbody>");
+        if (try self.opts.jobs.?.lastResult(arena)) |l| if (l.op == .legal_list or l.op == .legal_fetch) {
+            try w.writeAll("<p class=\"notice\">");
+            try html.writeEscaped(w, l.source);
+            try w.writeAll(": ");
+            try html.writeEscaped(w, l.failure orelse l.summary orelse "");
+            try w.writeAll("</p>");
+        };
+        const plans = try dk.legaldl.savedPlans(self.io, arena, dir);
+        for (plans) |p| {
+            try w.writeAll("<tr><td><code>");
+            try html.writeEscaped(w, p.collection);
+            try w.print("</code></td><td>{d}</td><td>{d} MB{s}</td><td>", .{ p.items.len, p.bytes / (1024 * 1024), if (p.unknown > 0) " and files of unpublished size" else "" });
+            if (csrf) |token| {
+                try writeLegalButton(w, token, p.collection, "fetch", "Download");
+                try writeLegalButton(w, token, p.collection, "list", "List again");
+            }
+            try w.writeAll("</td></tr>");
+        }
+        try w.writeAll("</tbody></table>");
+        const token = csrf orelse return;
+        try w.writeAll("<section class=\"card\"><h2>List a collection</h2><p class=\"muted\"><code>uscode</code> (the U.S. Code), <code>michigan</code> (Compiled Laws), <code>govinfo:ECFR</code>, <code>govinfo:CFR:2025</code>, <code>govinfo:FR:2025</code>, <code>govinfo:PLAW</code>, <code>govinfo:COMPS</code>, <code>govinfo:STATUTE</code>, <code>cap:mich</code> (any Caselaw Access Project reporter), <code>courtlistener</code> (opinions; over 60 GB).</p><form action=\"/actions/legal\" method=\"post\">");
+        try w.print("<input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"op\" value=\"list\"><input type=\"text\" name=\"collection\" aria-label=\"Collection\" required> <button type=\"submit\">List</button></form></section>", .{token});
+        try w.writeAll("<p class=\"muted\">Progress is on the <a href=\"/jobs\">Jobs</a> page; the last result shows here.</p>");
+    }
+
+    fn legalAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const spec = std.mem.trim(u8, params.get("collection") orelse "", " ");
+        self.opts.jobs.?.startLegal(spec, std.mem.eql(u8, params.get("op") orelse "", "fetch")) catch |e| return actionFailure(arena, false, switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NotConfigured => .{ .status = .conflict, .code = "not_configured", .message = "set [admin] legal_dir first" },
+            error.BadArgument => .{ .status = .bad_request, .code = "unknown_collection", .message = "there is no such collection" },
+            error.AlreadyRunning => .{ .status = .conflict, .code = "busy", .message = "something else is running; try again when it is done" },
+            else => .{ .status = .internal_server_error, .code = "cannot_start", .message = "it could not be started" },
+        });
+        return redirect(arena, "/jobs", null);
     }
 
     // ------------------------------------------------- checking and reloading
@@ -3337,6 +3402,7 @@ const nav_items = [_]struct { []const u8, []const u8, []const u8, []const u8, []
     .{ "sources", "/sources", "Sources", "Library", "database" },
     .{ "zim", "/zim", "ZIM files", "Library", "book" },
     .{ "seeds", "/seeds", "Seed bank", "Library", "database" },
+    .{ "legal", "/legal", "Legal collections", "Library", "database" },
     .{ "crawl", "/crawl", "Crawl report", "Library", "activity" },
     .{ "settings", "/settings", "Settings", "Search", "sliders" },
     .{ "safesearch", "/safesearch", "Safe search", "Search", "shield" },
@@ -3565,10 +3631,12 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
         .remove => try w.writeAll("Removing "),
         .rebuild => try w.writeAll("Rebuilding the search index"),
         .download => try w.writeAll("Downloading "),
+        .legal_list => try w.writeAll("Listing "),
+        .legal_fetch => try w.writeAll("Downloading "),
         .model_pull => try w.writeAll("Pulling the model "),
         .embed => try w.writeAll("Making vectors for semantic search"),
     }
-    if (c.op == .import or c.op == .remove or c.op == .download or c.op == .model_pull) {
+    if (c.op == .import or c.op == .remove or c.op == .download or c.op == .legal_list or c.op == .legal_fetch or c.op == .model_pull) {
         try w.writeAll("<strong>");
         try html.writeEscaped(w, c.source);
         try w.writeAll("</strong>");
@@ -4127,6 +4195,8 @@ fn opTitle(op: dk.jobs.Op) []const u8 {
         .remove => "Removal",
         .rebuild => "Index rebuild",
         .download => "Download",
+        .legal_list => "Listing of a legal collection",
+        .legal_fetch => "Legal download",
         .model_pull => "Model pull",
         .embed => "Making vectors",
     };
@@ -4313,6 +4383,12 @@ fn writeSeedButton(w: *Io.Writer, token: []const u8, source: []const u8, url: []
     try w.print("\"><input type=\"hidden\" name=\"enabled\" value=\"{s}\"><button type=\"submit\" class=\"btn secondary\">{s}</button></form> ", .{ enabled, label });
 }
 
+fn writeLegalButton(w: *Io.Writer, token: []const u8, collection: []const u8, op: []const u8, label: []const u8) Io.Writer.Error!void {
+    try w.print("<form class=\"inline\" action=\"/actions/legal\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"op\" value=\"{s}\"><input type=\"hidden\" name=\"collection\" value=\"", .{ token, op });
+    try html.writeEscaped(w, collection);
+    try w.print("\"><button type=\"submit\" class=\"btn secondary\">{s}</button></form> ", .{label});
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -4390,6 +4466,28 @@ test "checking and reloading the configuration: a bad file changes nothing" {
     const needs = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
     try testing.expectEqual(http.Status.conflict, needs.status);
     try testing.expectEqualStrings("new", store.snapshot()[0].name);
+}
+
+test "legal collections: the page needs a folder, and only known names are started" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.enableJobs();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const auth = try f.bearer(a);
+    const off = try f.call(a, .GET, "/legal", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, off.body, "Not set up") != null);
+    try testing.expectEqual(http.Status.conflict, (try f.call(a, .POST, "/actions/legal", .{ .auth = auth, .body = "op=list&collection=uscode" })).status);
+    var pb: [160]u8 = undefined;
+    f.manager.opts.legal_dir = try std.fmt.bufPrint(&pb, ".zig-cache/tmp/{s}/legal", .{f.tmp.sub_path});
+    try testing.expectEqual(http.Status.bad_request, (try f.call(a, .POST, "/actions/legal", .{ .auth = auth, .body = "op=list&collection=nonsense" })).status);
+    // Nothing listed yet, so there is nothing to download and the job says so without using the network.
+    _ = try f.call(a, .POST, "/actions/legal", .{ .auth = auth, .body = "op=fetch&collection=uscode" });
+    try f.waitIdle();
+    const last = (try f.manager.lastResult(a)).?;
+    try testing.expectEqualStrings("list the collection first", last.failure.?);
 }
 
 const Fixture = struct {

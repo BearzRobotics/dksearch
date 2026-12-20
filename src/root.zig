@@ -23,6 +23,7 @@ pub const ziparchive = @import("ziparchive.zig");
 pub const kiwix = @import("kiwix.zig");
 pub const lexicon = @import("lexicon.zig");
 pub const events = @import("events.zig");
+pub const legaldl = @import("legaldl.zig");
 pub const reload = @import("reload.zig");
 pub const scheduler = @import("scheduler.zig");
 pub const seedbank = @import("seedbank.zig");
@@ -102,6 +103,7 @@ test {
     _ = sourcetest;
     _ = seedbank;
     _ = reload;
+    _ = legaldl;
     _ = retrieve;
     _ = editdistance;
     _ = access;

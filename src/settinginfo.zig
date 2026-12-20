@@ -88,6 +88,7 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
             .{ .table = "admin", .key = "session_idle_minutes", .label = "Sign out after idle (minutes)", .type = .number, .min = 1, .max = 10080, .default = "30", .help = "" },
             .{ .table = "admin", .key = "session_max_hours", .label = "Longest session (hours)", .type = .number, .min = 1, .max = 720, .default = "8", .help = "" },
             .{ .table = "admin", .key = "cookie_secure", .label = "Secure cookie", .type = .flag, .default = "false", .help = "Turn on when a proxy serves this panel over HTTPS." },
+            .{ .table = "admin", .key = "legal_dir", .label = "Legal collections folder", .type = .text, .placeholder = "/srv/legal", .help = "Where the Legal collections page may download to. Empty: downloads from there are off." },
             .{ .table = "admin", .key = "backup_dir", .label = "Backup folder", .type = .text, .placeholder = "/var/backups/dksearch", .help = "Where the Maintenance page may write backups. Empty: backups from here are off." },
         },
     },

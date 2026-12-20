@@ -334,6 +334,25 @@ fn run(init: std.process.Init) u8 {
         return removeCmd(io, gpa, config_path.?, source orelse return usageError(io, "remove needs a SOURCE name"), yes);
     }
 
+    if (eq(first, "fetch-legal")) {
+        var dir: ?[]const u8 = null;
+        var spec: ?[]const u8 = null;
+        var yes = false;
+        while (args.next()) |a| {
+            if (eq(a, "--dir")) {
+                dir = args.next() orelse return usageError(io, "--dir needs a DIR");
+            } else if (std.mem.startsWith(u8, a, "--dir=")) {
+                dir = a["--dir=".len..];
+            } else if (eq(a, "--yes")) {
+                yes = true;
+            } else if (spec == null and !std.mem.startsWith(u8, a, "-")) {
+                spec = a;
+            } else return usageError(io, "fetch-legal takes --dir DIR, one COLLECTION and --yes");
+        }
+        if (dir == null) return usageError(io, "fetch-legal needs --dir DIR");
+        return fetchLegalCmd(io, gpa, dir.?, spec orelse return usageError(io, "fetch-legal needs a COLLECTION"), yes);
+    }
+
     if (eq(first, "test-source")) {
         var config_path: ?[]const u8 = null;
         var source: ?[]const u8 = null;
@@ -1592,6 +1611,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
                 .sources = cfg.sources,
                 .backup_dir = cfg.admin_options.backup_dir,
                 .zim_dir = cfg.admin_options.zim_dir,
+                .legal_dir = cfg.admin_options.legal_dir,
                 .config_path = config_path,
                 .ollama_url = if (cfg.ollama) |o| o.url else dk.ollama.default_url,
                 .embeddings = if (cfg.embeddings != null) .{ .settings = embed_settings_for_jobs, .vectors_path = vec_path_for_jobs } else null,
@@ -2300,6 +2320,37 @@ fn buildDomainLists(io: Io, la: std.mem.Allocator, cfg: dk.config.Config, announ
         if (cfg.safe_search.enabled) err(io, "safe search is on for visitors: {d} domains hidden unless unlocked; {d} banned for everyone ({d} demoted)", .{ lists.safe.count(), lists.blocked.count(), lists.demoted.count() }) else if (!lists.blocked.isEmpty() or !lists.demoted.isEmpty()) err(io, "domain lists: {d} blocked, {d} demoted", .{ lists.blocked.count(), lists.demoted.count() });
     }
     return lists;
+}
+
+/// Lists a legal collection and, with `--yes`, downloads it.
+fn fetchLegalCmd(io: Io, gpa: std.mem.Allocator, dir: []const u8, spec: []const u8, yes: bool) u8 {
+    if (!dk.legaldl.validSpec(spec)) {
+        err(io, "unknown collection \"{s}\" (uscode, michigan, courtlistener, govinfo:NAME[:YEAR] or cap:REPORTER)", .{spec});
+        return exit_usage;
+    }
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var control: dk.connector.Control = .{};
+    const plan = dk.legaldl.plan(gpa, io, arena, spec, &control, .{}) catch |e| {
+        err(io, "cannot list {s}: {t}", .{ spec, e });
+        return exit_io;
+    };
+    dk.legaldl.savePlan(io, arena, dir, plan) catch |e| {
+        err(io, "cannot write in {s}: {t}", .{ dir, e });
+        return exit_io;
+    };
+    out(io, "{s}: {d} files, {d} MB{s}\n", .{ spec, plan.items.len, plan.bytes / (1024 * 1024), if (plan.unknown > 0) " plus files whose size is not published" else "" });
+    if (!yes) {
+        out(io, "Nothing was downloaded. Run again with --yes to fetch into {s}.\n", .{dir});
+        return exit_ok;
+    }
+    const r = dk.legaldl.download(gpa, io, plan, dir, &control, .{}) catch |e| {
+        err(io, "download stopped: {t}; running again continues", .{e});
+        return exit_io;
+    };
+    out(io, "{d} fetched ({d} MB), {d} already there, {d} failed\n", .{ r.fetched, r.bytes / (1024 * 1024), r.skipped, r.failed });
+    return if (r.failed == 0) exit_ok else exit_io;
 }
 
 /// Shows what a source would give, storing nothing. Exit status 0 when it gives documents.

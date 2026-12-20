@@ -179,6 +179,18 @@ pub const commands = [_]Command{
         ,
     },
     .{
+        .name = "fetch-legal",
+        .synopsis = "fetch-legal --dir DIR COLLECTION [--yes]",
+        .summary = "Download a public legal collection",
+        .detail =
+        \\COLLECTION is uscode, michigan, courtlistener, govinfo:NAME[:YEAR] (ECFR,
+        \\CFR, COMPS, PLAW, FR, STATUTE) or cap:REPORTER. Without --yes it only lists
+        \\the files and their size. With --yes it downloads them into DIR, continuing
+        \\what was interrupted and skipping what is there.
+        \\
+        ,
+    },
+    .{
         .name = "test-source",
         .synopsis = "test-source --config FILE SOURCE",
         .summary = "Show what a source would give, storing nothing",

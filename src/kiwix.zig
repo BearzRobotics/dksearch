@@ -436,7 +436,7 @@ pub fn fetchText(gpa: Allocator, io: Io, arena: Allocator, url: []const u8, max_
 }
 
 /// `location` against `base` (an absolute address or an absolute path).
-fn resolveLocation(arena: Allocator, base: []const u8, location: []const u8) Allocator.Error![]const u8 {
+pub fn resolveLocation(arena: Allocator, base: []const u8, location: []const u8) Allocator.Error![]const u8 {
     if (std.mem.indexOf(u8, location, "://") != null) return arena.dupe(u8, location);
     const scheme_end = (std.mem.indexOf(u8, base, "://") orelse return arena.dupe(u8, location)) + 3;
     const host_end = std.mem.indexOfScalarPos(u8, base, scheme_end, '/') orelse base.len;
@@ -444,9 +444,9 @@ fn resolveLocation(arena: Allocator, base: []const u8, location: []const u8) All
     return std.fmt.allocPrint(arena, "{s}/{s}", .{ base[0..host_end], location });
 }
 
-const Activity = struct { last_ns: std.atomic.Value(i64) = .init(0) };
+pub const Activity = struct { last_ns: std.atomic.Value(i64) = .init(0) };
 
-fn nowNs(io: Io) i64 {
+pub fn nowNs(io: Io) i64 {
     return @intCast(Io.Timestamp.now(io, .awake).nanoseconds);
 }
 

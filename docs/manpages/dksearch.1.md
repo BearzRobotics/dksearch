@@ -14,6 +14,7 @@ dksearch - self-hosted search engine: import documents, serve a search index ove
 
     dksearch rebuild [--config FILE]
     dksearch test-source --config FILE SOURCE
+    dksearch fetch-legal --dir DIR COLLECTION [--yes]
 
     dksearch repair [--config FILE] [--dry-run | --audit-languages]
 
@@ -96,6 +97,12 @@ test-source
 Show what a source would give without storing anything: its connector runs, stops after 5 documents or 30 seconds, and the documents, what was skipped and why, and any problem (a wrong path, format or setting) are printed. A crawl source asks its sites for a few pages of its seeds. Exit status 0 when it gives documents, 4 when not. The Sources page of the administration interface has the same as a **Test** button.
 
 Usage: dksearch test-source --config FILE SOURCE
+
+fetch-legal
+
+Download a public legal collection into DIR: `uscode`, `michigan`, `courtlistener`, `govinfo:NAME[:YEAR]` (ECFR, CFR, COMPS, PLAW, FR, STATUTE) or `cap:REPORTER`. Without `--yes` only the number and size of the files are shown. With it they are fetched one at a time, continuing an interrupted file and skipping what is there; 5 GB of disk stays free. The publishers give no checksums, which `downloads.jsonl` in DIR records. The Legal collections page of the administration interface does the same into `[admin] legal_dir`.
+
+Usage: dksearch fetch-legal --dir DIR COLLECTION [--yes]
 
 rebuild
 
@@ -309,6 +316,7 @@ Configuration keys
 | admin.actions | Boolean | false | Let the administration interface start and cancel imports of configured sources, run the maintenance operations check, backup, rebuild and remove-source (never restore, which replaces files the server is using), and add, edit, enable, disable and delete sources by rewriting the `[[source]]` tables of the configuration file (the server must have been started with `--config`; the file is validated as a whole first, the previous version is kept as `FILE.bak`, and the change takes effect at once without a restart). Off: the interface is strictly read-only. |
 | admin.backup_dir | String | none | A folder you control where the administration interface may write backups (a new `dksearch-DATE` subfolder per backup, holding `state.db` and `content.db`). Unset: backups from the interface are off (the `backup` command works regardless). The interface never writes anywhere else, and there is no way to give it another path. |
 | admin.zim_dir | String | none | A folder you control where the administration interface may download ZIM files from the Kiwix library (ZIM files page: search, confirm, download; verified against the library's SHA-256 before it gets its name; interrupted downloads continue). Unset: downloads are off. Needs `admin.actions`. Add the file afterwards as a source of kind `zim`. Before a download the page shows the free space in the folder, and a file that does not fit (its size, less what is already fetched, plus 256 MiB to spare) is refused with the numbers. When the file is verified and the server has a configuration file it can edit, the file is added as a `zim` source named after it (`wikipedia_en_all_maxi_2026-01.zim` becomes `wikipedia-en-all-maxi`, numbered if taken) and applies at once; importing it is still a separate step you start. |
+| admin.legal_dir | String | none | A folder the Legal collections page may download to (see `fetch-legal`). Without it downloads from the interface are off. |
 
 
 The **ZIM files** page of the administration interface browses the Kiwix library like the Kiwix desktop application: filters for language (with names and counts) and category, pictures (any, with pictures, text only), videos and sort order (newest, title, smallest, largest; within the page shown), then a confirmation that shows the free space before the download. Nothing is asked of the library until Show is pressed. Links to library.kiwix.org, the plain download listing and the form for adding a file already in the folder are always shown, and are all that is shown when the library cannot be reached.
