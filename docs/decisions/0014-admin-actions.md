@@ -2,6 +2,7 @@
 
 - Status: Accepted (2026-11-14), within the maintainer's standing request to continue Milestone 4; opt-in and reversible
 - Date: 2026-11-14
+- Rebuild from the web was added by 0086.
 
 ## Context
 

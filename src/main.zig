@@ -1839,7 +1839,7 @@ fn rebuildCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     defer index.close();
 
     const stats = dk.rebuild.rebuild(gpa, index.indexer(), content.store(), state.documents()) catch |e| {
-        err(io, "rebuild failed: {t}. The index may be partial; run rebuild again", .{e});
+        err(io, "rebuild failed: {t}. The index is as it was before", .{e});
         return exit_io;
     };
     out(io, "index rebuilt: {d} documents indexed, {d} without retained text (skipped), {d} unreadable\n", .{ stats.reindexed, stats.unrecoverable, stats.failed });

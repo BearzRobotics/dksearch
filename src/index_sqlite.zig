@@ -575,6 +575,12 @@ pub const SqliteIndex = struct {
         return @intCast(st.colInt(0));
     }
 
+    /// Folds the write-ahead log back into the database and empties it, as far as readers allow. A rebuild leaves
+    /// a log as large as the index.
+    pub fn truncateLog(self: *SqliteIndex) void {
+        self.exec("PRAGMA wal_checkpoint(TRUNCATE)") catch {};
+    }
+
     // ------------------------------------------------------------ writes
 
     // Each operation is a SAVEPOINT, which is a plain transaction when used

@@ -475,7 +475,7 @@ pub const App = struct {
             .refused => |r| return r,
         };
         const op_text = params.get("op") orelse "";
-        const op: dk.jobs.Op = if (std.mem.eql(u8, op_text, "check")) .check else if (std.mem.eql(u8, op_text, "backup")) .backup else if (std.mem.eql(u8, op_text, "remove")) .remove else return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be check, backup or remove" });
+        const op: dk.jobs.Op = if (std.mem.eql(u8, op_text, "check")) .check else if (std.mem.eql(u8, op_text, "backup")) .backup else if (std.mem.eql(u8, op_text, "remove")) .remove else if (std.mem.eql(u8, op_text, "rebuild")) .rebuild else return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be check, backup, rebuild or remove" });
         const source = params.get("source") orelse "";
         if (op == .remove) {
             const typed = params.get("confirm") orelse "";
@@ -484,7 +484,7 @@ pub const App = struct {
                 return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "confirmation_required", .message = "removing documents needs confirmation: send confirm=yes (or type the source name to confirm)" });
             }
         }
-        self.opts.jobs.?.startOp(op, if (op == .check or op == .backup) null else source) catch |e| return actionFailure(arena, is_api, switch (e) {
+        self.opts.jobs.?.startOp(op, if (op == .remove) source else null) catch |e| return actionFailure(arena, is_api, switch (e) {
             error.UnknownSource => .{ .status = .not_found, .code = "unknown_source", .message = "no such source" },
             error.SourceDisabled => .{ .status = .conflict, .code = "source_disabled", .message = "that source is disabled in the configuration" },
             error.NotConfigured => .{ .status = .conflict, .code = "not_configured", .message = "backups from the interface need a backup directory: set [admin] backup_dir" },
@@ -3133,6 +3133,7 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
         .check => try w.writeAll("Checking the stored data"),
         .backup => try w.writeAll("Backing up"),
         .remove => try w.writeAll("Removing "),
+        .rebuild => try w.writeAll("Rebuilding the search index"),
         .download => try w.writeAll("Downloading "),
         .model_pull => try w.writeAll("Pulling the model "),
         .embed => try w.writeAll("Making vectors for semantic search"),
@@ -3684,6 +3685,7 @@ fn opTitle(op: dk.jobs.Op) []const u8 {
         .check => "Check of the stored data",
         .backup => "Backup",
         .remove => "Removal",
+        .rebuild => "Index rebuild",
         .download => "Download",
         .model_pull => "Model pull",
         .embed => "Making vectors",
@@ -3751,7 +3753,9 @@ fn writeMaintenance(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapsh
     try w.writeAll("</section>\n");
 
     try writeThumbsCard(app, arena, w, token);
-    try w.writeAll("<section class=\"card\"><h2>Rebuild and restore</h2><p class=\"muted\">These stay on the command line: <code>dksearch rebuild</code> recreates the index (stop <code>serve</code> first), and <code>dksearch restore DIR</code> recreates the stored data from a backup. Both replace files the running server is using.</p></section>\n");
+    try w.writeAll("<section class=\"card\"><h2>Rebuild the index</h2><p class=\"muted\">Recreates the search index from the stored text. Searches keep using the old index until the new one is complete, and stopping it leaves the old one. It needs free disk space about the size of the index.</p>");
+    try w.print("<form action=\"/actions/maintenance\" method=\"post\"><input type=\"hidden\" name=\"op\" value=\"rebuild\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn\"{s}>Rebuild the index</button></form></section>\n", .{ token, off });
+    try w.writeAll("<section class=\"card\"><h2>Restore</h2><p class=\"muted\">Stays on the command line: <code>dksearch restore DIR</code> recreates the stored data from a backup, replacing files the running server is using.</p></section>\n");
 }
 
 fn writeSkipped(w: *Io.Writer, job: i64, skips: []const dk.connector.Sample) Io.Writer.Error!void {

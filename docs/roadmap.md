@@ -46,7 +46,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 |---|---|---|---|
 | 1 | Fix out-of-date documentation | S | done |
 | 2 | Common Crawl WET files | S | done |
-| 3 | Rebuild from the admin panel | M | to do |
+| 3 | Rebuild from the admin panel | M | done (ADR 0086) |
 | 4 | Logs and diagnostics page | M | to do |
 | 5 | Test a source before importing | M | to do |
 | 6 | Seed bank | L | to do |
@@ -87,7 +87,7 @@ Done when the manual, README and decision index agree with the program.
 Done when a small WET fixture gives one document per record, with its address, and WARC results are unchanged.
 
 ### 3. Rebuild from the admin panel (M) — SPEC 3.2 (Indexing)
-- [ ] Rebuild as a job with progress. Today it is command-line only; `admin.actions` excludes it because it replaces the index (ADR 0014), so decide first how searches behave while it runs.
+- [x] Rebuild as a job with progress; searches use the old index until it commits (ADR 0086).
 
 Done when a rebuild started in the panel finishes without stopping `serve`, or the decision not to is recorded.
 

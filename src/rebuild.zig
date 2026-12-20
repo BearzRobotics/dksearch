@@ -2,15 +2,18 @@
 //!
 //! The index is derived data (SPEC section 10). This routine empties it and
 //! re-adds every record for which the main text is still retained. It never
-//! contacts a source, so it works offline. It is safe to re-run: if it is
-//! interrupted, the index is partial but consistent, and running it again
-//! completes the job.
+//! contacts a source, so it works offline. The whole run is one transaction
+//! of the index: searches see the old index until it commits, and a run that
+//! fails, is stopped or crashes leaves the old index as it was
+//! (docs/decisions/0086). The price is disk space for a second copy of the
+//! index while it runs.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const doc = @import("document.zig");
 const storage = @import("storage.zig");
 const indexer = @import("indexer.zig");
+const connector = @import("connector.zig");
 
 pub const Stats = struct {
     /// Documents added back to the index.
@@ -23,9 +26,17 @@ pub const Stats = struct {
     failed: u64 = 0,
 };
 
-pub const Error = indexer.Error || storage.Error;
+pub const Error = indexer.Error || storage.Error || error{Cancelled};
 
 pub fn rebuild(gpa: Allocator, index: indexer.Indexer, content: storage.ContentStore, docs: storage.DocumentStore) Error!Stats {
+    return rebuildWith(gpa, index, content, docs, null, 0);
+}
+
+/// `rebuild` that can be stopped and watched: `control` counts the documents added back, against `total` (0 when
+/// it is not known).
+pub fn rebuildWith(gpa: Allocator, index: indexer.Indexer, content: storage.ContentStore, docs: storage.DocumentStore, control: ?*connector.Control, total: u64) Error!Stats {
+    try index.begin();
+    errdefer index.rollback() catch {};
     try index.clear();
 
     const Ctx = struct {
@@ -33,11 +44,20 @@ pub fn rebuild(gpa: Allocator, index: indexer.Indexer, content: storage.ContentS
         index: indexer.Indexer,
         content: storage.ContentStore,
         stats: Stats = .{},
+        control: ?*connector.Control,
+        total: u64,
         /// First fatal (non-per-record) error; iteration stops when set.
         fatal: ?Error = null,
 
         fn visit(ptr: *anyopaque, rec: storage.Record) storage.Error!void {
             const self: *@This() = @ptrCast(@alignCast(ptr));
+            if (self.control) |c| {
+                if (c.isCancelled()) {
+                    self.fatal = error.Cancelled;
+                    return error.Io;
+                }
+                c.setProgress(self.stats.reindexed, self.total);
+            }
             const text = self.content.get(self.gpa, rec.id) catch |e| switch (e) {
                 error.NotFound => {
                     self.stats.unrecoverable += 1;
@@ -60,11 +80,13 @@ pub fn rebuild(gpa: Allocator, index: indexer.Indexer, content: storage.ContentS
                 return error.Io; // stops the iteration; the real error is in `fatal`
             };
             self.stats.reindexed += 1;
+            if (self.control) |c| _ = c.submitted.fetchAdd(1, .monotonic);
         }
     };
 
-    var ctx: Ctx = .{ .gpa = gpa, .index = index, .content = content };
+    var ctx: Ctx = .{ .gpa = gpa, .index = index, .content = content, .control = control, .total = total };
     docs.forEach(.{ .ptr = &ctx, .visit = Ctx.visit }) catch |e| return ctx.fatal orelse e;
+    try index.commit();
     return ctx.stats;
 }
 
@@ -134,4 +156,23 @@ test "rebuild reports records whose text was not retained and is re-runnable" {
     const second = try rebuild(testing.allocator, idx.indexer(), content.store(), docs.store());
     try testing.expectEqual(first.reindexed, second.reindexed);
     try testing.expectEqual(@as(u64, 1), try idx.count());
+}
+
+test "a stopped rebuild leaves the old index as it was" {
+    var content = memory.MemoryContentStore.init(testing.allocator);
+    defer content.deinit();
+    var docs = memory.MemoryDocumentStore.init(testing.allocator);
+    defer docs.deinit();
+    var idx = try index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    var keep = pipeline.Pipeline.init(content.store(), docs.store(), idx.indexer(), .{ .now = fixedNow });
+    var no_keep = pipeline.Pipeline.init(content.store(), docs.store(), idx.indexer(), .{ .retain_text = false, .now = fixedNow });
+    try keep.submit(.{ .connector = "c", .source_id = "kept", .text = "retained words" });
+    try no_keep.submit(.{ .connector = "c", .source_id = "gone", .text = "unretained words" });
+
+    var control: connector.Control = .{};
+    control.cancel();
+    try testing.expectError(error.Cancelled, rebuildWith(testing.allocator, idx.indexer(), content.store(), docs.store(), &control, 2));
+    try testing.expectEqual(@as(u64, 2), try idx.count());
+    try idx.indexer().check();
 }
