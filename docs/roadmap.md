@@ -176,7 +176,7 @@ The goal: the documents under `/mnt/ebooks` that need converting are run through
 ## Then
 
 - **Management:** saved searches and opt-in statistics (no query logging by default).
-- **Playing media in the browser:** an embedded player in the viewer, with HTTP range requests and streaming for original files (today an original is sent whole, up to 64 MiB), and a start time taken from the result.
+- **Playing media in the browser:** done (ADR 0098). A start time taken from a result waits for transcripts.
 - **Speech-to-text (opt-in):** transcribe spoken-word audio and video with an external program (whisper.cpp or faster-whisper), producing timestamped chunks so a result can start playback at the right moment. Off by default; slow on a CPU, so tried on a sample first.
 - **Public instance:** the guide for a small hosted server and the three ways to reach the home server (WireGuard, dynamic DNS, a static address) are written (`docs/deploy/`); putting `dksearch.org` online is the owner's step.
 - **Import `/stuff/Pics`** when the owner asks (the safe-search PIN is set).

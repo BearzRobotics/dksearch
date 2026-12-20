@@ -1014,13 +1014,23 @@ pub fn writeArticle(w: *Writer, title: []const u8, source: []const u8, body: []c
     try w.writeAll("</div>\n<p><a href=\"/\">&larr; New search</a></p></main></body></html>\n");
 }
 
-pub fn writeDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, cut: bool, open_links: []const OpenLink, rendered: ?[]const u8, is_markdown: bool, similar: []const dk.search.Hit) Writer.Error!void {
+/// The recording a document page plays.
+pub const Player = struct { src: []const u8, video: bool };
+
+pub fn writeDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, cut: bool, open_links: []const OpenLink, rendered: ?[]const u8, is_markdown: bool, similar: []const dk.search.Hit, player: ?Player) Writer.Error!void {
     try writeHead(w, h.title orelse h.url orelse "Document");
     try w.writeAll("<body>");
     try writeTopBar(w, .all);
     try w.writeAll("<main class=\"docpage\"><h2 class=\"doctitle\">");
     try writeEscaped(w, h.title orelse h.url orelse "(untitled)");
-    try w.writeAll("</h2>\n<dl class=\"meta\">");
+    try w.writeAll("</h2>\n");
+    if (player) |p| {
+        const tag = if (p.video) "video" else "audio";
+        try w.print("<{s} class=\"player\" controls preload=\"metadata\" src=\"", .{tag});
+        try writeEscaped(w, p.src);
+        try w.print("\">This browser cannot play the file.</{s}>\n", .{tag});
+    }
+    try w.writeAll("<dl class=\"meta\">");
     try metaRow(w, "Source", h.connector);
     if (h.url) |u| {
         try w.writeAll("<dt>Address</dt><dd>");

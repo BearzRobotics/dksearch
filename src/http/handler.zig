@@ -26,7 +26,7 @@ pub const html_page_size: u32 = 10;
 /// Pictures per page of the image gallery.
 pub const gallery_page_size: u32 = 40;
 
-const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; " ++
+const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; form-action 'self'; " ++
     "base-uri 'none'; frame-ancestors 'none'";
 
 /// Sent with every response.
@@ -127,6 +127,8 @@ pub const Services = struct {
     cookie_secure: bool = false,
     /// What the request's `Accept-Language` said (set per request, never configured).
     accept_language: ?[]const u8 = null,
+    /// The request's `Range` header (set per request), for a player asking for part of a recording.
+    range: ?[]const u8 = null,
     /// Where the owner's marks on results are kept (`feedback.jsonl`); null: no feedback buttons. And whether the request
     /// being answered is from the owner signed in (set per request).
     feedback: ?*dk.feedback.Store = null,
@@ -341,6 +343,7 @@ pub const Caller = struct {
     host: ?[]const u8 = null,
     /// The request's Accept-Language header: pages in other languages rank lower.
     accept_language: ?[]const u8 = null,
+    range: ?[]const u8 = null,
     signed: ?dk.identity.Signed = null,
     /// A `dk-nonce` without a signature: the caller only wants the answer signed.
     nonce_only: ?[]const u8 = null,
@@ -432,6 +435,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
     var services = services_in;
     services.request_target = target;
     services.accept_language = caller.accept_language;
+    services.range = caller.range;
     const regex = services.regex;
     const t = query.parseTarget(arena, target) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -1657,7 +1661,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     if (want_relay) return relayedImage(arena, services, id, hit);
     if (want_thumb) return thumbnail(arena, services, id, hit);
     const can_open = if (services.originals) |o| (if (hit.url) |u| o.serves(hit.connector, u) else false) else false;
-    if (want_file) return if (can_open) originalFile(arena, services.originals.?, hit) else htmlError(arena, .not_found, "Not found", "The original file of this document is not available here.");
+    if (want_file) return if (can_open) originalFile(arena, services.originals.?, hit, services.range) else htmlError(arena, .not_found, "Not found", "The original file of this document is not available here.");
     if (want_image) |n| return if (can_open) documentImage(arena, services.originals.?, hit, n) else htmlError(arena, .not_found, "Not found", "The pictures of this document are not available here.");
     // The document server shows office files read-only; the caller was checked above.
     const doc_format: ?dk.docserver.Format = if (services.docserver != null and can_open) (if (hit.url) |u| dk.docserver.formatOf(u) else null) else null;
@@ -1710,7 +1714,17 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
         html.writeImageDocument(&aw.writer, hit, text, src, similar) catch return error.OutOfMemory;
         return htmlResponse(arena, .ok, aw.written());
     };
-    html.writeDocument(&aw.writer, hit, text, cut, open_links.items, rendered, is_markdown, similar) catch return error.OutOfMemory;
+    // A recording is played on its own page, from `t` seconds in when asked.
+    var player: ?html.Player = null;
+    if (can_open and dk.originals.Service.isMedia(hit.url.?)) {
+        const at: ?u32 = if (params.get("t")) |v| std.fmt.parseInt(u32, v, 10) catch null else null;
+        const src = try std.fmt.allocPrint(arena, "/doc/{s}/file", .{hex});
+        player = .{
+            .src = if (at) |s| try std.fmt.allocPrint(arena, "{s}#t={d}", .{ src, s }) else src,
+            .video = if (hit.kind) |k| std.mem.eql(u8, k, "video") else false,
+        };
+    }
+    html.writeDocument(&aw.writer, hit, text, cut, open_links.items, rendered, is_markdown, similar, player) catch return error.OutOfMemory;
     return htmlResponse(arena, .ok, aw.written());
 }
 
@@ -1878,7 +1892,44 @@ fn relayedImage(arena: Allocator, services: Services, id: dk.document.Id, hit: d
     return .{ .status = .ok, .content_type = img.content_type, .body = img.bytes, .headers = headers };
 }
 
-fn originalFile(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit) error{OutOfMemory}!Response {
+/// `bytes=a-b`, `bytes=a-` or `bytes=-n` as (from, to); null for anything else, including several ranges, which are
+/// then ignored as HTTP allows.
+fn byteRange(header: []const u8) ?struct { ?u64, ?u64 } {
+    if (!std.mem.startsWith(u8, header, "bytes=")) return null;
+    const spec = header["bytes=".len..];
+    const dash = std.mem.indexOfScalar(u8, spec, '-') orelse return null;
+    const from: ?u64 = if (dash == 0) null else std.fmt.parseInt(u64, spec[0..dash], 10) catch return null;
+    const to: ?u64 = if (dash + 1 == spec.len) null else std.fmt.parseInt(u64, spec[dash + 1 ..], 10) catch return null;
+    if (from == null and to == null) return null;
+    return .{ from, to };
+}
+
+/// Part of a recording, for the player.
+fn mediaPiece(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit, from: ?u64, to: ?u64) error{OutOfMemory}!Response {
+    const piece = svc.readPiece(arena, hit.connector, hit.url.?, from, to) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotServed, error.NotFound, error.Forbidden, error.TooLarge => htmlError(arena, .not_found, "Not found", "The original file is not available (it may have been moved or removed)."),
+        error.Io => htmlError(arena, .internal_server_error, "Error", "The file could not be read."),
+    };
+    const common = [_]Header{
+        .{ .name = "accept-ranges", .value = "bytes" },
+        .{ .name = "x-content-type-options", .value = "nosniff" },
+        .{ .name = "content-security-policy", .value = "default-src 'none'; frame-ancestors 'none'" },
+        .{ .name = "cross-origin-resource-policy", .value = "same-origin" },
+        no_store,
+    };
+    const headers = try arena.alloc(Header, common.len + 1);
+    @memcpy(headers[0..common.len], &common);
+    if (piece.bytes.len == 0) {
+        headers[common.len] = .{ .name = "content-range", .value = try std.fmt.allocPrint(arena, "bytes */{d}", .{piece.total}) };
+        return .{ .status = .range_not_satisfiable, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headers };
+    }
+    headers[common.len] = .{ .name = "content-range", .value = try std.fmt.allocPrint(arena, "bytes {d}-{d}/{d}", .{ piece.start, piece.start + piece.bytes.len - 1, piece.total }) };
+    return .{ .status = .partial_content, .content_type = piece.content_type, .body = piece.bytes, .headers = headers };
+}
+
+fn originalFile(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit, range: ?[]const u8) error{OutOfMemory}!Response {
+    if (dk.originals.Service.isMedia(hit.url.?)) if (range) |r| if (byteRange(r)) |b| return mediaPiece(arena, svc, hit, b[0], b[1]);
     const served = svc.read(arena, hit.connector, hit.url.?) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotServed, error.NotFound, error.Forbidden => htmlError(arena, .not_found, "Not found", "The original file is not available (it may have been moved or removed)."),
@@ -4867,4 +4918,12 @@ test "suggest: only the owner can add a site; it goes to the crawl list and is k
     try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/suggest", null, .{ .cookie = header, .body = "q=x&url=" }).status);
     const marks = try tmp.dir.readFileAlloc(testing.io, dk.feedback.file_name, a, .limited(10_000));
     try testing.expect(std.mem.indexOf(u8, marks, "\"query\":\"linux rescue cd\"") != null and std.mem.indexOf(u8, marks, "https://clonezilla.org/") != null and std.mem.indexOf(u8, marks, "\"grade\":1") != null);
+}
+
+test "byte ranges are read, and anything else is ignored" {
+    try testing.expectEqual(@as(?u64, 0), byteRange("bytes=0-").?[0]);
+    try testing.expectEqual(@as(?u64, null), byteRange("bytes=0-").?[1]);
+    try testing.expectEqual(@as(?u64, 500), byteRange("bytes=-500").?[1]);
+    try testing.expectEqual(@as(?u64, 9), byteRange("bytes=2-9").?[1]);
+    for ([_][]const u8{ "", "bytes=-", "bytes=a-", "bytes=1-2,4-5", "items=1-2", "bytes=99999999999999999999-" }) |bad| try testing.expect(byteRange(bad) == null);
 }

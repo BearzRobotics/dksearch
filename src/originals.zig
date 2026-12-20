@@ -56,7 +56,21 @@ pub const Service = struct {
         return self.rootFor(connector) != null and std.mem.startsWith(u8, url, "file://");
     }
 
-    pub fn read(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Served {
+    /// What a player is given at once. It asks for the next piece itself, so a film is never held in memory.
+    pub const piece_bytes: u64 = 4 * 1024 * 1024;
+
+    pub const Piece = struct {
+        /// Empty when `start` is past the end.
+        bytes: []const u8,
+        start: u64,
+        total: u64,
+        content_type: []const u8,
+    };
+
+    const Opened = struct { file: Io.File, size: u64, name: []const u8 };
+
+    /// The file `url` names, if it lies inside the source's folder.
+    fn openFile(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Opened {
         const root = self.rootFor(connector) orelse return error.NotServed;
         if (!std.mem.startsWith(u8, url, "file://")) return error.NotServed;
         const path = try decodePath(arena, url["file://".len..]);
@@ -68,20 +82,56 @@ pub const Service = struct {
         if (!within(real_root, real_file)) return error.Forbidden;
 
         var file = dir.openFile(self.io, real_file, .{}) catch return error.NotFound;
-        defer file.close(self.io);
+        errdefer file.close(self.io);
         const st = file.stat(self.io) catch return error.Io;
         if (st.kind != .file) return error.NotFound;
-        if (st.size > self.max_bytes) return error.TooLarge;
+        const name = if (std.mem.lastIndexOfScalar(u8, real_file, '/')) |i| real_file[i + 1 ..] else real_file;
+        return .{ .file = file, .size = st.size, .name = name };
+    }
+
+    /// Whether the file is one a browser plays.
+    pub fn isMedia(url: []const u8) bool {
+        const t = classify(url).content_type;
+        return std.mem.startsWith(u8, t, "audio/") or std.mem.startsWith(u8, t, "video/");
+    }
+
+    /// The bytes from `from` (a negative start of a `bytes=-N` request: the last `suffix` bytes) to `to`, at most
+    /// `piece_bytes`, whatever the size of the file.
+    pub fn readPiece(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8, from: ?u64, to: ?u64) Error!Piece {
+        var o = try self.openFile(arena, connector, url);
+        defer o.file.close(self.io);
+        // `bytes=-N`: `from` is null and `to` is N.
+        const start = from orelse o.size -| (to orelse 0);
+        const content_type = classify(o.name).content_type;
+        if (start >= o.size) return .{ .bytes = "", .start = start, .total = o.size, .content_type = content_type };
+        const last = if (from != null) @min(to orelse o.size - 1, o.size - 1) else o.size - 1;
+        if (last < start) return .{ .bytes = "", .start = o.size, .total = o.size, .content_type = content_type };
+        const want: usize = @intCast(@min(last - start + 1, piece_bytes));
+        const buf = try arena.alloc(u8, want);
+        var bufs = [_][]u8{buf};
+        var got: usize = 0;
+        while (got < want) {
+            bufs[0] = buf[got..];
+            const n = o.file.readPositional(self.io, &bufs, start + got) catch return error.Io;
+            if (n == 0) break;
+            got += n;
+        }
+        return .{ .bytes = buf[0..got], .start = start, .total = o.size, .content_type = content_type };
+    }
+
+    pub fn read(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Served {
+        var o = try self.openFile(arena, connector, url);
+        defer o.file.close(self.io);
+        if (o.size > self.max_bytes) return error.TooLarge;
         var buf: [16 * 1024]u8 = undefined;
-        var fr = file.reader(self.io, &buf);
+        var fr = o.file.reader(self.io, &buf);
         const bytes = fr.interface.allocRemaining(arena, .limited(self.max_bytes)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.StreamTooLong => return error.TooLarge,
             error.ReadFailed => return error.Io,
         };
-        const name = if (std.mem.lastIndexOfScalar(u8, real_file, '/')) |i| real_file[i + 1 ..] else real_file;
-        const kind = classify(name);
-        return .{ .bytes = bytes, .content_type = kind.content_type, .inline_view = kind.inline_view, .filename = name };
+        const kind = classify(o.name);
+        return .{ .bytes = bytes, .content_type = kind.content_type, .inline_view = kind.inline_view, .filename = o.name };
     }
 };
 
@@ -122,6 +172,21 @@ fn classify(name: []const u8) Kind {
     const ext = std.ascii.lowerString(&buf, ext_raw);
     const table = [_]struct { []const u8, []const u8, bool }{
         .{ "pdf", "application/pdf", true },
+        // Sound and video cannot run script; the browser plays them.
+        .{ "mp3", "audio/mpeg", true },
+        .{ "m4a", "audio/mp4", true },
+        .{ "m4b", "audio/mp4", true },
+        .{ "aac", "audio/aac", true },
+        .{ "ogg", "audio/ogg", true },
+        .{ "oga", "audio/ogg", true },
+        .{ "opus", "audio/ogg", true },
+        .{ "flac", "audio/flac", true },
+        .{ "wav", "audio/wav", true },
+        .{ "mp4", "video/mp4", true },
+        .{ "m4v", "video/mp4", true },
+        .{ "webm", "video/webm", true },
+        .{ "mov", "video/quicktime", true },
+        .{ "mkv", "video/x-matroska", true },
         .{ "png", "image/png", true },
         .{ "jpg", "image/jpeg", true },
         .{ "jpeg", "image/jpeg", true },
@@ -248,4 +313,27 @@ test "reads files below the folder; refuses everything else" {
     // Too big.
     const small: Service = .{ .io = testing.io, .roots = &roots, .max_bytes = 5 };
     try testing.expectError(error.TooLarge, small.read(a, "notes", try std.fmt.allocPrint(a, "file://{s}/big.bin", .{base})));
+}
+
+test "a player gets a file in pieces, and only from inside the folder" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.mp3", .data = "0123456789" });
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const roots = [_]Root{.{ .connector = "m", .base = base }};
+    const svc: Service = .{ .io = testing.io, .roots = &roots, .max_bytes = 4 };
+    const url = try std.fmt.allocPrint(a, "file://{s}/a.mp3", .{base});
+    try testing.expect(Service.isMedia(url) and !Service.isMedia("file:///x.pdf"));
+    // A piece is bounded by its own limit, not by the limit for whole files.
+    const all = try svc.readPiece(a, "m", url, 0, null);
+    try testing.expectEqualStrings("0123456789", all.bytes);
+    try testing.expectEqualStrings("audio/mpeg", all.content_type);
+    try testing.expectEqualStrings("234", (try svc.readPiece(a, "m", url, 2, 4)).bytes);
+    try testing.expectEqualStrings("789", (try svc.readPiece(a, "m", url, null, 3)).bytes);
+    try testing.expectEqual(@as(usize, 0), (try svc.readPiece(a, "m", url, 10, null)).bytes.len);
+    try testing.expectEqual(@as(usize, 0), (try svc.readPiece(a, "m", url, 5, 2)).bytes.len);
+    try testing.expectError(error.Forbidden, svc.readPiece(a, "m", "file:///etc/hostname", 0, null));
 }
