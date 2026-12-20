@@ -183,7 +183,7 @@ pub const commands = [_]Command{
         .synopsis = "fetch-legal --dir DIR COLLECTION [--yes]",
         .summary = "Download a public legal collection",
         .detail =
-        \\COLLECTION is uscode, michigan, california, courtlistener, govinfo:NAME[:YEAR] (ECFR,
+        \\COLLECTION is uscode, michigan, california, texas, courtlistener, govinfo:NAME[:YEAR] (ECFR,
         \\CFR, COMPS, PLAW, FR, STATUTE) or cap:REPORTER. Without --yes it only lists
         \\the files and their size. With --yes it downloads them into DIR, continuing
         \\what was interrupted and skipping what is there.

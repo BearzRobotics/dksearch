@@ -3,7 +3,7 @@
 //! checked by its size and first bytes, and the record kept beside the files says so.
 //!
 //! Collections: `uscode`, `michigan`, `govinfo:NAME[:YEAR]` (ECFR, CFR, COMPS, PLAW, FR, STATUTE),
-//! `cap:REPORTER`, `courtlistener` and `california` (the newest session's database).
+//! `cap:REPORTER`, `courtlistener`, `california` (the newest session's database) and `texas` (a ZIP of chapters for each code).
 
 const std = @import("std");
 const Io = std.Io;
@@ -27,6 +27,8 @@ pub const Options = struct {
     cap_root: []const u8 = "https://static.case.law/",
     courtlistener_root: []const u8 = "https://com-courtlistener-storage.s3.us-west-2.amazonaws.com/",
     california_dir: []const u8 = "https://downloads.leginfo.legislature.ca.gov/",
+    texas_codes: []const u8 = "https://statutes.capitol.texas.gov/assets/StatuteCodeDownloads.json",
+    texas_files: []const u8 = "https://tcss.legis.texas.gov/resources",
     /// Between requests. The Michigan Legislature asks for at most one a second.
     delay_ms: u32 = 250,
     michigan_delay_ms: u32 = 1050,
@@ -73,10 +75,12 @@ pub const Error = error{
 
 const govinfo_collections = [_][]const u8{ "ECFR", "CFR", "COMPS", "PLAW", "FR", "STATUTE" };
 const max_items = 500_000;
+/// `Item.modified` for a file that cannot be told from a newer one: later than any file on disk.
+const always_again: i64 = 1 << 62;
 const max_listing = 64 * 1024 * 1024;
 
 pub fn validSpec(spec: []const u8) bool {
-    if (std.mem.eql(u8, spec, "uscode") or std.mem.eql(u8, spec, "michigan") or std.mem.eql(u8, spec, "courtlistener") or std.mem.eql(u8, spec, "california")) return true;
+    if (std.mem.eql(u8, spec, "uscode") or std.mem.eql(u8, spec, "michigan") or std.mem.eql(u8, spec, "courtlistener") or std.mem.eql(u8, spec, "california") or std.mem.eql(u8, spec, "texas")) return true;
     var it = std.mem.splitScalar(u8, spec, ':');
     const kind = it.next().?;
     const name = it.next() orelse return false;
@@ -290,6 +294,21 @@ const Lister = struct {
         if (self.items.items.len > 0) self.items.items[self.items.items.len - 1].modified = modified;
     }
 
+    /// The list the Legislature's download page reads. It gives no sizes or dates, so the files (small) are fetched
+    /// anew each time.
+    fn texas(self: *Lister) Error!void {
+        const body = std.mem.trimStart(u8, try self.page(self.o.texas_codes, self.o.delay_ms), "\u{feff}");
+        const Code = struct { Html: []const u8 = "" };
+        const list = std.json.parseFromSliceLeaky(struct { StatuteCode: []const Code }, self.arena, body, .{ .ignore_unknown_fields = true }) catch return error.BadListing;
+        for (list.StatuteCode) |c| {
+            if (!std.mem.startsWith(u8, c.Html, "/Zips/") or !std.mem.endsWith(u8, c.Html, ".htm.zip")) continue;
+            const before = self.items.items.len;
+            try self.add(try std.fmt.allocPrint(self.arena, "{s}{s}", .{ self.o.texas_files, c.Html }), try std.fmt.allocPrint(self.arena, "texas/{s}", .{c.Html["/Zips/".len..]}), 0);
+            if (self.items.items.len > before) self.items.items[before].modified = always_again;
+        }
+        if (self.items.items.len == 0) return error.BadListing;
+    }
+
     /// The newest dated set of the tables the reader needs, from the bucket's listing.
     fn courtlistener(self: *Lister) Error!void {
         const tables = [_][]const u8{ "courts-", "dockets-", "opinion-clusters-", "citations-", "opinions-" };
@@ -372,7 +391,7 @@ pub fn plan(gpa: Allocator, io: Io, arena: Allocator, spec: []const u8, control:
     const kind = it.next().?;
     const name = it.next() orelse "";
     const year = it.next();
-    if (std.mem.eql(u8, kind, "uscode")) try l.uscode() else if (std.mem.eql(u8, kind, "michigan")) try l.michigan() else if (std.mem.eql(u8, kind, "cap")) try l.cap(name) else if (std.mem.eql(u8, kind, "courtlistener")) try l.courtlistener() else if (std.mem.eql(u8, kind, "california")) try l.california() else {
+    if (std.mem.eql(u8, kind, "uscode")) try l.uscode() else if (std.mem.eql(u8, kind, "michigan")) try l.michigan() else if (std.mem.eql(u8, kind, "cap")) try l.cap(name) else if (std.mem.eql(u8, kind, "courtlistener")) try l.courtlistener() else if (std.mem.eql(u8, kind, "california")) try l.california() else if (std.mem.eql(u8, kind, "texas")) try l.texas() else {
         try l.govinfo(try std.fmt.allocPrint(arena, "{s}{s}", .{ o.govinfo_json, name }), name, year, &.{});
         if (l.items.items.len == 0) return error.BadListing;
     }
@@ -656,7 +675,7 @@ const testing = std.testing;
 const nettest = @import("connectors/nettest.zig");
 
 test "collection names, safe paths and first bytes" {
-    for ([_][]const u8{ "uscode", "michigan", "courtlistener", "california", "govinfo:CFR:2025", "govinfo:ECFR", "cap:mich-app" }) |s| try testing.expect(validSpec(s));
+    for ([_][]const u8{ "uscode", "michigan", "courtlistener", "california", "texas", "govinfo:CFR:2025", "govinfo:ECFR", "cap:mich-app" }) |s| try testing.expect(validSpec(s));
     for ([_][]const u8{ "", "govinfo:XYZ", "cap:../x", "cap", "govinfo:CFR:../", "other" }) |s| try testing.expect(!validSpec(s));
     try testing.expect(safePath("michigan/statutes/Chapter 1.xml"));
     try testing.expect(!safePath("a/../b"));

@@ -60,7 +60,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | L6 | Legal: Michigan PDFs, a sample first | S | sampled: not needed |
 | L7 | Legal: measure index size and import time | S | case law and federal law sampled, Michigan statutes done (`performance.md`) |
 | L8 | Legal: download from the admin panel | L | done (ADR 0093) |
-| L9 | Legal: other states, one at a time | L | California done (ADR 0095); others to do |
+| L9 | Legal: other states, one at a time | L | California and Texas done (ADRs 0095, 0096); others need their sources checked |
 | L10 | Legal: citation links between cases, statutes and regulations | L | done (ADR 0094) |
 | R1 | Library: inventory what needs Docling | S | to do |
 | R2 | Library: sample run and estimate | M | to do |
@@ -134,7 +134,7 @@ Fetching United States and Michigan law from the admin panel, as ZIM files are f
 - [ ] Measure index size and import time on a sample of each before a full import.
 - [ ] Other states (L9), when the federal and Michigan readers are done. Bills (LegiScan, Open States) are not codes and are not planned. Checked on 2026-12-20:
   - California, done (ADR 0095): the official site has yearly and daily database ZIPs (tab-delimited tables, section text as XML), https://downloads.leginfo.legislature.ca.gov/.
-  - Texas: the official site offers each code as ZIPped chapter files (PDF, HTML or Word), https://statutes.capitol.texas.gov/download/.
+  - Texas, done (ADR 0096): the official site offers each code as ZIPped chapter files (PDF, HTML or Word), https://statutes.capitol.texas.gov/download/.
   - Reported by a vendor's blog and not checked at the source: XML or JSON in Virginia, Utah, New York (API with a key), Iowa and Wisconsin; fixed files only in several others; Colorado through a commercial publisher. https://www.vaquill.ai/blog/state-statutes-in-bulk-which-states-publish-xml-json-or-an-api
   - Read each state's terms before fetching.
 - [x] Citation links (L10). The sources hold them in different forms: CAP lists what each case cites (`cites_to`), USLM marks references to statutes (`<ref href>`), Michigan has citations only as plain text. Read into `meta.cites` (ADR 0094).

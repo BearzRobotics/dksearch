@@ -36,6 +36,7 @@ const xmlzig = @import("xmlzig");
 const dates = @import("feeds/dates.zig");
 const cap = @import("dump/cap.zig");
 const california = @import("dump/california.zig");
+const texas = @import("dump/texas.zig");
 const courtlistener = @import("dump/courtlistener.zig");
 const uslaw = @import("dump/uslaw.zig");
 const mcl = @import("dump/mcl.zig");
@@ -53,6 +54,7 @@ pub const Format = enum {
     warc,
     courtlistener,
     california,
+    texas,
     stackexchange,
     reddit,
     @"export",
@@ -66,6 +68,7 @@ pub const Format = enum {
             } else false,
             // Its files are found by name (dump/courtlistener.zig).
             .courtlistener, .california => false,
+            .texas => std.ascii.endsWithIgnoreCase(path, ".htm.zip"),
             .stackexchange => std.mem.eql(u8, std.fs.path.basename(path), "Posts.xml"),
             .@"export" => std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl") or std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl.zst"),
             .reddit => std.ascii.endsWithIgnoreCase(path, ".jsonl") or std.ascii.endsWithIgnoreCase(path, ".ndjson") or std.ascii.endsWithIgnoreCase(path, ".json") or std.ascii.endsWithIgnoreCase(path, ".zst"),
@@ -102,7 +105,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
         }
     }
     if (std.meta.stringToEnum(Format, source.optionString("format").?) == null) {
-        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"courtlistener\", \"california\", \"stackexchange\", \"reddit\" or \"export\"", .{});
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"courtlistener\", \"california\", \"texas\", \"stackexchange\", \"reddit\" or \"export\"", .{});
         return error.InvalidValue;
     }
     inline for (.{ .{ "max_file_bytes", 1, hard_max_file_bytes }, .{ "zstd_window_mb", 1, 2048 }, .{ "min_score", -1_000_000, 100_000_000 } }) |opt| {
@@ -409,6 +412,7 @@ pub const DumpConnector = struct {
             .zip => readZip(&ctx, file),
             .cap => readCap(&ctx, file),
             .uslaw => readUsLaw(&ctx, file),
+            .texas => readTexas(&ctx, file),
             .warc => readWarc(&ctx, file),
             .courtlistener, .california => unreachable, // handled by `run`
             .stackexchange => readStackExchange(&ctx, file),
@@ -632,6 +636,38 @@ fn readLawXml(ctx: *Ctx, name: []const u8, bytes: []const u8) DumpConnector.File
             error.Malformed => ctx.reject(.unreadable, name),
         },
     };
+    return .ok;
+}
+
+// ---------------------------------------------------------------------------------------------- texas
+
+/// The chapter pages of one code (docs/decisions/0096).
+fn readTexas(ctx: *Ctx, file: Io.File) DumpConnector.FileResult {
+    const conn = ctx.conn;
+    var archive: ziparchive.Archive = undefined;
+    archive.open(ctx.file_arena, conn.io, file) catch |e| return if (e == error.OutOfMemory) .out_of_memory else .bad_file;
+    for (archive.entries) |entry| {
+        if (ctx.cancelled()) return .stopped;
+        const name = std.fs.path.basename(entry.name);
+        if (!texas.wanted(name)) continue;
+        var item = std.heap.ArenaAllocator.init(conn.gpa);
+        defer item.deinit();
+        const bytes = archive.read(item.allocator(), entry.name, max_law_file_bytes) catch |e| switch (e) {
+            error.OutOfMemory => return .out_of_memory,
+            else => {
+                ctx.reject(.unreadable, entry.name);
+                continue;
+            },
+        };
+        if (!std.unicode.utf8ValidateSlice(bytes)) {
+            ctx.reject(.unreadable, entry.name);
+            continue;
+        }
+        _ = texas.run(conn.gpa, LawSink{ .ctx = ctx }, name, bytes, conn.max_file_bytes) catch |e| switch (e) {
+            error.OutOfMemory => return .out_of_memory,
+            error.Stopped => return .stopped,
+        };
+    }
     return .ok;
 }
 
