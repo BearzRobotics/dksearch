@@ -9,6 +9,7 @@ const Io = std.Io;
 const xmlzig = @import("xmlzig");
 const doc = @import("../../document.zig");
 const cap = @import("cap.zig");
+const citations = @import("../../citations.zig");
 const mcl = @import("mcl.zig");
 
 pub const Step = enum { ok, stopped, out_of_memory };
@@ -204,6 +205,8 @@ pub fn Reader(comptime Sink: type) type {
         law_fields: Fields = .{},
         text: Text = .{},
         sections: std.ArrayList(Section) = .empty,
+        /// References to the U.S. Code marked in the current unit or law, with where in its text they stand.
+        refs: std.ArrayList(struct { at: usize, cite: []const u8 }) = .empty,
         ordinal: u32 = 0,
         laws: u32 = 0,
         /// The field the text now being read goes to, and the depth of its element.
@@ -282,12 +285,16 @@ pub fn Reader(comptime Sink: type) type {
                     self.law_fields = .{};
                     self.text = .{};
                     self.sections = .empty;
+                    self.refs = .empty;
                 },
                 .unit => {
                     _ = self.item.reset(.retain_capacity);
                     self.unit_at = depth;
                     self.fields = .{};
-                    if (self.law_at == 0) self.text = .{};
+                    if (self.law_at == 0) {
+                        self.text = .{};
+                        self.refs = .empty;
+                    }
                     self.unit_type = name;
                     self.identifier = try self.item.allocator().dupe(u8, attr(attrs, "identifier"));
                     self.n_attr = try self.item.allocator().dupe(u8, attr(attrs, "N"));
@@ -299,6 +306,14 @@ pub fn Reader(comptime Sink: type) type {
                 },
                 .skip => self.skip_at = depth,
                 else => {},
+            }
+            if (std.mem.eql(u8, name, "ref") and self.reading() != null) {
+                var buf: [64]u8 = undefined;
+                if (citations.fromUslmHref(&buf, attr(attrs, "href"))) |c| {
+                    // Kept as long as the text they stand in.
+                    const owner = self.reading().?;
+                    try self.refs.append(keep, .{ .at = self.text.out.items.len, .cite = try owner.dupe(u8, c) });
+                }
             }
             const same_line = self.after_num and (std.mem.eql(u8, name, "heading") or std.mem.eql(u8, name, "SUBJECT"));
             if (self.reading() != null and block_names.has(name) and !same_line) self.text.brk = true;
@@ -547,6 +562,10 @@ pub fn Reader(comptime Sink: type) type {
                 },
                 .uslm => unreachable,
             }
+            var cited: citations.Found = .{ .arena = a };
+            for (self.refs.items) |r| try cited.add(r.cite);
+            try cited.scan(self.text.out.items);
+            try cited.appendTo(&extra);
             var text: std.ArrayList(u8) = .empty;
             const path = try self.crumbs(a);
             try text.print(a, "{s}\n\n{s}{s}{s}", .{ title, path, if (path.len > 0) "\n\n" else "", self.text.out.items });
@@ -580,6 +599,11 @@ pub fn Reader(comptime Sink: type) type {
                 try add(a, &extra, "cite", cite);
                 try add(a, &extra, "law", short);
                 try add(a, &extra, "section", if (s) |x| std.mem.trimStart(u8, x.num, "SECTIONsection. ") else "");
+                var cited: citations.Found = .{ .arena = a };
+                const last = i + 1 == n;
+                for (self.refs.items) |r| if (r.at >= from and (r.at < to or last)) try cited.add(r.cite);
+                try cited.scan(body);
+                try cited.appendTo(&extra);
                 var text: std.ArrayList(u8) = .empty;
                 const path = if (s) |x| x.crumbs else "";
                 try text.print(a, "{s}\n\n{s}{s}{s}", .{ title, path, if (path.len > 0) "\n\n" else "", body });
@@ -650,6 +674,18 @@ fn readAll(arena: *std.heap.ArenaAllocator, file: []const u8, xml: []const u8) !
 fn extraOf(d: doc.Document, key: []const u8) []const u8 {
     for (d.extra) |e| if (std.mem.eql(u8, e.key, key)) return e.value;
     return "";
+}
+
+test "a section records what it cites, from marked references and from its words" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const docs = try readAll(&arena, "usc01.xml",
+        \\<uscDoc><main><section identifier="/us/usc/t1/s2"><num>§ 2.</num><heading>Lamps</heading>
+        \\<content>See <ref href="/us/usc/t42/s1983">section 1983 of title 42</ref>, 40 CFR 60.1 and <ref href="/us/usc/t1/s2">this section</ref>.</content></section></main></uscDoc>
+    );
+    var got: std.ArrayList(u8) = .empty;
+    for (docs[0].extra) |e| if (std.mem.eql(u8, e.key, "cites")) try got.print(arena.allocator(), "{s};", .{e.value});
+    try testing.expectEqualStrings("42 U.S.C. § 1983;40 CFR § 60.1;", got.items);
 }
 
 test "a section of the United States Code, with its path, and quoted sections left inside it" {

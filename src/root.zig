@@ -3,6 +3,7 @@
 
 pub const config = @import("config.zig");
 pub const document = @import("document.zig");
+pub const citations = @import("citations.zig");
 pub const connector = @import("connector.zig");
 pub const storage = @import("storage.zig");
 pub const indexer = @import("indexer.zig");
@@ -104,6 +105,7 @@ test {
     _ = seedbank;
     _ = reload;
     _ = legaldl;
+    _ = citations;
     _ = retrieve;
     _ = editdistance;
     _ = access;

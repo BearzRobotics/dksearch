@@ -20,4 +20,4 @@ The owner holds a copy of Harvard's Caselaw Access Project (CAP): one ZIP per re
 
 ## Not done
 
-A case printed in two reporters, or also held by CourtListener, is two documents. The citations are stored, so they can be grouped later. Citation links between cases (`cites_to`) are not read.
+A case printed in two reporters, or also held by CourtListener, is two documents. The citations are stored, so they can be grouped later. Citation links (`cites_to`) are read since 0094.

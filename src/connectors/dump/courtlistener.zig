@@ -13,6 +13,7 @@ const doc = @import("../../document.zig");
 const htmltext = @import("../../htmltext.zig");
 const sqlite = @import("../../sqlite.zig");
 const cap = @import("cap.zig");
+const citations = @import("../../citations.zig");
 /// The bzip2 decoder comes with the Wikipedia connector; without it only unpacked `.csv` files are read.
 const have_bz2 = build_options.wikipedia;
 const bz2 = if (have_bz2) @import("../wikipedia/bz2.zig") else struct {};
@@ -424,6 +425,9 @@ fn opinionDoc(a: Allocator, t: *const Table, find: sqlite.Stmt, cites_of: sqlite
         body = std.mem.trim(u8, body, " \t\r\n");
         if (body.len > 0) break;
     }
+    var cited: citations.Found = .{ .arena = a };
+    try cited.scan(body);
+    try cited.appendTo(&extra);
     var out: std.ArrayList(u8) = .empty;
     if (name.len > 0) try out.print(a, "{s}\n\n", .{name});
     for (cites.items) |c| try out.print(a, "{s}\n\n", .{c});

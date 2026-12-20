@@ -61,7 +61,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | L7 | Legal: measure index size and import time | S | case law and federal law sampled, Michigan statutes done (`performance.md`) |
 | L8 | Legal: download from the admin panel | L | done (ADR 0093) |
 | L9 | Legal: other states, one at a time | L | to do |
-| L10 | Legal: citation links between cases, statutes and regulations | L | to do |
+| L10 | Legal: citation links between cases, statutes and regulations | L | done (ADR 0094) |
 | R1 | Library: inventory what needs Docling | S | to do |
 | R2 | Library: sample run and estimate | M | to do |
 | R3 | Library: resumable conversion script | M | to do |
@@ -137,7 +137,7 @@ Fetching United States and Michigan law from the admin panel, as ZIM files are f
   - Texas: the official site offers each code as ZIPped chapter files (PDF, HTML or Word), https://statutes.capitol.texas.gov/download/.
   - Reported by a vendor's blog and not checked at the source: XML or JSON in Virginia, Utah, New York (API with a key), Iowa and Wisconsin; fixed files only in several others; Colorado through a commercial publisher. https://www.vaquill.ai/blog/state-statutes-in-bulk-which-states-publish-xml-json-or-an-api
   - Read each state's terms before fetching.
-- [ ] Citation links (L10). The sources hold them in different forms: CAP lists what each case cites (`cites_to`), USLM marks references to statutes (`<ref href>`), Michigan has citations only as plain text. The readers keep the words and drop the links.
+- [x] Citation links (L10). The sources hold them in different forms: CAP lists what each case cites (`cites_to`), USLM marks references to statutes (`<ref href>`), Michigan has citations only as plain text. Read into `meta.cites` (ADR 0094).
 - [x] Download from the admin panel, in Zig, as for ZIM files (ADR 0028): pick a collection, see its size, confirm; resume, free-space check, one request a second to the Michigan Legislature. Most of these publishers give no checksum, so verification is by size and format, and the record must say so.
 
 ## The owner's library as a RAG source (asked for by the owner)

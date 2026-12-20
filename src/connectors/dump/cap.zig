@@ -4,6 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const doc = @import("../../document.zig");
+const citations = @import("../../citations.zig");
 
 pub const Error = error{ OutOfMemory, BadCase, NoText };
 
@@ -135,6 +136,14 @@ pub fn parse(a: Allocator, json: []const u8, volume: ?Volume, file: []const u8) 
     };
     for (fields) |f| if (f[1].len > 0) try extra.append(a, .{ .key = f[0], .value = f[1] });
 
+    // What the case cites, as CAP lists it.
+    var cited: citations.Found = .{ .arena = a };
+    for (list(case, "cites_to")) |c| switch (c) {
+        .object => |o| try cited.add(text(o, "cite")),
+        else => {},
+    };
+    try cited.appendTo(&extra);
+
     var out: std.ArrayList(u8) = .empty;
     try paragraphs(a, &out, name);
     for (cites.items) |c| try paragraphs(a, &out, c);
@@ -196,6 +205,7 @@ test "a case becomes a document with its citation, court, date and opinions" {
         \\{"id": 7, "name": "Harbour Board v. Lantern Company", "name_abbreviation": "Harbour Bd. v. Lantern Co.",
         \\ "decision_date": "1847-03", "docket_number": "No. 12",
         \\ "citations": [{"type": "parallel", "cite": "9 N.W. 9"}, {"type": "official", "cite": "1 Test 5"}],
+        \\ "cites_to": [{"cite": "2 Mich. 3"}, {"cite": "1 Test 5"}],
         \\ "court": {"name": "Test Supreme Court"}, "jurisdiction": {"name": "Test.", "name_long": "Testland"},
         \\ "casebody": {"head_matter": "A lamp must be kept lit.", "opinions": [
         \\   {"type": "majority", "author": "Reed, J.", "text": "The lamp went out.\nThe company pays."},

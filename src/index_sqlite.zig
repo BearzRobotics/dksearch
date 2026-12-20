@@ -40,6 +40,8 @@ const derive = docmeta.derive;
 
 /// Most tags and custom fields kept per document.
 const max_meta_fields = 32;
+/// `cites` is a list (docs/decisions/0094), counted apart.
+const max_meta_cites = 200;
 /// Most conditions in one search.
 const max_filters = 16;
 
@@ -671,16 +673,19 @@ pub const SqliteIndex = struct {
             _ = try st.step();
         }
         var stored: usize = 0;
+        var cites: usize = 0;
         for (d.extra) |e| {
             if (std.mem.eql(u8, e.key, "phash") or std.mem.eql(u8, e.key, "file_size")) continue;
-            if (stored >= max_meta_fields or e.key.len == 0 or e.key.len > 32 or e.value.len == 0 or e.value.len > 256) continue;
+            if (e.key.len == 0 or e.key.len > 32 or e.value.len == 0 or e.value.len > 256) continue;
+            const is_cite = std.mem.eql(u8, e.key, "cites");
+            if (if (is_cite) cites >= max_meta_cites else stored >= max_meta_fields) continue;
             const st = try Stmt.prepare(self.db, "INSERT INTO doc_meta(doc, key, value) VALUES(?1, lower(?2), ?3)");
             defer st.deinit();
             try st.int(1, rowid);
             try st.text(2, e.key);
             try st.text(3, e.value);
             _ = try st.step();
-            stored += 1;
+            if (is_cite) cites += 1 else stored += 1;
         }
         try self.indexChunks(rowid, d.text);
         // A picture's perceptual hash (extra "phash", 16 hex digits), replacing
@@ -1537,7 +1542,10 @@ pub const SqliteIndex = struct {
                     if (f.max) |v| try cl.print(arena, "{s}{s} <= {s}", .{ if (f.min != null) " AND " else "", col, try pb.add(.{ .int = v }) });
                 },
                 .tag => try cl.print(arena, "EXISTS (SELECT 1 FROM doc_meta m WHERE m.doc = d.rowid AND m.key = 'tag' AND m.value = {s} COLLATE NOCASE)", .{try pb.add(.{ .text = f.text })}),
-                .meta => {
+                // A citation is matched whole: "1 Mich. 1" is not "11 Mich. 12".
+                .meta => if (std.ascii.eqlIgnoreCase(f.key, "cites")) {
+                    try cl.print(arena, "EXISTS (SELECT 1 FROM doc_meta m WHERE m.doc = d.rowid AND m.key = 'cites' AND m.value = {s} COLLATE NOCASE)", .{try pb.add(.{ .text = f.text })});
+                } else {
                     const k = try pb.add(.{ .text = f.key });
                     const v = try pb.add(.{ .text = try likeEscape(arena, f.text, "%", "%") });
                     try cl.print(arena, "EXISTS (SELECT 1 FROM doc_meta m WHERE m.doc = d.rowid AND m.key = {s} AND m.value LIKE {s} ESCAPE '\\')", .{ k, v });
@@ -3004,6 +3012,22 @@ test "pool: same answers as one connection, also from many threads at once" {
 
 fn putDoc(idx: *SqliteIndex, d: doc.Document) !void {
     try idx.indexer().add(d.id(), d);
+}
+
+test "what cites something is found by the whole citation, however many a document makes" {
+    var idx = try SqliteIndex.open(":memory:", .{ .sync = .off });
+    defer idx.close();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var many: [60]doc.Extra = undefined;
+    var names: [60][16]u8 = undefined;
+    for (&many, 0..) |*e, i| e.* = .{ .key = "cites", .value = try std.fmt.bufPrint(&names[i], "{d} Mich. 1", .{i + 1}) };
+    try putDoc(&idx, .{ .connector = "c", .source_id = "1", .title = "Many", .text = "lamp", .extra = &many });
+    try putDoc(&idx, .{ .connector = "c", .source_id = "2", .title = "Other", .text = "lamp", .extra = &.{.{ .key = "cites", .value = "11 Mich. 12" }} });
+    const whole = [_]search.Filter{.{ .field = .meta, .key = "cites", .text = "1 mich. 1" }};
+    try testing.expectEqualStrings("Many", try titles(arena.allocator(), &idx, "lamp", &whole));
+    const last = [_]search.Filter{.{ .field = .meta, .key = "cites", .text = "60 Mich. 1" }};
+    try testing.expectEqualStrings("Many", try titles(arena.allocator(), &idx, "lamp", &last));
 }
 
 fn titles(arena: Allocator, idx: *SqliteIndex, text: []const u8, filters: []const search.Filter) ![]const u8 {

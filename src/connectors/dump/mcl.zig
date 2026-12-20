@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const xmlzig = @import("xmlzig");
 const doc = @import("../../document.zig");
+const citations = @import("../../citations.zig");
 const htmltext = @import("../../htmltext.zig");
 
 pub const Error = error{ OutOfMemory, Stopped, Malformed };
@@ -187,6 +188,10 @@ fn emit(section: *Level, outer: []const *const Level, sink: anytype, snapshot: ?
         .{ .key = "snapshot", .value = snapshot orelse "" },
     };
     for (fields) |f| if (f.value.len > 0) try extra.append(a, f);
+    var cited: citations.Found = .{ .arena = a };
+    try cited.scan(body);
+    try cited.scan(notes);
+    try cited.appendTo(&extra);
     switch (sink.document(.{
         .connector = "",
         .source_id = id,
