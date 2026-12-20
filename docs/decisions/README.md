@@ -102,3 +102,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0084 | Reading the Caselaw Access Project |
 | 0085 | Reading United States and Michigan law |
 | 0086 | Rebuilding the index while the server runs |
+| 0087 | A logs page |

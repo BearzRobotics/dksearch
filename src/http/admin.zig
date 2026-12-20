@@ -170,7 +170,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -178,12 +178,14 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
             .{ "/", .dashboard },
             .{ "/jobs", .jobs },
+            .{ "/logs", .logs_page },
+            .{ "/api/v1/admin/events", .api_events },
             .{ "/jobs/skipped", .jobs_skipped },
             .{ "/api/v1/admin/jobs/skipped", .api_jobs_skipped },
             .{ "/sources", .sources_page },
@@ -292,6 +294,8 @@ pub const App = struct {
         return switch (route) {
             .dashboard => self.pageDashboard(arena, csrf),
             .jobs => self.pageJobs(arena, csrf),
+            .logs_page => self.pageLogs(arena, csrf),
+            .api_events => handler.jsonResponse(arena, .ok, .{ .events = try dk.events.process.list(self.io, arena) }),
             .jobs_skipped => self.pageSkipped(arena, csrf, t.params),
             .api_jobs_skipped => self.apiSkipped(arena, t.params),
             .maintenance => self.pageMaintenance(arena, csrf),
@@ -2853,6 +2857,21 @@ pub const App = struct {
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
     }
+
+    /// Recent events of this process, and the jobs that did not go well (kept in `state.db`, so those of the
+    /// command line too).
+    fn pageLogs(self: *App, arena: Allocator, csrf: ?[]const u8) error{OutOfMemory}!Response {
+        const snap = self.snapshot(arena, 100);
+        const list = try dk.events.process.list(self.io, arena);
+        var bad: std.ArrayList(dk.state_sqlite.Job) = .empty;
+        for (snap.jobs) |j| if (j.state == .failed or j.state == .interrupted or j.rejected > 0) try bad.append(arena, j);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Logs", csrf, "logs") catch return error.OutOfMemory;
+        writeLogs(w, list, bad.items) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
 };
 
 // ---------------------------------------------------------------- helpers
@@ -2905,6 +2924,7 @@ fn renderLogin(arena: Allocator, status: http.Status, notice: ?[]const u8) error
 const nav_items = [_]struct { []const u8, []const u8, []const u8, []const u8, []const u8 }{
     .{ "dashboard", "/", "Dashboard", "Overview", "grid" },
     .{ "jobs", "/jobs", "Jobs", "Overview", "activity" },
+    .{ "logs", "/logs", "Logs", "Overview", "activity" },
     .{ "sources", "/sources", "Sources", "Library", "database" },
     .{ "zim", "/zim", "ZIM files", "Library", "book" },
     .{ "crawl", "/crawl", "Crawl report", "Library", "activity" },
@@ -3789,6 +3809,25 @@ fn writeJobs(w: *Io.Writer, jobs: []const dk.state_sqlite.Job) Io.Writer.Error!v
     try w.writeAll("</tbody></table></div>\n");
 }
 
+fn writeLogs(w: *Io.Writer, list: []const dk.events.Event, bad: []const dk.state_sqlite.Job) Io.Writer.Error!void {
+    try w.writeAll("<h2>Events since the server started</h2>");
+    if (list.len == 0) {
+        try w.writeAll("<p class=\"muted\">Nothing to report.</p>\n");
+    } else {
+        try w.writeAll("<div class=\"tablewrap\"><table class=\"data\"><thead><tr><th>When</th><th>Level</th><th>Where</th><th>What</th></tr></thead><tbody>\n");
+        for (list) |e| {
+            try w.writeAll("<tr><td>");
+            try writeTime(w, e.at);
+            try w.print("</td><td>{t}</td><td>{t}</td><td>", .{ e.level, e.area });
+            try html.writeEscaped(w, e.message);
+            try w.writeAll("</td></tr>\n");
+        }
+        try w.writeAll("</tbody></table></div>\n");
+    }
+    try w.writeAll("<h2>Imports that failed, stopped or skipped items</h2><p class=\"muted\">From the last hundred jobs, those run on the command line included. The number of skipped items links to examples.</p>");
+    try writeJobs(w, bad);
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
@@ -4004,6 +4043,12 @@ test "api: sources and jobs" {
     try testing.expect(std.mem.indexOf(u8, src.body, "\"configured\":false") != null); // the removed source
     try testing.expect(std.mem.indexOf(u8, src.body, "\"enabled\":false") != null);
 
+    dk.events.add(testing.io, .@"error", .program, "a <program> failed", .{});
+    const logs = try f.call(a, .GET, "/logs", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, logs.body, "a &lt;program&gt; failed") != null);
+    const evs = try f.call(a, .GET, "/api/v1/admin/events", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, evs.body, "\"area\":\"program\"") != null);
+    try testing.expectEqual(http.Status.unauthorized, (try f.call(a, .GET, "/api/v1/admin/events", .{})).status);
     const jobs = try f.call(a, .GET, "/api/v1/admin/jobs", .{ .auth = auth });
     try testing.expect(std.mem.indexOf(u8, jobs.body, "\"submitted\":2") != null);
     try testing.expect(std.mem.indexOf(u8, jobs.body, "\"started_at\":1709634030") != null);

@@ -25,6 +25,7 @@ const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
 const api = @import("../connector.zig");
 const doc = @import("../document.zig");
+const events = @import("../events.zig");
 const avmeta = @import("../avmeta.zig");
 const dk_image = @import("../image.zig");
 const dk_exif = @import("../exif.zig");
@@ -239,10 +240,12 @@ pub const FilesConnector = struct {
         var dir = Io.Dir.cwd().openDir(io, self.root, .{ .iterate = true }) catch return error.InvalidSource;
         defer dir.close(io);
         if (self.media and !ffprobeWorks(self.gpa, io)) {
+            events.add(io, .@"error", .program, "source {s}: ffprobe could not be run", .{self.name});
             std.debug.print("files source \"{s}\": media = true needs the ffprobe program (on Ubuntu: sudo apt install ffmpeg), and it could not be run\n", .{self.name});
             return error.SourceFailed;
         }
         if (self.pdf_text and !pdftotextWorks(self.gpa, io)) {
+            events.add(io, .@"error", .program, "source {s}: pdftotext could not be run", .{self.name});
             std.debug.print("files source \"{s}\": pdf_text = true needs the pdftotext program (on Ubuntu: sudo apt install poppler-utils), and it could not be run\n", .{self.name});
             return error.SourceFailed;
         }
@@ -365,6 +368,7 @@ pub const FilesConnector = struct {
         }
         for (0..n) |k| {
             const result = jobs[k].result orelse PdfResult{ .stdout = &.{}, .failed = true };
+            if (result.failed) events.add(io, .warning, .program, "pdftotext failed or gave too much for {s}", .{rels[k]});
             const key = self.gpa.dupe(u8, rels[k]) catch {
                 std.heap.page_allocator.free(result.stdout);
                 continue;

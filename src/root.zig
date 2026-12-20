@@ -22,6 +22,7 @@ pub const render = @import("render.zig");
 pub const ziparchive = @import("ziparchive.zig");
 pub const kiwix = @import("kiwix.zig");
 pub const lexicon = @import("lexicon.zig");
+pub const events = @import("events.zig");
 pub const scheduler = @import("scheduler.zig");
 pub const retrieve = @import("retrieve.zig");
 pub const editdistance = @import("editdistance.zig");

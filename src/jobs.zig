@@ -22,6 +22,7 @@ const state_sqlite = @import("state_sqlite.zig");
 const pipeline = @import("pipeline.zig");
 const runner = @import("runner.zig");
 const maintenance = @import("maintenance.zig");
+const events = @import("events.zig");
 const rebuild = @import("rebuild.zig");
 const sourcestore = @import("sourcestore.zig");
 const kiwix = @import("kiwix.zig");
@@ -726,8 +727,19 @@ pub const Manager = struct {
         }
         if (dl) |d| d.destroy(self.gpa);
         if (lock) |l| l.release(self.io);
+        noteOutcome(self.io, op, source.name, outcome);
         self.record(op, source.name, outcome);
         self.startNext();
+    }
+
+    fn noteOutcome(io: Io, op: Op, name: []const u8, o: Outcome) void {
+        const area: events.Area = if (op == .import or op == .download) .import else .maintenance;
+        const space: []const u8 = if (name.len > 0) " " else "";
+        switch (o.state) {
+            .failed => events.add(io, .@"error", area, "{s}{s}{s} failed: {s}", .{ @tagName(op), space, name, o.failure orelse "no reason was given" }),
+            .completed => events.add(io, if (o.rejected > 0) .warning else .info, area, "{s}{s}{s} completed: {d} done, {d} skipped", .{ @tagName(op), space, name, o.submitted, o.rejected }),
+            else => events.add(io, .info, area, "{s}{s}{s}: {s}", .{ @tagName(op), space, name, @tagName(o.state) }),
+        }
     }
 
     fn summaryPrint(self: *Manager, out: *Outcome, comptime fmt: []const u8, args: anytype) void {

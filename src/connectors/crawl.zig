@@ -30,6 +30,7 @@ const http = std.http;
 const config = @import("../config.zig");
 const api = @import("../connector.zig");
 const doc = @import("../document.zig");
+const events = @import("../events.zig");
 const files = @import("files.zig");
 const langprefer = @import("../langprefer.zig");
 const htmltext = @import("../htmltext.zig");
@@ -1625,9 +1626,13 @@ const Run = struct {
             if (std.mem.eql(u8, name, "StreamTooLong")) return error.TooLarge;
             if (std.mem.eql(u8, name, "Timeout")) return error.Timeout;
             if (std.mem.eql(u8, name, "Canceled")) return error.Canceled;
+            events.add(self.conn.io, .warning, .program, "rendering program could not be run: {s}", .{name});
             return error.Network;
         };
-        if (!r.term.success()) return error.Network;
+        if (!r.term.success()) {
+            events.add(self.conn.io, .warning, .program, "rendering program ended with an error", .{});
+            return error.Network;
+        }
         if (looksLikeChallenge(r.stdout)) return .{ .status = 403, .content_type = "text/html" };
         return .{ .status = 200, .content_type = "text/html; charset=utf-8", .body = r.stdout };
     }

@@ -14,6 +14,7 @@ const build_options = @import("build_options");
 const config = @import("config.zig");
 const doc = @import("document.zig");
 const identity_mod = @import("identity.zig");
+const events = @import("events.zig");
 const search = @import("search.zig");
 
 const have_http = build_options.crawler;
@@ -344,6 +345,8 @@ pub const Service = struct {
         if (force) p.quiet_until.store(0, .monotonic);
         var r = self.askOne(a, p, kind, q, extra);
         r.ms = @intCast(@max(0, @divTrunc(nowNs(self.io) - t0, std.time.ns_per_ms)));
+        // Not the query: only which peer and how it failed.
+        if (r.status != .ok and r.status != .backoff and r.status != .unavailable) events.add(self.io, .warning, .peer, "peer {s}: {t}", .{ p.cfg.name, r.status });
         if (r.status != .backoff and r.status != .unavailable) {
             const now = Io.Clock.real.now(self.io).toSeconds();
             p.last_status.store(@backingInt(r.status), .monotonic);

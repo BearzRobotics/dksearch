@@ -47,7 +47,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | 1 | Fix out-of-date documentation | S | done |
 | 2 | Common Crawl WET files | S | done |
 | 3 | Rebuild from the admin panel | M | done (ADR 0086) |
-| 4 | Logs and diagnostics page | M | to do |
+| 4 | Logs and diagnostics page | M | done (ADR 0087) |
 | 5 | Test a source before importing | M | to do |
 | 6 | Seed bank | L | to do |
 | 7 | Configuration checks through the API, and reload | L | to do |
@@ -92,8 +92,8 @@ Done when a small WET fixture gives one document per record, with its address, a
 Done when a rebuild started in the panel finishes without stopping `serve`, or the decision not to is recorded.
 
 ### 4. Logs and diagnostics page (M) — SPEC 3.2
-- [ ] An admin page of recent operational events and errors: failed jobs, scheduler and peer errors, failures of external programs.
-- [ ] No search queries and no client details (the privacy rule of ADR 0012).
+- [x] An admin page of recent operational events and errors: failed jobs, scheduler and peer errors, failures of external programs.
+- [x] No search queries and no client details (the privacy rule of ADR 0012).
 
 Done when a failed import can be understood from the panel alone.
 
