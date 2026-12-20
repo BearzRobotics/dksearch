@@ -1603,6 +1603,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
             .store = &source_store,
             .config_path = config_path,
             .restart = .{ .ctx = &restart_dummy, .request = requestRestart },
+            .running = &cfg,
             .jobs = if (job_manager_ready) &job_manager else null,
             .searcher = searcher,
             .regex = if (admin_regex_service) |*r| r else null,

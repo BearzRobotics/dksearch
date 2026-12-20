@@ -56,6 +56,8 @@ pub const Options = struct {
     config_path: ?[]const u8 = null,
     /// Present when the process can restart itself: the "Restart dksearch" button.
     restart: ?Restart = null,
+    /// The configuration the process started with: what a reload is compared against.
+    running: ?*const dk.config.Config = null,
     /// The owner's password sign-in on the search page (the card on the Access page sets it).
     owner: ?*dk.owner.OwnerLogin = null,
     /// The thumbnail cache of the gallery (`[images] thumbnails`), with its settings, for the Maintenance page.
@@ -170,7 +172,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/seeds", "/actions/seeds", "/api/v1/admin/seeds", "/api/v1/admin/seeds/export", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/seeds", "/actions/seeds", "/actions/config-check", "/actions/config-reload", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/api/v1/admin/seeds", "/api/v1/admin/seeds/export", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -178,7 +180,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, seeds_page, action_seeds, api_seeds, api_seeds_export, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, action_config_check, action_config_reload, api_config_check, api_config_reload, seeds_page, action_seeds, api_seeds, api_seeds_export, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
@@ -194,6 +196,10 @@ pub const App = struct {
             .{ "/actions/sources", .action_sources },
             .{ "/actions/source-test", .action_source_test },
             .{ "/seeds", .seeds_page },
+            .{ "/actions/config-check", .action_config_check },
+            .{ "/actions/config-reload", .action_config_reload },
+            .{ "/api/v1/admin/config/check", .api_config_check },
+            .{ "/api/v1/admin/config/reload", .api_config_reload },
             .{ "/actions/seeds", .action_seeds },
             .{ "/api/v1/admin/seeds", .api_seeds },
             .{ "/api/v1/admin/seeds/export", .api_seeds_export },
@@ -279,7 +285,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_seeds or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_seeds or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -309,6 +315,10 @@ pub const App = struct {
             .action_maintenance => self.startOperation(arena, req, auth, false),
             .action_source_test => self.testSource(arena, req, auth, csrf, false),
             .seeds_page => self.pageSeeds(arena, csrf, t.params),
+            .action_config_check => self.configAction(arena, req, auth, false, false),
+            .action_config_reload => self.configAction(arena, req, auth, false, true),
+            .api_config_check => self.configAction(arena, req, auth, true, false),
+            .api_config_reload => self.configAction(arena, req, auth, true, true),
             .action_seeds => self.editSeeds(arena, req, auth, false),
             .api_seeds => if (req.method == .POST) self.editSeeds(arena, req, auth, true) else self.apiSeeds(arena, t.params),
             .api_seeds_export => self.exportSeeds(arena, t.params),
@@ -469,6 +479,73 @@ pub const App = struct {
         writeSourceTest(w, name, report) catch return error.OutOfMemory;
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    // ------------------------------------------------- checking and reloading
+
+    /// What a check or reload found. `outcome` is `valid`, `invalid`, `unchanged`, `applied` or `restarting`.
+    const ConfigReport = struct { outcome: []const u8, key: []const u8 = "", message: []const u8 = "" };
+
+    /// Checks the configuration (the posted `text`, or the file) as `check-config` does; with `apply`, takes the file
+    /// into use, all of it or none (docs/decisions/0090).
+    fn configAction(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool, apply: bool) error{OutOfMemory}!Response {
+        const params = switch (try self.checkActionUpTo(arena, req, auth, is_api, max_seed_form)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const path = self.opts.config_path orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_config_file", .message = "the server was started without --config, so there is no configuration file" });
+
+        self.edit_mutex.lockUncancelable(self.io);
+        defer self.edit_mutex.unlock(self.io);
+        // Posted text is only ever checked; a reload takes what is in the file.
+        const posted: ?[]const u8 = if (apply) null else if (params.get("text")) |t| (if (t.len > 0) t else null) else null;
+        const text = posted orelse (self.readConfigText(arena) orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "config_unreadable", .message = "cannot read the configuration file" }));
+
+        var d: dk.config.Diagnostic = .{};
+        var cfg = dk.config.loadFromSlice(self.gpa, path, text, &d) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return configReport(arena, is_api, .bad_request, try invalidReport(arena, &d)),
+        };
+        var taken = false;
+        defer if (!taken) cfg.deinit();
+        dk.connectors.validateAll(cfg.sources, &d) catch return configReport(arena, is_api, .bad_request, try invalidReport(arena, &d));
+        if (!apply) return configReport(arena, is_api, .ok, .{ .outcome = "valid" });
+
+        const running = self.opts.running orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_reload", .message = "reloading is not available here" });
+        switch (dk.reload.plan(running, self.sources(), &cfg)) {
+            .unchanged => return configReport(arena, is_api, .ok, .{ .outcome = "unchanged", .message = "the server is already running what the file says" }),
+            .sources => {
+                const store = self.opts.store orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_reload", .message = "reloading is not available here" });
+                try store.replace(cfg);
+                taken = true;
+                return configReport(arena, is_api, .ok, .{ .outcome = "applied", .message = "the sources were changed while running" });
+            },
+            .restart => {
+                const hook = self.opts.restart orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "needs_restart", .message = "these changes need a restart, which this server cannot do itself; nothing was changed" });
+                if ((self.opts.jobs.?.current(arena) catch return error.OutOfMemory) != null) return actionFailure(arena, is_api, .{ .status = .conflict, .code = "busy", .message = "these changes need a restart, and an import is running; nothing was changed" });
+                hook.request(hook.ctx);
+                return configReport(arena, is_api, .ok, .{ .outcome = "restarting", .message = "these changes need a restart; dksearch is restarting" });
+            },
+        }
+    }
+
+    fn invalidReport(arena: Allocator, d: *const dk.config.Diagnostic) Allocator.Error!ConfigReport {
+        return .{ .outcome = "invalid", .key = try arena.dupe(u8, d.key()), .message = try arena.dupe(u8, d.message()) };
+    }
+
+    fn configReport(arena: Allocator, is_api: bool, status: http.Status, r: ConfigReport) error{OutOfMemory}!Response {
+        if (is_api) return handler.jsonResponse(arena, status, r);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Configuration", null, "settings") catch return error.OutOfMemory;
+        w.print("<p class=\"notice {s}\" role=\"status\">{s}. ", .{ if (status == .ok) "ok" else "err", r.outcome }) catch return error.OutOfMemory;
+        if (r.key.len > 0) {
+            html.writeEscaped(w, r.key) catch return error.OutOfMemory;
+            w.writeAll(": ") catch return error.OutOfMemory;
+        }
+        html.writeEscaped(w, r.message) catch return error.OutOfMemory;
+        w.writeAll("</p><p><a class=\"btn secondary\" href=\"/settings\">Back to Settings</a></p></main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, status, aw.written());
     }
 
     // ----------------------------------------------------------- seed bank
@@ -959,6 +1036,9 @@ pub const App = struct {
         if (csrf) |token| {
             w.writeAll("<section class=\"card\"><h2>Restart</h2><p class=\"muted\">Settings are read when dksearch starts. The file is checked first: if it has a problem nothing is restarted.</p>") catch return error.OutOfMemory;
             self.writeRestartForm(w, token) catch return error.OutOfMemory;
+            if (self.opts.jobs != null and self.opts.config_path != null) {
+                w.print("<p class=\"muted\">After editing the file by hand: Check reads it and says what is wrong; Reload takes it into use, without a restart when only sources changed.</p><form class=\"inline\" action=\"/actions/config-check\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn secondary\">Check the file</button></form> <form class=\"inline\" action=\"/actions/config-reload\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn secondary\">Reload</button></form>", .{ token, token }) catch return error.OutOfMemory;
+            }
             if (self.opts.restart == null) w.writeAll("<p class=\"muted\">This server cannot restart itself; restart it from the shell or with <code>systemctl restart dksearch</code>.</p>") catch return error.OutOfMemory;
             w.writeAll("</section>") catch return error.OutOfMemory;
         }
@@ -4263,6 +4343,46 @@ test "the seed bank: add, list, export, import and refuse, through the admin API
     try testing.expectEqual(http.Status.not_found, (try f.call(a, .POST, "/api/v1/admin/seeds", .{ .auth = auth, .body = "source=notes&op=delete&url=x" })).status);
     const file = try f.tmp.dir.readFileAlloc(testing.io, "seeds.toml", a, .limited(4096));
     try testing.expect(std.mem.indexOf(u8, file, "# kept") != null);
+}
+
+test "checking and reloading the configuration: a bad file changes nothing" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.enableJobs();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var store = dk.sourcestore.Store.init(testing.allocator, testing.io, &.{});
+    defer store.deinit();
+    var d: dk.config.Diagnostic = .{};
+    var running = try dk.config.loadFromSlice(testing.allocator, "t", "", &d);
+    defer running.deinit();
+    var pb: [160]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, ".zig-cache/tmp/{s}/dk.toml", .{f.tmp.sub_path});
+    f.app.opts.config_path = path;
+    f.app.opts.store = &store;
+    f.app.opts.running = &running;
+    const auth = try f.bearer(a);
+
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "dk.toml", .data = "[[source]]\nname = \"new\"\nkind = \"files\"\n" });
+    const bad = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
+    try testing.expectEqual(http.Status.bad_request, bad.status);
+    try testing.expect(std.mem.indexOf(u8, bad.body, "\"invalid\"") != null);
+    try testing.expectEqual(@as(usize, 0), store.snapshot().len);
+
+    const checked = try f.call(a, .POST, "/api/v1/admin/config/check", .{ .auth = auth, .body = "text=%5Bserver%5D%0Aport%3D9000%0A" });
+    try testing.expect(std.mem.indexOf(u8, checked.body, "\"valid\"") != null);
+
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "dk.toml", .data = "[[source]]\nname = \"new\"\nkind = \"files\"\npath = \"/x\"\n" });
+    const good = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, good.body, "\"applied\"") != null);
+    try testing.expectEqualStrings("new", store.snapshot()[0].name);
+
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "dk.toml", .data = "[server]\nport = 9000\n" });
+    const needs = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
+    try testing.expectEqual(http.Status.conflict, needs.status);
+    try testing.expectEqualStrings("new", store.snapshot()[0].name);
 }
 
 const Fixture = struct {

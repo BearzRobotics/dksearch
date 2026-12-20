@@ -307,6 +307,12 @@ POST /api/v1/admin/seeds
 GET /api/v1/admin/seeds/export?source=NAME[&category=C]
 : The seeds as a TOML collection to import elsewhere.
 
+POST /api/v1/admin/config/check
+: With actions enabled, checks the form field `text` as a configuration, or the file when there is none: `outcome` (`valid` or `invalid`), `key`, `message`.
+
+POST /api/v1/admin/config/reload
+: Takes the configuration file into use, all of it or none: `outcome` is `unchanged`, `applied` (only sources differed), `restarting` or `invalid`. Status 409 when a restart is needed and cannot be done (an import is running, or the server cannot restart itself).
+
 GET /api/v1/admin/events
 : The newest events of the server process (`events`: `at` in Unix seconds, `level` `info`, `warning` or `error`, `area`, `message`), newest first: finished jobs, scheduler, peers and external programs. In memory only; no queries or client details.
 

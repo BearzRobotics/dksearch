@@ -597,6 +597,8 @@ Example:
 Regular-expression search (the `[search]` table): in a query on the public page or API, a regular expression keeps only the candidate documents whose stored text matches it. The words of the query choose the candidates through the index, in ranking order, so at least one word is required; the expression is then checked against the first 1 MiB of each candidate's text (8 MiB on the administration page). It is meant for finding patterns that words cannot express (product codes, dates, phone numbers, `colou?r`), not for scanning the corpus: with the default limits at most 200 candidates are checked in at most half a second, and when a limit stops the search the response says so. Because anyone who can reach the public page can type a pattern, everything is bounded: pattern length, nesting, repeat counts, matching steps per document, candidates, time and the number of simultaneous regex queries; the administration interface uses ten times the limits. The matcher works on bytes, not characters (so `.` matches one byte of a multi-byte character) and has no Unicode properties (`\p{L}`); it is regex-zig (vendor/regex-zig, docs/decisions/0020). Set `regex = false` to switch the feature off.
 
 
+After editing the configuration file by hand, **Check the file** on the Settings page of the administration interface reports what is wrong, and **Reload** takes it into use: at once when only sources changed, otherwise by restarting. A file with a problem changes nothing.
+
 # OLLAMA, MODELS AND WRITTEN ANSWERS
 
 Models for semantic search and written answers run in [Ollama](https://ollama.com), a separate program you install and start; dksearch never starts it and never downloads a model by itself.

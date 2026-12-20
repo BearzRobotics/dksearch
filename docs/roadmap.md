@@ -50,7 +50,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | 4 | Logs and diagnostics page | M | done (ADR 0087) |
 | 5 | Test a source before importing | M | done (ADR 0088) |
 | 6 | Seed bank | L | done (ADR 0089) |
-| 7 | Configuration checks through the API, and reload | L | to do |
+| 7 | Configuration checks through the API, and reload | L | done (ADR 0090) |
 | 8 | Fetch chosen sites from Common Crawl | L | to do |
 | L1 | Legal: design of fields, section splitting, overlaps | M | done (ADR 0084) |
 | L2 | Legal: Harvard case law reader | M | done |
@@ -113,8 +113,8 @@ Done when a collection can be exported from one install, imported on another and
 
 ### 7. Configuration through the API, and reload (L) — SPEC 3.3, 9
 Today: `check-config` on the command line; the panel's own edits apply at once; a file edited by hand needs a restart.
-- [ ] Validate a configuration through the admin API.
-- [ ] A controlled reload that applies all of a valid file or none of it. Design record first: which settings can change while running.
+- [x] Validate a configuration through the admin API.
+- [x] A controlled reload that applies all of a valid file or none of it. Design record first: which settings can change while running.
 
 Done when a bad file leaves the running configuration untouched and says why.
 
