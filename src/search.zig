@@ -283,6 +283,9 @@ pub const SourceStat = struct { name: []const u8, docs: u64, last_added: ?i64 = 
 /// `prefix`: words that begin with it; `spelling`: words a few edits away; `known`: the word itself if the index has it.
 pub const WordKind = enum { prefix, spelling, known };
 
+/// A tag and how many documents the caller may see carry it.
+pub const TagCount = struct { tag: []const u8, documents: u64 };
+
 pub const Searcher = struct {
     ptr: *anyopaque,
     vtable: *const VTable,
@@ -304,6 +307,7 @@ pub const Searcher = struct {
         doc_freq: ?*const fn (ptr: *anyopaque, arena: Allocator, words: []const []const u8) Error![]const u32 = null,
         words: ?*const fn (ptr: *anyopaque, arena: Allocator, word: []const u8, kind: WordKind, limit: u32) Error![]const []const u8 = null,
         export_page: ?*const fn (ptr: *anyopaque, arena: Allocator, connector: []const u8, after: i64, limit: u32) Error![]const ExportRow = null,
+        tags: ?*const fn (ptr: *anyopaque, arena: Allocator, q: Query, limit: u32) Error![]const TagCount = null,
     };
 
     /// How many documents contain each of `words` (empty if the index cannot say).
@@ -326,6 +330,12 @@ pub const Searcher = struct {
     }
 
     /// Documents per source (empty if the index cannot say).
+    /// The most used tags among the documents `q.scope` and `q.safe_search` allow; nothing else of `q` is read.
+    pub fn tags(self: Searcher, arena: Allocator, q: Query, limit: u32) Error![]const TagCount {
+        const f = self.vtable.tags orelse return &.{};
+        return f(self.ptr, arena, q, limit);
+    }
+
     pub fn sourceStats(self: Searcher, arena: Allocator) Error![]const SourceStat {
         const f = self.vtable.source_stats orelse return &.{};
         return f(self.ptr, arena);

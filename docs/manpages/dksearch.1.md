@@ -394,6 +394,8 @@ Original files with `serve_originals = true`: the viewer page of a document gets
 
 Statistics: `[server] statistics = true` keeps, for each day, how many searches there were, how many found nothing and how many came through the API, in `statistics.txt` in the data directory (400 days), shown on the administration Status page. No words searched for, addresses or anything about the searcher are kept. It is off unless asked for, and read at start.
 
+Tags: `/tags` on the search server lists the 500 most used tags with how many pages carry each, counting only what the visitor may see (their collections, safe search and the blocklists); each is a search for that tag.
+
 Saved searches: the owner signed in has a *Save this search* button under results; `/saved` lists them, with their filters, and removes them. They are kept in `saved-searches.txt` in the data directory, at most 200. Nothing about any search is kept unless the button is pressed.
 
 Playing audio and video: with `serve_originals = true` (and `media = true`, so they are indexed) the document page of a recording has a player; `/doc/ID?t=90` starts 90 seconds in. The server hands the browser at most 4 MiB at a time, so the size of the file does not matter. Nothing is converted: the browser must be able to play the format.

@@ -1021,6 +1021,20 @@ pub fn writeArticle(w: *Writer, title: []const u8, source: []const u8, body: []c
     try w.writeAll("</div>\n<p><a href=\"/\">&larr; New search</a></p></main></body></html>\n");
 }
 
+pub fn writeTags(w: *Writer, tags: []const dk.search.TagCount) Writer.Error!void {
+    try writeHead(w, "Tags");
+    try w.writeAll("<body>");
+    try writeTopBar(w, .all);
+    try w.writeAll("<main class=\"docpage\"><h2>Tags</h2>\n");
+    if (tags.len == 0) try w.writeAll("<p class=\"muted\">No page in the index has tags of its own.</p>");
+    try w.writeAll("<p class=\"tags\">");
+    for (tags) |t| {
+        try writeTagChip(w, t.tag);
+        try w.print("<span class=\"muted small\">{d}</span> ", .{t.documents});
+    }
+    try w.writeAll("</p></main></body></html>\n");
+}
+
 pub const Saved = struct { query_string: []const u8, label: []const u8 };
 
 pub fn writeSaved(w: *Writer, items: []const Saved) Writer.Error!void {

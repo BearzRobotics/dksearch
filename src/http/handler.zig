@@ -53,7 +53,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, home, search_page, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, saved_page, search_script, api_export, api_peers, api_health, style, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, home, search_page, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, saved_page, tags_page, search_script, api_export, api_peers, api_health, style, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -71,6 +71,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/feedback")) return .feedback_action;
     if (std.mem.eql(u8, path, "/suggest")) return .suggest_action;
     if (std.mem.eql(u8, path, "/saved")) return .saved_page;
+    if (std.mem.eql(u8, path, "/tags")) return .tags_page;
     if (std.mem.eql(u8, path, "/api/v1/suggest")) return .api_suggest;
     if (std.mem.eql(u8, path, "/api/v1/similar")) return .api_similar;
     if (std.mem.eql(u8, path, "/api/v1/export")) return .api_export;
@@ -529,6 +530,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .feedback_action => try feedbackAction(arena, services, method, caller),
         .suggest_action => try suggestAction(arena, services, method, caller),
         .saved_page => try savedPage(arena, services, method, caller),
+        .tags_page => try tagsPage(arena, searcher, services),
         .lock_action => try lockAction(arena, services, caller),
         .api_similar => try apiSimilar(arena, searcher, services, t.params),
         .api_export => try apiExport(arena, searcher, services, t.params),
@@ -1112,6 +1114,16 @@ fn feedbackAction(arena: Allocator, services: Services, method: http.Method, cal
     var resp = plain(.ok, "ok\n");
     resp.headers = headersWith(arena, &.{no_store});
     return resp;
+}
+
+/// `/tags`: the most used tags, each a search for the pages that carry it.
+fn tagsPage(arena: Allocator, searcher: dk.search.Searcher, services: Services) error{OutOfMemory}!Response {
+    var q: dk.search.Query = .{ .text = "" };
+    try limitQuery(arena, &q, services);
+    const tags: []const dk.search.TagCount = if (services.scope.none()) &.{} else searcher.tags(arena, q, 500) catch |e| return searchFailure(arena, e, false);
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    html.writeTags(&aw.writer, tags) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
 }
 
 /// `/saved`: the searches the owner kept. GET lists them; POST `s` (the query part of a search address) keeps one,

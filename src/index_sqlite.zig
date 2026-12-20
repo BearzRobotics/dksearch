@@ -521,7 +521,7 @@ pub const SqliteIndex = struct {
     }
 
     pub fn searcher(self: *SqliteIndex) search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = searchImpl, .info = infoImpl, .search_chunks = searchChunksImpl, .source_stats = sourceStatsImpl, .words = wordsImpl, .doc_freq = docFreqImpl, .export_page = exportPageImpl } };
+        return .{ .ptr = self, .vtable = &.{ .search = searchImpl, .info = infoImpl, .search_chunks = searchChunksImpl, .source_stats = sourceStatsImpl, .words = wordsImpl, .doc_freq = docFreqImpl, .export_page = exportPageImpl, .tags = tagsImpl } };
     }
 
     pub fn imageSearcher(self: *SqliteIndex) search.ImageSearcher {
@@ -923,6 +923,32 @@ pub const SqliteIndex = struct {
             const name = st.colText(0) orelse continue;
             const n = st.colInt(1);
             try out.append(arena, .{ .name = try arena.dupe(u8, name), .docs = if (n < 0) 0 else @intCast(n), .last_added = colOptInt(st, 2) });
+        }
+        return out.items;
+    }
+    pub fn tagsImpl(ptr: *anyopaque, arena: Allocator, q: search.Query, limit: u32) search.Error![]const search.TagCount {
+        const self: *SqliteIndex = @ptrCast(@alignCast(ptr));
+        if (!self.has_meta) return &.{};
+        var sql: std.ArrayList(u8) = .empty;
+        var binds: std.ArrayList(Bind) = .empty;
+        try sql.appendSlice(arena, "SELECT m.value, COUNT(*) FROM doc_meta m JOIN docs d ON d.rowid = m.doc WHERE m.key = 'tag' AND m.value <> 'image'");
+        try scopeSql(arena, q.scope, &sql, &binds);
+        try sql.appendSlice(arena, self.banClause(q.safe_search));
+        if (q.safe_search) try sql.appendSlice(arena, self.safe_tags_clause);
+        try sql.print(arena, " GROUP BY m.value COLLATE NOCASE ORDER BY COUNT(*) DESC, m.value LIMIT {d}", .{limit});
+        const st = Stmt.prepare(self.db, try arena.dupeSentinel(u8, sql.items, 0)) catch |e| return searchError(e);
+        defer st.deinit();
+        for (binds.items, 0..) |b, i| {
+            const n: c_int = @intCast(9 + i);
+            (switch (b) {
+                .text => |t| st.text(n, t),
+                .int => |v| st.int(n, v),
+            }) catch |e| return searchError(e);
+        }
+        var out: std.ArrayList(search.TagCount) = .empty;
+        while (st.step() catch |e| return searchError(e)) {
+            const tag = st.colText(0) orelse continue;
+            try out.append(arena, .{ .tag = try arena.dupe(u8, tag), .documents = @intCast(@max(st.colInt(1), 0)) });
         }
         return out.items;
     }
@@ -1916,7 +1942,7 @@ pub const SearchPool = struct {
     }
 
     pub fn searcher(self: *SearchPool) search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = poolSearch, .info = poolInfo, .search_chunks = poolSearchChunks, .source_stats = poolSourceStats, .words = poolWords, .doc_freq = poolDocFreq, .export_page = poolExportPage } };
+        return .{ .ptr = self, .vtable = &.{ .search = poolSearch, .info = poolInfo, .search_chunks = poolSearchChunks, .source_stats = poolSourceStats, .words = poolWords, .doc_freq = poolDocFreq, .export_page = poolExportPage, .tags = poolTags } };
     }
 
     pub fn imageSearcher(self: *SearchPool) search.ImageSearcher {
@@ -1980,6 +2006,18 @@ pub const SearchPool = struct {
             if (slot.busy.cmpxchgStrong(false, true, .acquire, .monotonic) == null) {
                 defer slot.busy.store(false, .release);
                 return SqliteIndex.sourceStatsImpl(&slot.index, arena);
+            }
+        }
+        unreachable;
+    }
+    fn poolTags(ptr: *anyopaque, arena: Allocator, q: search.Query, limit: u32) search.Error![]const search.TagCount {
+        const self: *SearchPool = @ptrCast(@alignCast(ptr));
+        self.idle.waitUncancelable(self.io);
+        defer self.idle.post(self.io);
+        for (self.slots) |*slot| {
+            if (slot.busy.cmpxchgStrong(false, true, .acquire, .monotonic) == null) {
+                defer slot.busy.store(false, .release);
+                return SqliteIndex.tagsImpl(&slot.index, arena, q, limit);
             }
         }
         unreachable;
@@ -3029,6 +3067,24 @@ test "pool: same answers as one connection, also from many threads at once" {
 
 fn putDoc(idx: *SqliteIndex, d: doc.Document) !void {
     try idx.indexer().add(d.id(), d);
+}
+
+test "the tags are counted among what the caller may see" {
+    var idx = try SqliteIndex.open(":memory:", .{ .sync = .off });
+    defer idx.close();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try putDoc(&idx, .{ .connector = "open", .source_id = "1", .title = "A", .text = "t", .extra = &.{ .{ .key = "tag", .value = "Sunset" }, .{ .key = "tag", .value = "sea" } } });
+    try putDoc(&idx, .{ .connector = "open", .source_id = "2", .title = "B", .text = "t", .extra = &.{.{ .key = "tag", .value = "sunset" }} });
+    try putDoc(&idx, .{ .connector = "private", .source_id = "3", .title = "C", .text = "t", .extra = &.{.{ .key = "tag", .value = "secret" }} });
+    const all = try idx.searcher().tags(a, .{ .text = "" }, 10);
+    try testing.expectEqual(@as(usize, 3), all.len);
+    try testing.expectEqual(@as(u64, 2), all[0].documents);
+    const some = try idx.searcher().tags(a, .{ .text = "", .scope = &.{"open"} }, 10);
+    try testing.expectEqual(@as(usize, 2), some.len);
+    for (some) |t| try testing.expect(!std.mem.eql(u8, t.tag, "secret"));
+    try testing.expectEqual(@as(usize, 0), (try idx.searcher().tags(a, .{ .text = "", .scope = &.{} }, 10)).len);
 }
 
 test "what cites something is found by the whole citation, however many a document makes" {

@@ -159,7 +159,7 @@ The goal: the documents under `/mnt/ebooks` that need converting are run through
 - **More marks:** the golden set is small (11 queries) and partly chosen by the author. Marks on many different searches are what lets the weights (title weight, language factor, per-domain limit) be tuned and the project defaults changed (title weight is 10 in the project, 100 on the owner's instance).
 
 **Search quality**
-- Near-duplicate collapse beyond the same address or text; related searches; the score breakdown on the results page (`explain=1` exists); opt-in browser-side session context.
+- Near-duplicate collapse beyond the same address or text; opt-in browser-side session context. (Related searches, ADR 0073, and the score breakdown shown to the owner are done.)
 - Typo correction now offers only words in five or more documents (in an index of a thousand or more), which is quicker and stops one-off garbage tokens being offered ("sourdough strater" finds the Sourdough article first). The cost of searches that match many documents is addressed by ranking from the best 2,000 candidates (ADR 0072): "language" 607 ms to 120 ms.
 - The language of Latin-script pages that did not say it (a French page without `lang`) is still unknown, so the language factor cannot demote it; a small statistical guess from common words is the next step.
 - Other languages: question words, word forms and the language-of-address list are English only.
@@ -171,7 +171,7 @@ The goal: the documents under `/mnt/ebooks` that need converting are run through
 
 - **Crawler, next:** reading PDFs and office files (pdftotext and the office readers exist; Docs, Sheets and Slides are empty until the crawler uses them; ask the owner first); a pipelined frontier with no levels (0079 is the smaller fix); video files and their duration and resolution; the crawl keeps running on the owner's playground and should be left running (restarts send a running job back to level 0, so avoid them).
 - **Playground notes (owner's machine, not part of the code):** the old `curated-images` source's ~1,200 documents are left in the index on purpose (the gallery folds their repeats); the Anti-Porn HOSTS list is in `[filters] blocklist_files`, deviantart.com allowed; kink.com is not in `safesearch.toml` (asked, no answer).
-- **Tags, next:** measure `tag_boost` once the crawl has re-fetched tagged pages; a `/tags` browse page; anchor-text and heading weighting; duration and resolution shown on results.
+- **Tags, next:** measure `tag_boost` once the crawl has re-fetched tagged pages; anchor-text and heading weighting. (The `/tags` page and duration and resolution on results are done.)
 
 ## Then
 
