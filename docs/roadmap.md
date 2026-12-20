@@ -58,7 +58,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | L4 | Legal: Michigan statutes XML reader | M | done (ADR 0085) |
 | L5 | Legal: CourtListener CSV reader | M | done (ADR 0092); whole import not run |
 | L6 | Legal: Michigan PDFs, a sample first | S | sampled: not needed |
-| L7 | Legal: measure index size and import time | S | case law and federal law sampled, Michigan statutes done (`performance.md`) |
+| L7 | Legal: measure index size and import time | S | done for case law (sample), federal (sample), Michigan, California, Texas; CourtListener not measured |
 | L8 | Legal: download from the admin panel | L | done (ADR 0093) |
 | L9 | Legal: other states, one at a time | L | California and Texas done (ADRs 0095, 0096); others need their sources checked |
 | L10 | Legal: citation links between cases, statutes and regulations | L | done (ADR 0094) |
@@ -66,8 +66,8 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | R2 | Library: sample run and estimate | M | waiting: a Docling run needs the owner's yes |
 | R3 | Library: resumable conversion script | M | done (ADR 0097), tested with a stand-in converter |
 | R4 | Library: link converted files to originals, for page citations | M | done (ADR 0097) |
-| R5 | Library: decide where the index lives, measure its size | S | to do |
-| R6 | Library: check retrieval quality on real questions | M | to do |
+| R5 | Library: decide where the index lives, measure its size | S | size measured (about 40 to 50 GB); the place is the owner's choice |
+| R6 | Library: check retrieval quality on real questions | M | needs converted files and the owner\'s questions |
 
 ## Missing against the specification
 
@@ -131,7 +131,7 @@ Fetching United States and Michigan law from the admin panel, as ZIM files are f
 - [x] Reader: Michigan Compiled Laws XML (UTF-16).
 - [x] Reader: CourtListener bulk CSV (bzip2).
 - [x] Michigan PDFs, looked at on 2026-12-20: of 299,938 files, judging by their names all but one are copies of whole acts (`mcl-Act-N-of-YEAR.pdf`) in monthly folders from 2019 to 2026. The current chapters' XML should hold the same law (not compared text by text), so they are not imported; they matter only for how an act read in a given month.
-- [ ] Measure index size and import time on a sample of each before a full import.
+- [x] Measure index size and import time on a sample of each before a full import.
 - [ ] Other states (L9), when the federal and Michigan readers are done. Bills (LegiScan, Open States) are not codes and are not planned. Checked on 2026-12-20:
   - California, done (ADR 0095): the official site has yearly and daily database ZIPs (tab-delimited tables, section text as XML), https://downloads.leginfo.legislature.ca.gov/.
   - Texas, done (ADR 0096): the official site offers each code as ZIPped chapter files (PDF, HTML or Word), https://statutes.capitol.texas.gov/download/.

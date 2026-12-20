@@ -166,3 +166,15 @@ The `uslaw` format (ADR 0085), a ReleaseSafe build, data directory on an NVMe dr
 | Michigan Compiled Laws, the current 241 chapters | 43,823 documents, 307 MB of data |
 
 The sample run rejected 379 documents for text cut inside a character, fixed since; a second run without the annual CFR rejected none. One annual CFR edition is about half the sample's documents, so all 28 editions would be roughly 6 million documents and 70 GB: an estimate from one year, not a measurement.
+
+## California, Texas and the library's PDFs (2026-12-20)
+
+A ReleaseSafe build, data directory on an NVMe drive.
+
+| Measure | Result |
+|---|---|
+| California codes and constitution (session 2027 file) | 163,467 sections, 103 s, 172 MB of memory at most, 995 MB of data |
+| Texas codes and constitution (31 ZIPs) | 123,373 sections, 65 to 85 s, 21 MB of memory at most |
+| 200 random PDFs of the library with `pdf_text = true` (2.1 GB) | 173 imported, 25 without text, 2 unreadable; 53 s, 115 MB of memory; 240 MB of data |
+
+Extrapolated from the PDFs to all 30,000: about 36 GB of data for the files with text, plus what conversion adds for the scans (some 1.2 to 1.3 million pages), so perhaps 40 to 50 GB. A straight-line estimate from a 0.7 % sample. The sample was copied to the fast drive first; reading from the library's own disk will be slower than its 53 s suggests (2 to 3 hours at that rate).
