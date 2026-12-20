@@ -49,7 +49,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | 3 | Rebuild from the admin panel | M | done (ADR 0086) |
 | 4 | Logs and diagnostics page | M | done (ADR 0087) |
 | 5 | Test a source before importing | M | done (ADR 0088) |
-| 6 | Seed bank | L | to do |
+| 6 | Seed bank | L | done (ADR 0089) |
 | 7 | Configuration checks through the API, and reload | L | to do |
 | 8 | Fetch chosen sites from Common Crawl | L | to do |
 | L1 | Legal: design of fields, section splitting, overlaps | M | done (ADR 0084) |
@@ -104,10 +104,10 @@ Done when a wrong path, seeds file or dump format is reported before an import.
 
 ### 6. Seed bank (L) — SPEC 4.3
 Today: seeds files (text, or TOML of which only `url`, `sitemap` and the section name are read) and suggested sites.
-- [ ] Design record: where seeds live (a file the program edits, or operational state), and how this relates to crawl sources.
-- [ ] Per seed: name, description, category, enabled, depth and domain limits, priority, schedule hint.
-- [ ] Admin page to list, add, change and disable seeds.
-- [ ] Export and import of collections. An import never sets `ignore_robots`, private addresses or network limits.
+- [x] Design record: where seeds live (a file the program edits, or operational state), and how this relates to crawl sources.
+- [x] Per seed: name, description, category, enabled, depth and domain limits, priority, schedule hint.
+- [x] Admin page to list, add, change and disable seeds.
+- [x] Export and import of collections. An import never sets `ignore_robots`, private addresses or network limits.
 
 Done when a collection can be exported from one install, imported on another and crawled.
 

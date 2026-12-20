@@ -298,6 +298,15 @@ POST /api/v1/admin/sources
 POST /api/v1/admin/sources/test
 : With actions enabled, tries the source named by the form field `source` and returns when done: `verdict` (`ok`, `nothing` or `failed`), `problems`, `documents` (`source_id`, `title`, `url`, `excerpt`, `characters`), `rejected`, `reasons`, `examples`, `stopped_early`. Nothing is stored.
 
+GET /api/v1/admin/seeds?source=NAME
+: The seeds of a crawl source whose seeds file is TOML: `url`, `category`, `name`, `description`, `enabled`, `sitemap`, `depth`, `max_pages`, `priority`, `schedule`.
+
+POST /api/v1/admin/seeds
+: With actions enabled, changes them. Form fields `source` and `op`: `save` (the fields above), `delete` (`url`), `toggle` (`url`, `enabled`) or `import` (`text`: a TOML collection or a list of addresses; only the fields above are taken).
+
+GET /api/v1/admin/seeds/export?source=NAME[&category=C]
+: The seeds as a TOML collection to import elsewhere.
+
 GET /api/v1/admin/events
 : The newest events of the server process (`events`: `at` in Unix seconds, `level` `info`, `warning` or `error`, `area`, `message`), newest first: finished jobs, scheduler, peers and external programs. In memory only; no queries or client details.
 

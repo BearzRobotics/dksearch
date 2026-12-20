@@ -53,6 +53,17 @@ pub fn parseTarget(arena: Allocator, target: []const u8) Error!Target {
     const path = if (q) |i| target[0..i] else target;
     const qs = if (q) |i| target[i + 1 ..] else "";
 
+    return .{ .path = path, .params = try parsePairs(arena, qs) };
+}
+
+/// A posted form, which may be longer than a request target (a list to import).
+pub fn parseForm(arena: Allocator, body: []const u8, max_bytes: usize) Error!Params {
+    if (body.len > max_bytes) return error.BadEncoding;
+    for (body) |b| if (b <= 0x20 or b == 0x7f) return error.BadEncoding;
+    return parsePairs(arena, body);
+}
+
+fn parsePairs(arena: Allocator, qs: []const u8) Error!Params {
     var pairs: std.ArrayList(Pair) = .empty;
     var it = std.mem.splitScalar(u8, qs, '&');
     while (it.next()) |part| {
@@ -66,7 +77,7 @@ pub fn parseTarget(arena: Allocator, target: []const u8) Error!Target {
             .value = try decode(arena, raw_value),
         });
     }
-    return .{ .path = path, .params = .{ .pairs = pairs.items } };
+    return .{ .pairs = pairs.items };
 }
 
 /// application/x-www-form-urlencoded decoding: '+' is a space, %XX is a byte.

@@ -31,6 +31,7 @@ const config = @import("../config.zig");
 const api = @import("../connector.zig");
 const doc = @import("../document.zig");
 const events = @import("../events.zig");
+const seedbank = @import("../seedbank.zig");
 const files = @import("files.zig");
 const langprefer = @import("../langprefer.zig");
 const htmltext = @import("../htmltext.zig");
@@ -445,6 +446,11 @@ pub const CrawlConnector = struct {
         var locked: LockedSink = .{ .inner = sink, .io = self.io };
         var sh: Shared = .{ .first_seed = start };
         if (self.validators_file) |path| self.loadValidators(run_arena.allocator(), path, &sh.old);
+        sh.seeds = seeds;
+        for (seeds) |sd| if (sd.max_pages) |p| if (parseUrl(sd.url)) |u| {
+            const got = try sh.host_caps.getOrPut(run_arena.allocator(), u.host);
+            got.value_ptr.* = if (got.found_existing) @min(got.value_ptr.*, p) else p;
+        };
         sh.finished = try run_arena.allocator().alloc(bool, seeds.len - start);
         @memset(sh.finished, false);
         sh.last_done = if (start > 0) seeds[start - 1].line else null;
@@ -501,7 +507,7 @@ pub const CrawlConnector = struct {
                     if (runs[0].sitemapPages(a, seed.url, u.host, 0, &n_files, &pages) catch return error.OutOfMemory) break :windows;
                     for (pages.items) |page| {
                         const keep = (runs[0].firstVisit(page) catch return error.OutOfMemory) orelse continue;
-                        try level.append(self.gpa, .{ .url = keep, .depth = self.max_depth, .seed = @intCast(index), .root = true, .site = u.host });
+                        try level.append(self.gpa, .{ .url = keep, .depth = seedDepth(self.max_depth, seed), .seed = @intCast(index), .root = true, .site = u.host });
                     }
                 }
             }
@@ -861,11 +867,10 @@ fn tomlSeeds(arena: Allocator, data: []const u8, sections: ?[]const u8, skip: ?[
                 const url = t.getString("url") orelse continue;
                 if (parseUrl(url) == null) continue;
                 if (list.items.len >= max_seeds) return;
-                const sm = if (t.get("sitemap")) |s| (switch (s) {
-                    .boolean => |b| b,
-                    else => false,
-                }) else false;
-                try list.append(a, .{ .line = try a.dupe(u8, url), .url = try a.dupe(u8, url), .sitemap = sm });
+                // The seed bank's other keys (docs/decisions/0089). An address it would not take keeps the defaults.
+                const s: seedbank.Seed = seedbank.fromTable(t, "") orelse .{ .url = url, .sitemap = t.getBool("sitemap") orelse false };
+                if (!s.enabled) continue;
+                try list.append(a, .{ .line = try a.dupe(u8, url), .url = try a.dupe(u8, url), .sitemap = s.sitemap, .depth = s.depth, .max_pages = s.max_pages, .priority = s.priority });
             }
         }
     };
@@ -880,7 +885,17 @@ fn tomlSeeds(arena: Allocator, data: []const u8, sections: ?[]const u8, skip: ?[
         if (inNameList(skip, name)) continue;
         if (section.get("site")) |v| try SiteReader.sites(arena, v, &out);
     }
+    // Higher priority first; otherwise the order of the file (the sort is stable).
+    std.mem.sort(Seed, out.items, {}, struct {
+        fn before(_: void, a: Seed, b: Seed) bool {
+            return a.priority > b.priority;
+        }
+    }.before);
     return out.items;
+}
+
+fn seedDepth(limit: u32, seed: Seed) u32 {
+    return if (seed.depth) |d| @min(limit, d) else limit;
 }
 
 const Seed = struct {
@@ -888,6 +903,10 @@ const Seed = struct {
     line: []const u8,
     url: []const u8,
     sitemap: bool,
+    /// From the seed bank; both can only narrow the source's own limits.
+    depth: ?u32 = null,
+    max_pages: ?u32 = null,
+    priority: i32 = 0,
 };
 
 // ------------------------------------------------------------------ URLs
@@ -1271,6 +1290,9 @@ const Shared = struct {
     /// Seeds from `first_seed` on: which are finished, how many in a row from the start, and the line of the
     /// last of those (the position to resume from: everything before it is done). Under `mutex`.
     first_seed: usize = 0,
+    /// The run's seeds, and the requests allowed to the sites that a seed limits. Read only while workers run.
+    seeds: []const Seed = &.{},
+    host_caps: std.StringHashMapUnmanaged(u32) = .empty,
     finished: []bool = &.{},
     prefix: usize = 0,
     last_done: ?[]const u8 = null,
@@ -1488,7 +1510,9 @@ const Run = struct {
                 host.lock.unlock(self.conn.io);
             }
             if (host.gave_up) return self.skip(.http_status);
-            if (self.conn.max_pages_per_host != 0 and host.requests >= self.conn.max_pages_per_host) return self.skip(.limit);
+            var cap: u32 = self.conn.max_pages_per_host;
+            if (self.sh.host_caps.get(u.host)) |p| cap = if (cap == 0) p else @min(cap, p);
+            if (cap != 0 and host.requests >= cap) return self.skip(.limit);
             // A name of a hidden network goes to the proxy by name, over http only, and is never resolved here; with no
             // proxy for it, it is not contacted at all.
             const via = self.conn.routeFor(u.host) orelse return self.skip(.limit);
@@ -1635,6 +1659,12 @@ const Run = struct {
         }
         if (looksLikeChallenge(r.stdout)) return .{ .status = 403, .content_type = "text/html" };
         return .{ .status = 200, .content_type = "text/html; charset=utf-8", .body = r.stdout };
+    }
+
+    /// How many links are followed from seed `index`.
+    fn depthOf(self: *const Run, index: u32) u32 {
+        const limit = self.conn.max_depth;
+        return if (index < self.sh.seeds.len) seedDepth(limit, self.sh.seeds[index]) else limit;
     }
 
     /// The site's own answer to a refusal: more spacing from now on, a wait if it asked for one, and giving up if it asked
@@ -1791,7 +1821,7 @@ const Run = struct {
         defer page.deinit();
         const a = page.allocator();
         // A page at the depth limit has no links to follow, so a server that says it has not changed lets us skip it.
-        const leaf = t.depth >= self.conn.max_depth;
+        const leaf = t.depth >= self.depthOf(t.seed);
         const cond: ?Validator = if (leaf and self.conn.validators_file != null) self.sh.old.get(t.url) else null;
         const adaptive = leaf and self.conn.recrawl_adaptive and self.conn.validators_file != null;
         const now_s: i64 = Io.Clock.real.now(self.conn.io).toSeconds();
@@ -1828,7 +1858,7 @@ const Run = struct {
             const v: Validator = .{ .etag = got.resp.etag, .last_modified = got.resp.last_modified };
             try self.rememberSchedule(t.url, v, hash, nextInterval(before.interval, changed, cond == null, self.conn.recrawl_min_s, self.conn.recrawl_max_s), now_s);
         } else if (leaf and self.conn.validators_file != null and (got.resp.etag != null or got.resp.last_modified != null)) try self.rememberValidators(t.url, got.resp);
-        if (t.depth >= self.conn.max_depth) return stored.result;
+        if (t.depth >= self.depthOf(t.seed)) return stored.result;
         for (stored.links) |link| {
             if (out.items.len >= max_level_items) break;
             const resolved = (try resolveRedirect(a, got.url, link)) orelse continue;
@@ -1909,7 +1939,7 @@ const Run = struct {
                     continue;
                 }
                 const keep = (try self.firstVisit(target)) orelse continue;
-                try out.append(self.conn.gpa, .{ .url = keep, .depth = self.conn.max_depth, .seed = t.seed, .site = t.site });
+                try out.append(self.conn.gpa, .{ .url = keep, .depth = self.depthOf(t.seed), .seed = t.seed, .site = t.site });
                 added += 1;
             }
             // Keep what the list said where to go on from: the answer's memory goes away with the next call.
@@ -1951,7 +1981,7 @@ const Run = struct {
             const tu = parseUrl(target) orelse continue;
             if (!sameSite(tu.host, t.site) or looksBinary(tu.uri.path)) continue;
             const keep = (try self.firstVisit(target)) orelse continue;
-            try out.append(self.conn.gpa, .{ .url = keep, .depth = self.conn.max_depth, .seed = t.seed, .site = t.site });
+            try out.append(self.conn.gpa, .{ .url = keep, .depth = self.depthOf(t.seed), .seed = t.seed, .site = t.site });
         }
     }
 
@@ -1978,7 +2008,7 @@ const Run = struct {
                 continue;
             }
             const keep = (try self.firstVisit(target)) orelse continue;
-            try out.append(self.conn.gpa, .{ .url = keep, .depth = self.conn.max_depth, .seed = t.seed, .site = t.site });
+            try out.append(self.conn.gpa, .{ .url = keep, .depth = self.depthOf(t.seed), .seed = t.seed, .site = t.site });
             added += 1;
         }
     }
@@ -3461,6 +3491,30 @@ test "a site that refuses over and over is given up on after a few refusals, not
     try testing.expect(total <= max_refusal_run); // three tries for the first page, three for the second, then given up
     try testing.expectEqual(@as(usize, 0), srv.count("/p5"));
     try testing.expectEqual(@as(usize, 0), got.ids.items.len);
+}
+
+test "seed bank keys: order by priority, disabled seeds left out, limits carried" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const got = try tomlSeeds(arena.allocator(),
+        \\[[site]]
+        \\url = "https://plain.example/"
+        \\[[law.site]]
+        \\url = "https://first.example/"
+        \\priority = 5
+        \\depth = 1
+        \\max_pages = 7
+        \\[[law.site]]
+        \\url = "https://off.example/"
+        \\enabled = false
+        \\
+    , null, null);
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqualStrings("https://first.example/", got[0].url);
+    try testing.expectEqual(@as(u32, 1), seedDepth(3, got[0]));
+    try testing.expectEqual(@as(u32, 0), seedDepth(0, got[0]));
+    try testing.expectEqual(@as(?u32, 7), got[0].max_pages);
+    try testing.expectEqual(@as(u32, 3), seedDepth(3, got[1]));
 }
 
 test "max_pages_per_host: a site gets that many requests in a run and the rest of its pages are skipped" {

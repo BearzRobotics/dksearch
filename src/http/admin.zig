@@ -170,7 +170,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/seeds", "/actions/seeds", "/api/v1/admin/seeds", "/api/v1/admin/seeds/export", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -178,7 +178,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, seeds_page, action_seeds, api_seeds, api_seeds_export, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
@@ -193,6 +193,10 @@ pub const App = struct {
             .{ "/sources/edit", .source_edit },
             .{ "/actions/sources", .action_sources },
             .{ "/actions/source-test", .action_source_test },
+            .{ "/seeds", .seeds_page },
+            .{ "/actions/seeds", .action_seeds },
+            .{ "/api/v1/admin/seeds", .api_seeds },
+            .{ "/api/v1/admin/seeds/export", .api_seeds_export },
             .{ "/api/v1/admin/sources/test", .api_source_test },
             .{ "/settings", .settings_page },
             .{ "/actions/settings", .action_settings },
@@ -275,11 +279,12 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_seeds or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
-        if (!post_only and route != .api_imports and route != .api_sources and !head_ok) return methodNotAllowed(arena, is_api, "GET, HEAD");
+        if (route == .api_seeds and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
+        if (!post_only and route != .api_imports and route != .api_sources and route != .api_seeds and !head_ok) return methodNotAllowed(arena, is_api, "GET, HEAD");
         const auth = try self.authenticate(arena, req);
         if (auth == .none) {
             if (is_api) {
@@ -303,6 +308,10 @@ pub const App = struct {
             .maintenance => self.pageMaintenance(arena, csrf),
             .action_maintenance => self.startOperation(arena, req, auth, false),
             .action_source_test => self.testSource(arena, req, auth, csrf, false),
+            .seeds_page => self.pageSeeds(arena, csrf, t.params),
+            .action_seeds => self.editSeeds(arena, req, auth, false),
+            .api_seeds => if (req.method == .POST) self.editSeeds(arena, req, auth, true) else self.apiSeeds(arena, t.params),
+            .api_seeds_export => self.exportSeeds(arena, t.params),
             .api_source_test => self.testSource(arena, req, auth, csrf, true),
             .docs_page => self.pageDocs(arena, csrf, t.params),
             .action_embed => self.startEmbedding(arena, req, auth),
@@ -420,20 +429,25 @@ pub const App = struct {
 
     /// Checks that actions are enabled and, for a session, the form token.
     /// Returns the parsed form on success.
-    fn checkAction(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!union(enum) { ok: query.Params, refused: Response } {
+    fn checkAction(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!Checked {
+        return self.checkActionUpTo(arena, req, auth, is_api, query.max_target_bytes);
+    }
+
+    const Checked = union(enum) { ok: query.Params, refused: Response };
+
+    fn checkActionUpTo(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool, max_bytes: usize) error{OutOfMemory}!Checked {
         if (self.opts.jobs == null) return .{ .refused = try actionFailure(arena, is_api, .{ .status = .forbidden, .code = "actions_disabled", .message = "actions are disabled (admin.actions is false); use the command line" }) };
-        const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, req.body, "\r\n")});
-        const t = query.parseTarget(arena, form_target) catch return .{ .refused = try actionFailure(arena, is_api, .{ .status = .bad_request, .code = "bad_form", .message = "the form could not be read" }) };
+        const params = query.parseForm(arena, std.mem.trimEnd(u8, req.body, "\r\n"), max_bytes) catch return .{ .refused = try actionFailure(arena, is_api, .{ .status = .bad_request, .code = "bad_form", .message = "the form could not be read (it may be too long)" }) };
         switch (auth) {
             .session => |s| {
-                const presented = t.params.get("csrf") orelse "";
+                const presented = params.get("csrf") orelse "";
                 if (presented.len != 32 or !std.crypto.timing_safe.eql([32]u8, s.csrf, presented[0..32].*)) {
                     return .{ .refused = try actionFailure(arena, is_api, .{ .status = .forbidden, .code = "bad_csrf", .message = "the request did not carry a valid form token" }) };
                 }
             },
             else => {}, // a bearer token is not an ambient credential: no form token needed
         }
-        return .{ .ok = t.params };
+        return .{ .ok = params };
     }
 
     /// Tries a configured source and shows what it would give (docs/decisions/0088). Nothing is stored; it answers
@@ -455,6 +469,296 @@ pub const App = struct {
         writeSourceTest(w, name, report) catch return error.OutOfMemory;
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    // ----------------------------------------------------------- seed bank
+
+    /// The most a posted collection may be, encoded.
+    const max_seed_form = 6 * 1024 * 1024;
+
+    /// The seeds file of the crawl source named `name`.
+    fn seedFileOf(self: *App, name: []const u8) ?[]const u8 {
+        for (self.sources()) |s| {
+            if (std.mem.eql(u8, s.kind, "crawl") and std.mem.eql(u8, s.name, name)) return s.optionString("seeds_file");
+        }
+        return null;
+    }
+
+    fn readSeedFile(self: *App, arena: Allocator, path: []const u8) error{ OutOfMemory, Unreadable }![]const u8 {
+        return Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(dk.seedbank.max_bytes)) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Unreadable,
+        };
+    }
+
+    fn seedProblem(e: dk.seedbank.Problem) ActionError {
+        return .{ .status = if (e == error.NotFound) .not_found else .bad_request, .code = "invalid_seed", .message = switch (e) {
+            error.BadFile => "not a seeds file in TOML (or, to import, a list of addresses)",
+            error.BadUrl => "the address must begin with http:// or https://",
+            error.BadCategory => "a category is up to 40 letters, digits, '-' or '_', and not \"site\"",
+            error.BadValue => "a field is too long or a number is out of range",
+            error.NotFound => "there is no seed with that address",
+            error.Full => "the seed bank is full",
+            error.OutOfMemory => "out of memory",
+        } };
+    }
+
+    fn pageSeeds(self: *App, arena: Allocator, csrf: ?[]const u8, params: query.Params) error{OutOfMemory}!Response {
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Seed bank", csrf, "seeds") catch return error.OutOfMemory;
+        self.writeSeeds(arena, w, csrf, params) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    const seeds_shown = 200;
+
+    fn writeSeeds(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8, params: query.Params) !void {
+        try w.writeAll("<p class=\"muted\">The addresses a crawl source starts from, from its <code>seeds_file</code>. A seed's depth and page limit can only narrow the source's own; higher priority is crawled first. Changes take effect at the next run.</p>");
+        var chosen: ?[]const u8 = null;
+        for (self.sources()) |s| {
+            if (!std.mem.eql(u8, s.kind, "crawl")) continue;
+            const want = params.get("source") orelse "";
+            if (chosen == null or std.mem.eql(u8, s.name, want)) chosen = s.name;
+        }
+        const name = chosen orelse {
+            try w.writeAll("<p class=\"notice\">There is no crawl source yet. Add one on the Sources page.</p>");
+            return;
+        };
+        try w.writeAll("<p>");
+        for (self.sources()) |s| {
+            if (!std.mem.eql(u8, s.kind, "crawl")) continue;
+            try w.writeAll("<a class=\"btn secondary\" href=\"/seeds?source=");
+            try query.writeEncoded(w, s.name);
+            try w.writeAll(if (std.mem.eql(u8, s.name, name)) "\" aria-current=\"page\">" else "\">");
+            try html.writeEscaped(w, s.name);
+            try w.writeAll("</a> ");
+        }
+        try w.writeAll("</p>");
+        if (params.get("done")) |d| {
+            try w.writeAll("<p class=\"notice\">");
+            try html.writeEscaped(w, d);
+            try w.writeAll("</p>");
+        }
+        const path = self.seedFileOf(name) orelse return;
+        const seeds: []const dk.seedbank.Seed = blk: {
+            const text = self.readSeedFile(arena, path) catch |e| switch (e) {
+                error.OutOfMemory => return e,
+                error.Unreadable => break :blk null,
+            };
+            if (!std.mem.endsWith(u8, path, ".toml")) break :blk null;
+            break :blk dk.seedbank.list(arena, text) catch null;
+        } orelse {
+            try w.writeAll("<p class=\"notice\">This source's seeds file, <code>");
+            try html.writeEscaped(w, path);
+            try w.writeAll("</code>, cannot be managed here: it must be a readable TOML file (name ending in <code>.toml</code>). Point <code>seeds_file</code> at one (it may start empty), then paste the old list into Import.</p>");
+            return;
+        };
+        const category = params.get("category");
+        const q = params.get("q") orelse "";
+        const editing: ?dk.seedbank.Seed = if (params.get("edit")) |u| for (seeds) |s| {
+            if (std.mem.eql(u8, s.url, u)) break s;
+        } else null else null;
+
+        // Categories, then the seeds.
+        var categories: std.StringArrayHashMapUnmanaged(usize) = .empty;
+        for (seeds) |s| {
+            const got = try categories.getOrPut(arena, s.category);
+            got.value_ptr.* = if (got.found_existing) got.value_ptr.* + 1 else 1;
+        }
+        try w.print("<p>{d} seeds. ", .{seeds.len});
+        for (categories.keys(), categories.values()) |c, n| {
+            try w.writeAll("<a href=\"/seeds?source=");
+            try query.writeEncoded(w, name);
+            try w.writeAll("&amp;category=");
+            try query.writeEncoded(w, c);
+            try w.writeAll("\">");
+            try html.writeEscaped(w, if (c.len > 0) c else "(no category)");
+            try w.print("</a> ({d}) ", .{n});
+        }
+        try w.writeAll("</p><form class=\"search\" action=\"/seeds\" method=\"get\"><input type=\"hidden\" name=\"source\" value=\"");
+        try html.writeEscaped(w, name);
+        try w.writeAll("\"><input type=\"search\" name=\"q\" aria-label=\"Find a seed\" value=\"");
+        try html.writeEscaped(w, q);
+        try w.writeAll("\"><button type=\"submit\">Find</button></form>");
+
+        try w.writeAll("<table><thead><tr><th>Seed</th><th>Category</th><th>Limits</th><th></th></tr></thead><tbody>");
+        var shown: usize = 0;
+        var matching: usize = 0;
+        for (seeds) |s| {
+            if (category) |c| if (!std.mem.eql(u8, c, s.category)) continue;
+            if (q.len > 0 and std.ascii.findIgnoreCase(s.url, q) == null and std.ascii.findIgnoreCase(s.name, q) == null) continue;
+            matching += 1;
+            if (shown == seeds_shown) continue;
+            shown += 1;
+            try w.writeAll("<tr><td>");
+            if (s.name.len > 0) {
+                try w.writeAll("<strong>");
+                try html.writeEscaped(w, s.name);
+                try w.writeAll("</strong><br>");
+            }
+            try html.writeEscaped(w, s.url);
+            if (s.sitemap) try w.writeAll(" <span class=\"badge ok\">sitemap</span>");
+            if (!s.enabled) try w.writeAll(" <span class=\"badge off\">off</span>");
+            if (s.description.len > 0) {
+                try w.writeAll("<br><span class=\"muted\">");
+                try html.writeEscaped(w, s.description);
+                try w.writeAll("</span>");
+            }
+            try w.writeAll("</td><td>");
+            try html.writeEscaped(w, s.category);
+            try w.writeAll("</td><td>");
+            if (s.depth) |d| try w.print("depth {d} ", .{d});
+            if (s.max_pages) |p| try w.print("{d} pages ", .{p});
+            if (s.priority != 0) try w.print("priority {d} ", .{s.priority});
+            try html.writeEscaped(w, s.schedule);
+            try w.writeAll("</td><td>");
+            if (csrf) |token| {
+                try w.writeAll("<a class=\"btn secondary\" href=\"/seeds?source=");
+                try query.writeEncoded(w, name);
+                try w.writeAll("&amp;edit=");
+                try query.writeEncoded(w, s.url);
+                try w.writeAll("#seedform\">Edit</a> ");
+                try writeSeedButton(w, token, name, s.url, "toggle", if (s.enabled) "0" else "1", if (s.enabled) "Disable" else "Enable");
+                try writeSeedButton(w, token, name, s.url, "delete", "", "Delete");
+            }
+            try w.writeAll("</td></tr>");
+        }
+        try w.writeAll("</tbody></table>");
+        if (matching > shown) try w.print("<p class=\"muted\">The first {d} of {d} are shown; use a category or Find.</p>", .{ shown, matching });
+
+        try w.writeAll("<p>Export: <a href=\"/api/v1/admin/seeds/export?source=");
+        try query.writeEncoded(w, name);
+        try w.writeAll("\">all</a>");
+        if (category) |c| {
+            try w.writeAll(", <a href=\"/api/v1/admin/seeds/export?source=");
+            try query.writeEncoded(w, name);
+            try w.writeAll("&amp;category=");
+            try query.writeEncoded(w, c);
+            try w.writeAll("\">this category</a>");
+        }
+        try w.writeAll("</p>");
+        const token = csrf orelse return;
+        if (self.opts.jobs == null) {
+            try w.writeAll("<p class=\"muted\">Editing needs <code>admin.actions = true</code>.</p>");
+            return;
+        }
+        const e: dk.seedbank.Seed = editing orelse .{ .url = "", .category = category orelse "" };
+        try w.writeAll("<section class=\"card\" id=\"seedform\"><h2>");
+        try w.writeAll(if (editing != null) "Edit the seed" else "Add a seed");
+        try w.writeAll("</h2><form action=\"/actions/seeds\" method=\"post\">");
+        try writeSeedHidden(w, token, name, "save");
+        const texts = [_]struct { []const u8, []const u8, []const u8 }{ .{ "url", "Address", e.url }, .{ "name", "Name", e.name }, .{ "description", "Description", e.description }, .{ "category", "Category", e.category }, .{ "schedule", "Schedule hint", e.schedule } };
+        for (texts) |f| {
+            try w.print("<p><label>{s}<br><input type=\"text\" name=\"{s}\" value=\"", .{ f[1], f[0] });
+            try html.writeEscaped(w, f[2]);
+            try w.writeAll("\"></label></p>");
+        }
+        try w.writeAll("<p><label>Depth <input type=\"number\" name=\"depth\" min=\"0\" max=\"10\" value=\"");
+        if (e.depth) |d| try w.print("{d}", .{d});
+        try w.writeAll("\"></label> <label>Pages from the site <input type=\"number\" name=\"max_pages\" min=\"1\" value=\"");
+        if (e.max_pages) |p| try w.print("{d}", .{p});
+        try w.print("\"></label> <label>Priority <input type=\"number\" name=\"priority\" min=\"-1000\" max=\"1000\" value=\"{d}\"></label></p>", .{e.priority});
+        try w.print("<p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> Enabled</label> <label><input type=\"checkbox\" name=\"sitemap\" value=\"1\"{s}> It is a sitemap</label></p>", .{ if (e.enabled) " checked" else "", if (e.sitemap) " checked" else "" });
+        try w.writeAll("<button type=\"submit\">Save</button></form></section>");
+        try w.writeAll("<section class=\"card\"><h2>Import</h2><p class=\"muted\">Paste an exported collection, or a list of addresses. Seeds already here are replaced. Only the fields above are taken; nothing else in the text changes how the crawler behaves.</p><form action=\"/actions/seeds\" method=\"post\">");
+        try writeSeedHidden(w, token, name, "import");
+        try w.writeAll("<p><textarea name=\"text\" rows=\"10\" cols=\"80\" aria-label=\"Collection\" required></textarea></p><button type=\"submit\">Import</button></form></section>");
+    }
+
+    fn apiSeeds(self: *App, arena: Allocator, params: query.Params) error{OutOfMemory}!Response {
+        const path = self.seedFileOf(params.get("source") orelse "") orelse return handler.apiError(arena, .not_found, "unknown_source", "no such crawl source");
+        const text = self.readSeedFile(arena, path) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unreadable => return handler.apiError(arena, .conflict, "seeds_unreadable", "cannot read the seeds file"),
+        };
+        const seeds = dk.seedbank.list(arena, text) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return handler.apiError(arena, .conflict, "not_toml", "the seeds file is not a TOML one"),
+        };
+        return handler.jsonResponse(arena, .ok, .{ .seeds = seeds });
+    }
+
+    fn exportSeeds(self: *App, arena: Allocator, params: query.Params) error{OutOfMemory}!Response {
+        const path = self.seedFileOf(params.get("source") orelse "") orelse return handler.apiError(arena, .not_found, "unknown_source", "no such crawl source");
+        const text = self.readSeedFile(arena, path) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unreadable => return handler.apiError(arena, .conflict, "seeds_unreadable", "cannot read the seeds file"),
+        };
+        const out = dk.seedbank.exportText(self.gpa, arena, text, params.get("category")) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return handler.apiError(arena, .conflict, "not_toml", "the seeds file is not a TOML one"),
+        };
+        defer self.gpa.free(out);
+        return .{ .status = .ok, .content_type = "application/toml; charset=utf-8", .body = try arena.dupe(u8, out), .headers = handler.headersWith(arena, &.{ handler.no_store, .{ .name = "content-disposition", .value = "attachment; filename=\"seeds.toml\"" } }) };
+    }
+
+    fn editSeeds(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!Response {
+        const params = switch (try self.checkActionUpTo(arena, req, auth, is_api, max_seed_form)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const name = params.get("source") orelse "";
+        const path = self.seedFileOf(name) orelse return actionFailure(arena, is_api, .{ .status = .not_found, .code = "unknown_source", .message = "no such crawl source" });
+        if (!std.mem.endsWith(u8, path, ".toml")) return actionFailure(arena, is_api, .{ .status = .conflict, .code = "not_toml", .message = "only a TOML seeds file can be edited here" });
+        const op = params.get("op") orelse "save";
+        const url = std.mem.trim(u8, params.get("url") orelse "", " \t");
+
+        self.edit_mutex.lockUncancelable(self.io);
+        defer self.edit_mutex.unlock(self.io);
+        const text = self.readSeedFile(arena, path) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unreadable => return actionFailure(arena, is_api, .{ .status = .conflict, .code = "seeds_unreadable", .message = "cannot read the seeds file" }),
+        };
+        var done: []const u8 = "saved";
+        const changed: []u8 = if (std.mem.eql(u8, op, "import")) blk: {
+            const got = dk.seedbank.importText(self.gpa, arena, text, params.get("text") orelse "") catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return actionFailure(arena, is_api, seedProblem(e)),
+            };
+            done = try std.fmt.allocPrint(arena, "imported: {d} added, {d} updated, {d} skipped", .{ got.added, got.updated, got.skipped });
+            break :blk got.text;
+        } else blk: {
+            const edit: dk.seedbank.Edit = if (std.mem.eql(u8, op, "delete")) edit: {
+                done = "deleted";
+                break :edit .{ .delete = url };
+            } else if (std.mem.eql(u8, op, "toggle")) edit: {
+                const on = std.mem.eql(u8, params.get("enabled") orelse "", "1");
+                done = if (on) "enabled" else "disabled";
+                break :edit .{ .set_enabled = .{ .url = url, .enabled = on } };
+            } else if (std.mem.eql(u8, op, "save"))
+                .{ .save = .{
+                    .url = url,
+                    .name = params.get("name") orelse "",
+                    .description = params.get("description") orelse "",
+                    .category = params.get("category") orelse "",
+                    .schedule = params.get("schedule") orelse "",
+                    .enabled = std.mem.eql(u8, params.get("enabled") orelse "", "1"),
+                    .sitemap = std.mem.eql(u8, params.get("sitemap") orelse "", "1"),
+                    .depth = optionalNumber(u32, params.get("depth")) catch return actionFailure(arena, is_api, seedProblem(error.BadValue)),
+                    .max_pages = optionalNumber(u32, params.get("max_pages")) catch return actionFailure(arena, is_api, seedProblem(error.BadValue)),
+                    .priority = (optionalNumber(i32, params.get("priority")) catch return actionFailure(arena, is_api, seedProblem(error.BadValue))) orelse 0,
+                } }
+            else
+                return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be save, delete, toggle or import" });
+            break :blk dk.seedbank.apply(self.gpa, text, edit) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return actionFailure(arena, is_api, seedProblem(e)),
+            };
+        };
+        defer self.gpa.free(changed);
+        dk.sourceedit.writeFile(self.io, arena, path, changed) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Io => return actionFailure(arena, is_api, .{ .status = .internal_server_error, .code = "seeds_not_writable", .message = "the seeds file could not be written (check its permissions); nothing was changed" }),
+        };
+        if (is_api) return handler.jsonResponse(arena, .ok, .{ .done = done });
+        var to: Io.Writer.Allocating = .init(arena);
+        to.writer.writeAll("/seeds?source=") catch return error.OutOfMemory;
+        query.writeEncoded(&to.writer, name) catch return error.OutOfMemory;
+        to.writer.writeAll("&done=") catch return error.OutOfMemory;
+        query.writeEncoded(&to.writer, done) catch return error.OutOfMemory;
+        return redirect(arena, to.written(), null);
     }
 
     fn startImport(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!Response {
@@ -2952,6 +3256,7 @@ const nav_items = [_]struct { []const u8, []const u8, []const u8, []const u8, []
     .{ "logs", "/logs", "Logs", "Overview", "activity" },
     .{ "sources", "/sources", "Sources", "Library", "database" },
     .{ "zim", "/zim", "ZIM files", "Library", "book" },
+    .{ "seeds", "/seeds", "Seed bank", "Library", "database" },
     .{ "crawl", "/crawl", "Crawl report", "Library", "activity" },
     .{ "settings", "/settings", "Settings", "Search", "sliders" },
     .{ "safesearch", "/safesearch", "Safe search", "Search", "shield" },
@@ -3899,10 +4204,66 @@ fn writeSourceTest(w: *Io.Writer, name: []const u8, r: dk.sourcetest.Report) Io.
     try w.writeAll("<p><a class=\"btn secondary\" href=\"/sources\">Back to the sources</a></p>\n");
 }
 
+fn optionalNumber(comptime T: type, value: ?[]const u8) error{BadNumber}!?T {
+    const v = std.mem.trim(u8, value orelse return null, " ");
+    if (v.len == 0) return null;
+    return std.fmt.parseInt(T, v, 10) catch error.BadNumber;
+}
+
+fn writeSeedHidden(w: *Io.Writer, token: []const u8, source: []const u8, op: []const u8) Io.Writer.Error!void {
+    try w.writeAll("<input type=\"hidden\" name=\"csrf\" value=\"");
+    try html.writeEscaped(w, token);
+    try w.writeAll("\"><input type=\"hidden\" name=\"source\" value=\"");
+    try html.writeEscaped(w, source);
+    try w.print("\"><input type=\"hidden\" name=\"op\" value=\"{s}\">", .{op});
+}
+
+fn writeSeedButton(w: *Io.Writer, token: []const u8, source: []const u8, url: []const u8, op: []const u8, enabled: []const u8, label: []const u8) Io.Writer.Error!void {
+    try w.writeAll("<form class=\"inline\" action=\"/actions/seeds\" method=\"post\">");
+    try writeSeedHidden(w, token, source, op);
+    try w.writeAll("<input type=\"hidden\" name=\"url\" value=\"");
+    try html.writeEscaped(w, url);
+    try w.print("\"><input type=\"hidden\" name=\"enabled\" value=\"{s}\"><button type=\"submit\" class=\"btn secondary\">{s}</button></form> ", .{ enabled, label });
+}
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
 const secrets_mod = dk.secrets;
+
+test "the seed bank: add, list, export, import and refuse, through the admin API" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.enableJobs();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "seeds.toml", .data = "# kept\n" });
+    var pb: [160]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, ".zig-cache/tmp/{s}/seeds.toml", .{f.tmp.sub_path});
+    const opts = [_]dk.config.Option{.{ .key = "seeds_file", .value = .{ .string = path } }};
+    f.sources[1] = .{ .name = "web", .kind = "crawl", .options = &opts };
+    const auth = try f.bearer(a);
+
+    const added = try f.call(a, .POST, "/api/v1/admin/seeds", .{ .auth = auth, .body = "source=web&op=save&url=https%3A%2F%2Fexample.org%2F&category=law&enabled=1&depth=1" });
+    try testing.expectEqual(http.Status.ok, added.status);
+    const imported = try f.call(a, .POST, "/api/v1/admin/seeds", .{ .auth = auth, .body = "source=web&op=import&text=https%3A%2F%2Fexample.net%2F%0D%0A" });
+    try testing.expect(std.mem.indexOf(u8, imported.body, "1 added") != null);
+    const got = try f.call(a, .GET, "/api/v1/admin/seeds?source=web", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, got.body, "example.org") != null);
+    try testing.expect(std.mem.indexOf(u8, got.body, "example.net") != null);
+    const exported = try f.call(a, .GET, "/api/v1/admin/seeds/export?source=web&category=law", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, exported.body, "example.org") != null);
+    try testing.expect(std.mem.indexOf(u8, exported.body, "example.net") == null);
+    const page = try f.call(a, .GET, "/seeds?source=web", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, page.body, "https://example.org/") != null);
+    const bad = try f.call(a, .POST, "/api/v1/admin/seeds", .{ .auth = auth, .body = "source=web&op=save&url=file%3A%2F%2F%2Fetc%2Fpasswd" });
+    try testing.expectEqual(http.Status.bad_request, bad.status);
+    try testing.expectEqual(http.Status.not_found, (try f.call(a, .POST, "/api/v1/admin/seeds", .{ .auth = auth, .body = "source=notes&op=delete&url=x" })).status);
+    const file = try f.tmp.dir.readFileAlloc(testing.io, "seeds.toml", a, .limited(4096));
+    try testing.expect(std.mem.indexOf(u8, file, "# kept") != null);
+}
 
 const Fixture = struct {
     tmp: testing.TmpDir,
