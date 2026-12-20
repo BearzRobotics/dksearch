@@ -100,3 +100,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0082 | Updating the vendored dependencies (December 2026) |
 | 0083 | An override for robots.txt |
 | 0084 | Reading the Caselaw Access Project |
+| 0085 | Reading United States and Michigan law |

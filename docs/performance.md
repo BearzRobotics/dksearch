@@ -155,3 +155,14 @@ The `cap` format of the `dump` connector (ADR 0084), a ReleaseSafe build, data d
 | `index.db` / `content.db` / `state.db` | 139 / 40 / 15 MB (about 29 KB a case) |
 
 Extrapolated by ZIP size to the copy on the owner's disk (46 GB, 46 reporters; the download is not complete): about 3.6 million cases and 105 GB of data. This is a straight-line estimate from a 0.2 % sample: import time is likely to grow faster than that, and search time at that size is unmeasured.
+
+## Federal and Michigan law (2026-12-20)
+
+The `uslaw` format (ADR 0085), a ReleaseSafe build, data directory on an NVMe drive.
+
+| Measure | Result |
+|---|---|
+| Federal sample: the U.S. Code, eCFR titles 1, 12 and 26, the 2011 CFR, the 2013 Federal Register, all statute compilations, Public Laws of the 115th to 117th Congresses, Statutes at Large 1, 43 and 120 | 435,116 documents, 11 minutes, 215 MB of memory at most, 5.1 GB of data |
+| Michigan Compiled Laws, the current 241 chapters | 43,823 documents, 307 MB of data |
+
+The sample run rejected 379 documents for text cut inside a character, fixed since; a second run without the annual CFR rejected none. One annual CFR edition is about half the sample's documents, so all 28 editions would be roughly 6 million documents and 70 GB: an estimate from one year, not a measurement.

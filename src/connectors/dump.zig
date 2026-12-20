@@ -1,8 +1,11 @@
 //! The dump connector (docs/decisions/0037): archives and data dumps that the administrator has already got on
-//! disk. It never uses the network and executes nothing. One kind, six `format`s:
+//! disk. It never uses the network and executes nothing. One kind, seven `format`s:
 //!
 //!   zip            the text, Markdown and HTML files inside ZIP archives (`.zip`)
 //!   cap            the cases in the volume ZIPs of the Caselaw Access Project, from their JSON
+//!   uslaw          United States federal law in XML (`.xml`, or ZIPs of them): U.S. Code, CFR, Federal Register,
+//!                  public laws, statute compilations and Statutes at Large, and the Michigan Compiled Laws;
+//!                  a document per section or notice
 //!   warc           the pages of web archives (`.warc`, `.warc.gz`: Common Crawl, Archive Team, wget `--warc-file`) and
 //!                  the extracted text of Common Crawl WET files (`.warc.wet`, `.warc.wet.gz`)
 //!   stackexchange  a Stack Exchange data dump's `Posts.xml`: every question and every answer is a document
@@ -11,7 +14,8 @@
 //!                  with their address, title, language and type, to copy a crawl to another machine
 //!
 //! `path` is one file or a directory searched for files of the format (sorted, hidden entries and symbolic links
-//! skipped). Large files are read as a stream, never whole. The resume position is the last finished file, so a
+//! skipped). Large files are read as a stream, never whole, except
+//! `uslaw`'s XML files and ZIP entries (up to 256 MiB, one at a time). The resume position is the last finished file, so a
 //! restart repeats the file it was in (unchanged documents are skipped by the pipeline, so that only costs time).
 //!
 //! Options: path, format (required), language, max_file_bytes (largest text of one document), and per format
@@ -31,6 +35,8 @@ const ziparchive = @import("../ziparchive.zig");
 const xmlzig = @import("xmlzig");
 const dates = @import("feeds/dates.zig");
 const cap = @import("dump/cap.zig");
+const uslaw = @import("dump/uslaw.zig");
+const mcl = @import("dump/mcl.zig");
 
 pub const kind = "dump";
 pub const default_max_file_bytes: u32 = 4 * 1024 * 1024;
@@ -41,6 +47,7 @@ const allowed_options = [_][]const u8{ "path", "format", "language", "max_file_b
 pub const Format = enum {
     zip,
     cap,
+    uslaw,
     warc,
     stackexchange,
     reddit,
@@ -49,6 +56,7 @@ pub const Format = enum {
     fn matches(self: Format, path: []const u8) bool {
         return switch (self) {
             .zip, .cap => std.ascii.endsWithIgnoreCase(path, ".zip"),
+            .uslaw => std.ascii.endsWithIgnoreCase(path, ".zip") or std.ascii.endsWithIgnoreCase(path, ".xml"),
             .warc => for ([_][]const u8{ ".warc", ".warc.gz", ".warc.wet", ".warc.wet.gz" }) |end| {
                 if (std.ascii.endsWithIgnoreCase(path, end)) break true;
             } else false,
@@ -88,7 +96,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
         }
     }
     if (std.meta.stringToEnum(Format, source.optionString("format").?) == null) {
-        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"warc\", \"stackexchange\", \"reddit\" or \"export\"", .{});
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"stackexchange\", \"reddit\" or \"export\"", .{});
         return error.InvalidValue;
     }
     inline for (.{ .{ "max_file_bytes", 1, hard_max_file_bytes }, .{ "zstd_window_mb", 1, 2048 }, .{ "min_score", -1_000_000, 100_000_000 } }) |opt| {
@@ -299,6 +307,7 @@ pub const DumpConnector = struct {
         return switch (self.format) {
             .zip => readZip(&ctx, file),
             .cap => readCap(&ctx, file),
+            .uslaw => readUsLaw(&ctx, file),
             .warc => readWarc(&ctx, file),
             .stackexchange => readStackExchange(&ctx, file),
             .reddit => readReddit(&ctx, file),
@@ -444,6 +453,83 @@ fn readCap(ctx: *Ctx, file: Io.File) DumpConnector.FileResult {
             .out_of_memory => return .out_of_memory,
         }
     }
+    return .ok;
+}
+
+// ---------------------------------------------------------------------------------------------- uslaw
+
+/// Largest XML file read (the largest title of the U.S. Code is about 115 MB).
+const max_law_file_bytes: u64 = 256 * 1024 * 1024;
+
+/// Takes the documents of `uslaw.Reader` to the pipeline.
+const LawSink = struct {
+    ctx: *Ctx,
+
+    pub fn document(self: LawSink, d: doc.Document) uslaw.Step {
+        const conn = self.ctx.conn;
+        if (self.ctx.cancelled()) return .stopped;
+        var copy = d;
+        copy.connector = conn.name;
+        copy.language = conn.language orelse "en";
+        var arena = std.heap.ArenaAllocator.init(conn.gpa);
+        defer arena.deinit();
+        copy.rights = rightsFor(arena.allocator(), d.source_dataset orelse "United States government publications");
+        return switch (self.ctx.submit(copy)) {
+            .ok => .ok,
+            .stopped => .stopped,
+            .out_of_memory => .out_of_memory,
+        };
+    }
+
+    pub fn tooLarge(self: LawSink, id: []const u8) void {
+        self.ctx.reject(.too_large, id);
+    }
+};
+
+/// One XML file, or every XML file in a ZIP (docs/decisions/0085).
+fn readUsLaw(ctx: *Ctx, file: Io.File) DumpConnector.FileResult {
+    const conn = ctx.conn;
+    if (!std.ascii.endsWithIgnoreCase(ctx.rel, ".zip") and !std.ascii.endsWithIgnoreCase(conn.root, ".zip")) {
+        var fr = file.reader(conn.io, &.{});
+        const bytes = fr.interface.allocRemaining(conn.gpa, .limited64(max_law_file_bytes)) catch |e| return if (e == error.OutOfMemory) .out_of_memory else .bad_file;
+        defer conn.gpa.free(bytes);
+        // A single file given as `path` has no name below the root.
+        const name = std.fs.path.basename(if (std.ascii.endsWithIgnoreCase(conn.root, ".xml")) conn.root else ctx.rel);
+        return readLawXml(ctx, name, bytes);
+    }
+    var archive: ziparchive.Archive = undefined;
+    archive.open(ctx.file_arena, conn.io, file) catch |e| return if (e == error.OutOfMemory) .out_of_memory else .bad_file;
+    for (archive.entries) |entry| {
+        if (ctx.cancelled()) return .stopped;
+        if (!std.ascii.endsWithIgnoreCase(entry.name, ".xml")) continue;
+        var item = std.heap.ArenaAllocator.init(conn.gpa);
+        defer item.deinit();
+        const bytes = archive.read(item.allocator(), entry.name, max_law_file_bytes) catch |e| switch (e) {
+            error.OutOfMemory => return .out_of_memory,
+            else => {
+                ctx.reject(.unreadable, entry.name);
+                continue;
+            },
+        };
+        const r = readLawXml(ctx, std.fs.path.basename(entry.name), bytes);
+        if (r != .ok) return r;
+    }
+    return .ok;
+}
+
+fn readLawXml(ctx: *Ctx, name: []const u8, bytes: []const u8) DumpConnector.FileResult {
+    _ = uslaw.Reader(LawSink).run(ctx.conn.gpa, .{ .ctx = ctx }, name, bytes, ctx.conn.max_file_bytes) catch |e| switch (e) {
+        error.OutOfMemory => return .out_of_memory,
+        error.Stopped => return .stopped,
+        // One bad file in an archive does not end the archive.
+        error.Malformed, error.UnknownSchema => ctx.reject(.unreadable, name),
+        // Michigan's chapters. An archived copy is named by the date in its archive's name.
+        error.Michigan => _ = mcl.run(ctx.conn.gpa, LawSink{ .ctx = ctx }, bytes, mcl.snapshotOf(ctx.rel), ctx.conn.max_file_bytes) catch |m| switch (m) {
+            error.OutOfMemory => return .out_of_memory,
+            error.Stopped => return .stopped,
+            error.Malformed => ctx.reject(.unreadable, name),
+        },
+    };
     return .ok;
 }
 
