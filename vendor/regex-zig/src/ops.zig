@@ -1,10 +1,17 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Convenience operations built on Searcher.find: iteration, counting,
 //! replacement and splitting. They are re-exported as Searcher methods.
 //!
-//! Empty matches: after an empty match the next search starts one byte later,
-//! so every position is tried once and the iteration always terminates. This
-//! is the Rust `regex` rule. It differs from Perl only for patterns that can
-//! match both empty and non-empty at one position (`|a` on "a").
+//! Empty matches: after an empty match the next search starts one byte later
+//! (one character later in utf8 mode), so the iteration always terminates.
+//! After a non-empty match it starts where that match ended, and an empty
+//! match there is reported: `x*` on "axxb" gives 0..0, 1..3, 3..3, 4..4.
+//!
+//! This applies to every dialect, including `.rust`. The Rust `regex` crate
+//! differs: it skips an empty match at the end of the previous match (3..3
+//! above). Perl differs for patterns that can match both empty and non-empty
+//! at one position: after the empty match it also tries for a non-empty one
+//! there (`|a` on "a").
 
 const std = @import("std");
 const backtrack = @import("backtrack.zig");
@@ -27,6 +34,13 @@ pub fn isMatch(s: *Searcher, hay: []const u8) MatchError!bool {
 
 /// Iterates over successive, non-overlapping matches. Each Match borrows the
 /// searcher's registers and is valid until the next call to `next`.
+///
+/// The linear-time guarantee is per `find`, and each step of the iteration is a
+/// new one. A `find` may read to the end of the text to be sure of a short
+/// match (`a.*b|a` on a run of `a`s), so walking all matches, with `count`,
+/// `findAll`, `split` or `replaceAll`, can take time quadratic in the length of
+/// the text. No limit applies to this with the DFA or Pike VM; bound the input
+/// when both the pattern and the text are untrusted.
 pub const Matches = struct {
     searcher: *Searcher,
     hay: []const u8,
@@ -63,9 +77,9 @@ pub fn findAll(s: *Searcher, gpa: std.mem.Allocator, hay: []const u8) MatchError
     return out.toOwnedSlice(gpa);
 }
 
-/// The pieces of `hay` between matches (Rust `split` rules: an empty match at
-/// either end yields an empty first or last piece). The pieces borrow `hay`;
-/// the caller owns the returned slice.
+/// The pieces of `hay` between the matches `matches` finds (see the module
+/// comment for empty matches). A match at either end gives an empty first or
+/// last piece. The pieces borrow `hay`; the caller owns the returned slice.
 pub fn split(s: *Searcher, gpa: std.mem.Allocator, hay: []const u8) MatchError![][]const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(gpa);
@@ -108,7 +122,13 @@ fn nextPiece(s: *const Searcher, repl: []const u8, i: *usize) error{InvalidRepla
         i.* += n + 1;
     }
     if (body.len == 0) return error.InvalidReplacement;
-    const group = if (std.fmt.parseInt(u32, body, 10)) |g| g else |_| blk: {
+    // Digits only: parseInt would also take a sign or `_`.
+    const numeric = for (body) |c| {
+        if (!std.ascii.isDigit(c)) break false;
+    } else true;
+    const group = if (numeric)
+        std.fmt.parseInt(u32, body, 10) catch return error.InvalidReplacement
+    else blk: {
         for (s.prog.names) |nm| if (std.mem.eql(u8, nm.name, body)) break :blk nm.index;
         return error.InvalidReplacement;
     };

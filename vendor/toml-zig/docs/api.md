@@ -2,8 +2,9 @@
 
 How to read, change and write TOML by hand with toml-zig. For a terse
 reference see `docs/manpages/toml-zig.3.md`; for the file syntax see
-`docs/manpages/toml-syntax.5.md`. Every example here is compiled and run by
-`zig build test` (`src/api_examples.zig`), against Zig 0.17.
+`docs/manpages/toml-syntax.5.md`. The examples here have counterparts in
+`src/api_examples.zig`, which `zig build test` compiles and runs against
+Zig 0.17. They are copies kept by hand, adapted to test their results.
 
 Examples use this file, called `config` below:
 
@@ -88,10 +89,20 @@ defer doc.deinit();
 ```zig
 .{}                                  // TOML 1.1, 16 MiB max, depth 64
 .{ .version = .v1_0 }                // reject 1.1-only syntax
-.{ .max_bytes = 1 << 20, .max_depth = 16 }   // tighter limits for untrusted input
+.{ .max_bytes = 1 << 20, .max_depth = 16, .max_key_depth = 16 }   // tighter limits for untrusted input
 ```
 
+`max_depth` (default 64) limits arrays and inline tables inside one another.
+`max_key_depth` (default 128) limits the key segments from the root to a value,
+counting `[a.b.c]` headers and dotted keys. `write` returns
+`error.NestingTooDeep` for a tree more than 1024 levels deep, which only code
+that builds trees itself (or raises these limits) can produce.
+
 Exceeding a limit gives `error.LimitExceeded`.
+
+`max_bytes` limits the input, not memory: many tiny tables can take about 90
+times the input size. For untrusted input, keep `max_bytes` small, or give
+`parse` an allocator with a budget (it then fails with `error.OutOfMemory`).
 
 ## 4. Read values
 
@@ -139,6 +150,7 @@ for (widgets.items.items) |item| {
 TOML allows mixed-type arrays, so for plain arrays check each element's tag:
 
 ```zig
+// `arr` is any `*toml.Array`; `use` stands for your own code.
 for (arr.items.items) |item| switch (item) {
     .integer => |n| use(n),
     else => {},
@@ -186,7 +198,8 @@ integers, floats and booleans that is automatic. For strings, copy with
 try doc.set(&.{ "panel", "position" }, .{ .string = try doc.dupe("top") });
 ```
 
-Storing a string literal is safe, but a slice of memory you free later is not.
+Storing a string literal is safe, because it lives as long as the program. A
+slice of memory that you free or reuse later is not.
 When in doubt, `dupe`.
 
 `set` fails with `error.NotATable` if a path segment already holds something
@@ -236,7 +249,8 @@ Comments *inside* an array or an inline table are not kept.
 
 Add or replace comments with `setComments`. Each `before` line is `#...` or
 empty; `after` starts with `#`. Strings are copied. A bad line gives
-`error.InvalidComment`; an unknown path gives `error.NotFound`.
+`error.InvalidComment`; an unknown path gives `error.NotFound`; a path into
+an inline table gives `error.CommentsNotSupported`.
 
 ```zig
 try doc.setComments(&.{ "panel", "height" }, .{
@@ -258,6 +272,10 @@ const out = try doc.toOwnedString(gpa);
 defer gpa.free(out);
 ```
 
+`write` first checks the whole tree. If something has no TOML form (text that
+is not UTF-8, a comment line that does not start with `#`, a date such as
+month 13) it returns `error.InvalidValue` and writes nothing.
+
 To any `std.Io.Writer`, such as a file:
 
 ```zig
@@ -269,9 +287,10 @@ try doc.write(gpa, &w.interface);
 try w.interface.flush();
 ```
 
-Output order is key insertion order, with scalar keys before sub-tables.
+Output order is key insertion order, with scalar keys before sub-tables. Dotted
+keys stay dotted keys.
 Spacing, quote style and multi-line arrays are normalized. The result is valid
-TOML 1.0 and 1.1 and parses back to the same tree. To save safely, write to a
+TOML 1.0 and 1.1 and parses back to the same keys and values. To save safely, write to a
 temporary file and rename it over the original; the library does not touch the
 file system.
 
@@ -297,6 +316,8 @@ file system.
   string, so `getInt("height")` is `null`.
 - Do not keep a string from the document after `deinit`.
 - `lookup("a.b")` will not find a key literally named `"a.b"`.
-- Integers are `i64`; a larger literal is a `Syntax` error.
+- Integers are `i64`; a larger literal is a `Syntax` error. So is a float too
+  large for `f64` (such as `1e400`). Write `inf` for infinity. A value too
+  small to represent rounds to zero.
 - `put` on a `Table` does not copy the key or value; use `doc.set`, or
   allocate from `doc.allocator()` yourself.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The block parser: reads lines and builds the tree of blocks (quotes, lists,
 //! code, headings, paragraphs, HTML). It follows the algorithm described in the
 //! CommonMark spec's appendix "A parsing strategy": for each line, match the
@@ -24,6 +25,12 @@ pub const Parser = struct {
     last_matched: *Node,
     refs: inl.RefMap = .empty,
     ext: opts.Extensions,
+    nodes: ast.NodeBudget = .{ .left = std.math.maxInt(usize) },
+    /// Bytes of input seen, which sets the reference expansion budget.
+    input_bytes: usize = 0,
+    /// Empty cells that short table rows will be padded with, so far.
+    padded_cells: usize = 0,
+    max_padded_cells: usize = (opts.Options{}).max_padded_cells,
     /// Footnote definitions by normalized label (first definition wins).
     footnotes: std.StringHashMapUnmanaged(*Node) = .empty,
 
@@ -41,6 +48,10 @@ pub const Parser = struct {
     indented: bool = false,
     blank: bool = false,
     partially_consumed_tab: bool = false,
+    /// A thematic break cannot start before this index of the current line: an
+    /// earlier attempt failed there. Without this, `- - - - x` takes quadratic
+    /// time, as each list marker looks for a break again.
+    no_break_before: usize = 0,
     all_closed: bool = true,
 
     pub fn init(a: Allocator, ext: opts.Extensions) Allocator.Error!Parser {
@@ -57,9 +68,12 @@ pub const Parser = struct {
     }
 
     fn newNode(self: *Parser, kind: ast.Kind) Allocator.Error!*Node {
-        const n = try self.a.create(Node);
-        n.* = .{ .kind = kind, .line = self.line_number };
-        return n;
+        return self.nodes.create(self.a, .{ .kind = kind, .line = self.line_number });
+    }
+
+    /// What an `OutOfMemory` from the parser means to the caller.
+    pub fn failure(self: *const Parser, e: Allocator.Error) error{ OutOfMemory, InputTooLarge } {
+        return if (self.nodes.exceeded) error.InputTooLarge else e;
     }
 
     fn findNextNonspace(self: *Parser) void {
@@ -178,6 +192,18 @@ pub const Parser = struct {
         return false;
     }
 
+    /// `content` without the link reference definitions at its start, which are
+    /// recorded.
+    fn stripReferences(self: *Parser, content: []const u8) Allocator.Error![]const u8 {
+        var rest = content;
+        while (rest.len > 0 and rest[0] == '[') {
+            const used = try inl.parseReference(self.a, &self.refs, rest);
+            if (used == 0) break;
+            rest = rest[used..];
+        }
+        return rest;
+    }
+
     fn finalize(self: *Parser, block: *Node) Allocator.Error!void {
         const above = block.parent;
         block.build.open = false;
@@ -186,15 +212,9 @@ pub const Parser = struct {
                 var content: []const u8 = block.build.content.items;
                 if (self.ext.task_lists) content = taskMarker(block, content);
                 // Leading link reference definitions are removed from the paragraph.
-                var had_defs = false;
-                while (content.len > 0 and content[0] == '[') {
-                    const used = try inl.parseReference(self.a, &self.refs, content);
-                    if (used == 0) break;
-                    content = content[used..];
-                    had_defs = true;
-                }
-                block.literal = content;
-                if (had_defs and isBlank(content)) block.unlink();
+                const rest = try self.stripReferences(content);
+                block.literal = rest;
+                if (rest.len < content.len and isBlank(rest)) block.unlink();
             },
             .heading => block.literal = block.build.content.items,
             .table => try self.buildTable(block),
@@ -214,8 +234,16 @@ pub const Parser = struct {
                 }
             },
             .html_block => {
-                const content: []const u8 = block.build.content.items;
-                block.literal = content[0..trailingBlankStart(content)];
+                var content: []const u8 = block.build.content.items;
+                // Kinds 1 to 5 end only at their closer, so blank lines before
+                // the end of the input belong to them. For the others, and the
+                // last line ending, trailing blank lines are not kept.
+                if (block.build.html_type >= 6) {
+                    content = content[0..trailingBlankStart(content)];
+                } else if (std.mem.endsWith(u8, content, "\n") and !std.mem.endsWith(u8, content, "\n\n")) {
+                    content = content[0 .. content.len - 1];
+                }
+                block.literal = content;
             },
             .list => {
                 var item = block.first_child;
@@ -322,6 +350,9 @@ pub const Parser = struct {
             .table => {
                 // A table ends at a blank line or where another block starts.
                 if (self.blank or self.startsOtherBlock()) return .not_matched;
+                // It also ends before a row that would use up the padding budget.
+                const padding = container.build.aligns.len -| countCells(self.line[self.next_nonspace..]);
+                if (padding > self.max_padded_cells - self.padded_cells) return .not_matched;
                 return .matched;
             },
             .footnote_def => {
@@ -469,7 +500,7 @@ pub const Parser = struct {
     };
 
     /// Which kind (1 to 7) of HTML block starts at `s`, or 0.
-    fn htmlBlockKind(s: []const u8) u8 {
+    pub fn htmlBlockKind(s: []const u8) u8 {
         if (s.len == 0 or s[0] != '<') return 0;
         // 1: <script, <pre, <textarea, <style
         inline for (.{ "script", "pre", "textarea", "style" }) |name| {
@@ -502,7 +533,7 @@ pub const Parser = struct {
         return 7;
     }
 
-    fn htmlBlockEnds(kind: u8, s: []const u8) bool {
+    pub fn htmlBlockEnds(kind: u8, s: []const u8) bool {
         return switch (kind) {
             1 => blk: {
                 inline for (.{ "</script>", "</pre>", "</textarea>", "</style>" }) |t| {
@@ -543,12 +574,7 @@ pub const Parser = struct {
 
         try self.closeUnmatchedBlocks();
         // Link reference definitions at the start of the paragraph are removed first.
-        var content: []const u8 = container.build.content.items;
-        while (content.len > 0 and content[0] == '[') {
-            const used = try inl.parseReference(self.a, &self.refs, content);
-            if (used == 0) break;
-            content = content[used..];
-        }
+        const content = try self.stripReferences(container.build.content.items);
         if (content.len == 0) return 0;
         const h = try self.newNode(.heading);
         h.line = container.line;
@@ -562,21 +588,31 @@ pub const Parser = struct {
         return 2;
     }
 
-    fn isThematicBreak(s: []const u8) bool {
+    /// Whether `s` is a thematic break. When a character rules it out, its
+    /// index is stored in `bad`.
+    pub fn isThematicBreak(s: []const u8, bad: *usize) bool {
         if (s.len == 0) return false;
         const c = s[0];
         if (c != '*' and c != '_' and c != '-') return false;
         var count: usize = 0;
-        for (s) |ch| {
+        for (s, 0..) |ch, i| {
             if (ch == c) {
                 count += 1;
-            } else if (!text.isSpaceOrTab(ch)) return false;
+            } else if (!text.isSpaceOrTab(ch)) {
+                bad.* = i;
+                return false;
+            }
         }
         return count >= 3;
     }
 
     fn startThematicBreak(self: *Parser) Allocator.Error!u8 {
-        if (self.indented or !isThematicBreak(self.line[self.next_nonspace..])) return 0;
+        if (self.indented or self.next_nonspace < self.no_break_before) return 0;
+        var bad: usize = 0;
+        if (!isThematicBreak(self.line[self.next_nonspace..], &bad)) {
+            if (bad > 0) self.no_break_before = self.next_nonspace + bad;
+            return 0;
+        }
         try self.closeUnmatchedBlocks();
         _ = try self.addChild(.thematic_break);
         self.advanceOffset(self.line.len - self.offset, false);
@@ -697,6 +733,8 @@ pub const Parser = struct {
                     const n = try self.newNode(.front_matter);
                     n.line = 1;
                     n.literal = body.items;
+                    // The two fence lines as typed, for the Markdown writer.
+                    n.title = try std.mem.concat(self.a, u8, &.{ self.fm_lines.items[0], "\n", ln });
                     n.build.open = false;
                     self.doc.appendChild(n);
                     self.fm_state = .done;
@@ -712,11 +750,28 @@ pub const Parser = struct {
         }
     }
 
-    /// True when the current line begins a block that would end a table.
+    /// A list marker of any kind: a bullet or up to nine digits with `.` or `)`,
+    /// then a space, a tab or the end of the line.
+    fn startsListMarker(rest: []const u8) bool {
+        var n: usize = 0;
+        if (rest[0] == '*' or rest[0] == '+' or rest[0] == '-') {
+            n = 1;
+        } else {
+            while (n < rest.len and n < 9 and std.ascii.isDigit(rest[n])) n += 1;
+            if (n == 0 or n >= rest.len or (rest[n] != '.' and rest[n] != ')')) return false;
+            n += 1;
+        }
+        return n == rest.len or text.isSpaceOrTab(rest[n]);
+    }
+
+    /// True when the current line begins a block that would end a table (GFM:
+    /// "the beginning of another block-level structure").
     fn startsOtherBlock(self: *const Parser) bool {
-        if (self.indent >= 4) return false;
+        if (self.indent >= code_indent) return true; // indented code
         const rest = self.line[self.next_nonspace..];
         if (rest.len == 0) return false;
+        // A lone pipe holds no cell, so it is no row (cmark-gfm).
+        if (std.mem.eql(u8, std.mem.trimEnd(u8, rest, " \t"), "|")) return true;
         if (rest[0] == '>') return true;
         if (rest[0] == '#') {
             var n: usize = 0;
@@ -724,7 +779,9 @@ pub const Parser = struct {
             if (n <= 6 and (n == rest.len or text.isSpaceOrTab(rest[n]))) return true;
         }
         if (openingFence(rest) != null) return true;
-        return false;
+        if (htmlBlockKind(rest) != 0) return true;
+        var bad: usize = 0;
+        return isThematicBreak(rest, &bad) or startsListMarker(rest);
     }
 
     /// `: definition` after a paragraph (whose lines become the terms) or after
@@ -734,8 +791,16 @@ pub const Parser = struct {
         const rest = self.line[self.next_nonspace..];
         if (rest.len < 2 or rest[0] != ':' or !text.isSpaceOrTab(rest[1])) return 0;
         if (container.kind != .paragraph and container.kind != .deflist) return 0;
-        // A paragraph that is only link reference definitions has no term.
-        if (container.kind == .paragraph and isBlank(container.build.content.items)) return 0;
+        // Reference definitions at the start of a paragraph are not terms, and a
+        // paragraph that holds nothing else has none.
+        var terms: []const u8 = "";
+        var first_term_line: u32 = 0;
+        if (container.kind == .paragraph) {
+            const content = container.build.content.items;
+            terms = try self.stripReferences(content);
+            if (isBlank(terms)) return 0;
+            first_term_line = @intCast(std.mem.countScalar(u8, content[0 .. content.len - terms.len], '\n'));
+        }
 
         const marker_offset = self.indent;
         try self.closeUnmatchedBlocks();
@@ -744,6 +809,13 @@ pub const Parser = struct {
             const para = container;
             const parent = para.parent.?;
             const prev = para.prev;
+            if (self.ext.task_lists) {
+                const after_box = taskMarker(para, terms);
+                // A box alone is the term, not a task: a definition has a term.
+                if (isBlank(after_box)) {
+                    parent.task = .none;
+                } else terms = after_box;
+            }
             para.unlink();
             if (prev != null and prev.?.kind == .deflist) {
                 // Terms after a blank line join the list above.
@@ -752,12 +824,12 @@ pub const Parser = struct {
                 dl.build.last_line_checked = false;
             } else {
                 dl = try self.newNode(.deflist);
-                dl.line = para.line;
+                dl.line = para.line + first_term_line;
                 dl.list.tight = true;
                 parent.appendChild(dl);
             }
-            var lines = std.mem.splitScalar(u8, para.build.content.items, '\n');
-            var k: u32 = 0;
+            var lines = std.mem.splitScalar(u8, terms, '\n');
+            var k: u32 = first_term_line;
             while (lines.next()) |l| : (k += 1) {
                 const term_text = std.mem.trim(u8, l, " \t");
                 if (term_text.len == 0) continue;
@@ -829,22 +901,46 @@ pub const Parser = struct {
         return std.mem.trimStart(u8, content[3..], " \t");
     }
 
-    /// Splits one table row into cells. Leading and trailing pipes are
-    /// optional; `\|` is a pipe inside a cell.
+    /// The raw pieces of one table row. Leading and trailing pipes are
+    /// optional; an escaped pipe does not separate cells.
+    const RowCells = struct {
+        s: []const u8,
+        start: usize = 0,
+
+        fn init(line: []const u8) RowCells {
+            var s = std.mem.trim(u8, line, " \t");
+            if (s.len > 0 and s[0] == '|') s = s[1..];
+            if (s.len > 0 and s[s.len - 1] == '|' and !pipeEscaped(s, s.len - 1)) s = s[0 .. s.len - 1];
+            return .{ .s = s };
+        }
+
+        fn next(self: *RowCells) ?[]const u8 {
+            if (self.start > self.s.len) return null;
+            var i = self.start;
+            while (i < self.s.len and !(self.s[i] == '|' and !pipeEscaped(self.s, i))) i += 1;
+            const cell = self.s[self.start..i];
+            self.start = i + 1;
+            return cell;
+        }
+    };
+
+    /// Splits one table row into cells; `\|` is a pipe inside a cell.
     fn splitRow(a: Allocator, line: []const u8) Allocator.Error![]const []const u8 {
-        var s = std.mem.trim(u8, line, " \t");
-        if (s.len > 0 and s[0] == '|') s = s[1..];
-        if (s.len > 0 and s[s.len - 1] == '|' and !pipeEscaped(s, s.len - 1)) s = s[0 .. s.len - 1];
         var cells: std.ArrayList([]const u8) = .empty;
-        var start: usize = 0;
-        var i: usize = 0;
-        while (i <= s.len) : (i += 1) {
-            if (i < s.len and !(s[i] == '|' and !pipeEscaped(s, i))) continue;
-            const raw = std.mem.trim(u8, s[start..i], " \t");
+        var pieces: RowCells = .init(line);
+        while (pieces.next()) |piece| {
+            const raw = std.mem.trim(u8, piece, " \t");
             try cells.append(a, if (std.mem.find(u8, raw, "\\|") != null) try replaceAll(a, raw, "\\|", "|") else raw);
-            start = i + 1;
         }
         return cells.items;
+    }
+
+    /// How many cells `splitRow` finds in `line`.
+    fn countCells(line: []const u8) usize {
+        var cells: RowCells = .init(line);
+        var n: usize = 0;
+        while (cells.next() != null) n += 1;
+        return n;
     }
 
     fn pipeEscaped(s: []const u8, i: usize) bool {
@@ -938,6 +1034,7 @@ pub const Parser = struct {
     // ---- one line --------------------------------------------------------------------
 
     pub fn feed(self: *Parser, ln: []const u8) Allocator.Error!void {
+        self.input_bytes +|= ln.len + 1;
         if (self.ext.front_matter and self.fm_state != .done) {
             if (try self.frontMatterLine(ln)) return;
         }
@@ -951,6 +1048,7 @@ pub const Parser = struct {
         self.column = 0;
         self.blank = false;
         self.partially_consumed_tab = false;
+        self.no_break_before = 0;
         self.line_number += 1;
 
         var all_matched = true;
@@ -1014,6 +1112,9 @@ pub const Parser = struct {
             while (cont) |c| : (cont = c.parent) c.build.last_line_blank = last_line_blank;
 
             if (acceptsLines(t)) {
+                if (t == .table and self.offset < self.line.len) {
+                    self.padded_cells += container.build.aligns.len -| countCells(self.line[self.offset..]);
+                }
                 try self.addLine();
                 if (t == .html_block and container.build.html_type >= 1 and container.build.html_type <= 5 and
                     htmlBlockEnds(container.build.html_type, self.line[@min(self.offset, self.line.len)..]))
@@ -1042,7 +1143,10 @@ pub const Parser = struct {
             if (n.build.open) try self.finalize(n);
             t = parent;
         }
-        try inl.processTree(self.a, self.doc, &self.refs, &self.footnotes, self.ext);
+        // As in cmark: references may add as many bytes as the input has,
+        // and always at least `inl.min_ref_expansion`.
+        const budget = @max(self.input_bytes, inl.min_ref_expansion);
+        try inl.processTree(self.a, self.doc, &self.refs, &self.footnotes, self.ext, budget, &self.nodes);
     }
 };
 

@@ -63,7 +63,7 @@ test "the bundled store loads and holds well-known roots" {
     var b: Bundle = .empty;
     defer b.deinit(testing.allocator);
     try load(&b, testing.allocator, testing.io, .builtin);
-    // 118 certificates at bundling time; some may expire, none should be lost wholesale.
+    // 113 certificates at bundling time; some may expire, none should be lost wholesale.
     try testing.expect(b.map.count() > 100);
 }
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The TOML data model: values, tables, arrays and datetimes.
 //!
 //! Ownership: every `Value`, `Table` and `Array` reachable from a `Document`
@@ -28,6 +29,25 @@ pub const Datetime = struct {
     /// Minutes east of UTC. `0` means "Z" or "+00:00". Only set with date and time.
     offset_minutes: ?i16 = null,
 
+    /// True if this is one of the four forms above and every field is in
+    /// range, so that it can be written as TOML.
+    pub fn isValid(self: Datetime) bool {
+        if (self.date == null and self.time == null) return false;
+        if (self.date) |d| {
+            if (d.year > 9999 or d.month < 1 or d.month > 12) return false;
+            if (d.day < 1 or d.day > daysInMonth(d.year, d.month)) return false;
+        }
+        if (self.time) |t| {
+            if (t.hour > 23 or t.minute > 59 or t.second > 60) return false;
+            if (t.nanosecond >= std.time.ns_per_s) return false;
+        }
+        if (self.offset_minutes) |off| {
+            if (self.date == null or self.time == null) return false;
+            if (off < -(23 * 60 + 59) or off > 23 * 60 + 59) return false;
+        }
+        return true;
+    }
+
     pub fn format(self: Datetime, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (self.date) |d| try w.print("{d:0>4}-{d:0>2}-{d:0>2}", .{ d.year, d.month, d.day });
         if (self.date != null and self.time != null) try w.writeByte('T');
@@ -35,7 +55,8 @@ pub const Datetime = struct {
             try w.print("{d:0>2}:{d:0>2}:{d:0>2}", .{ t.hour, t.minute, t.second });
             if (t.nanosecond != 0) {
                 var buf: [9]u8 = undefined;
-                _ = std.fmt.bufPrint(&buf, "{d:0>9}", .{t.nanosecond}) catch unreachable;
+                // Only a nanosecond count of a second or more does not fit.
+                _ = std.fmt.bufPrint(&buf, "{d:0>9}", .{t.nanosecond}) catch return error.WriteFailed;
                 var n: usize = 9;
                 while (buf[n - 1] == '0') n -= 1;
                 try w.print(".{s}", .{buf[0..n]});
@@ -51,6 +72,15 @@ pub const Datetime = struct {
         }
     }
 };
+
+/// `month` is 1 to 12.
+pub fn daysInMonth(year: u32, month: u32) u32 {
+    return switch (month) {
+        1, 3, 5, 7, 8, 10, 12 => 31,
+        4, 6, 9, 11 => 30,
+        else => if ((year % 4 == 0 and year % 100 != 0) or year % 400 == 0) 29 else 28,
+    };
+}
 
 pub const Value = union(enum) {
     string: []const u8,
@@ -82,7 +112,8 @@ pub const TableKind = enum {
 pub const Array = struct {
     items: std.ArrayList(Value) = .empty,
     /// True for an array created by `[[header]]`. Only such arrays may be
-    /// extended by another `[[header]]`.
+    /// extended by another `[[header]]`. Every element must then be a table;
+    /// `Document.write` refuses the tree otherwise.
     is_table_array: bool = false,
 };
 
@@ -191,8 +222,24 @@ pub const Table = struct {
     /// Sets `key`, replacing any existing value. `key` and any string/array/table
     /// storage in `value` must outlive the table (allocate from the document arena).
     pub fn put(self: *Table, arena: Allocator, key: []const u8, value: Value) Allocator.Error!void {
+        // A table made by a dotted key or a header path usually holds one
+        // entry, and the default first allocation has room for several. In
+        // input made of long dotted keys that unused room was half the memory.
+        if (self.entries.capacity() == 0 and (self.kind == .dotted or self.kind == .implicit)) {
+            try self.entries.entries.setCapacity(arena, 1);
+        }
         const gop = try self.entries.getOrPut(arena, key);
-        if (!gop.found_existing) gop.key_ptr.* = key;
+        if (!gop.found_existing) {
+            gop.key_ptr.* = key;
+        } else switch (gop.value_ptr.*) {
+            // A replaced table takes its header comments with it, so keep them
+            // with the key. The writer finds them there.
+            .table => |old| if (!old.header.isEmpty() and !(value == .table and value.table == old)) {
+                const slot = try self.key_comments.getOrPut(arena, gop.key_ptr.*);
+                if (!slot.found_existing) slot.value_ptr.* = old.header;
+            },
+            else => {},
+        }
         gop.value_ptr.* = value;
     }
 
@@ -209,21 +256,24 @@ pub const Table = struct {
     }
 
     /// Replaces the comments on `key`'s line. `c` must be arena-owned and valid
-    /// (see `checkComments`).
+    /// (see `checkComments`); `key` is not retained. `key` need not exist yet:
+    /// the comments are kept and written once it does.
     pub fn setComments(self: *Table, arena: Allocator, key: []const u8, c: Comments) (Allocator.Error || error{InvalidComment})!void {
         try checkComments(c);
         if (c.isEmpty()) {
             _ = self.key_comments.orderedRemove(key);
             return;
         }
-        const k = if (self.entries.getKey(key)) |own| own else key;
+        const k = self.entries.getKey(key) orelse
+            self.key_comments.getKey(key) orelse
+            try arena.dupe(u8, key);
         try self.key_comments.put(arena, k, c);
     }
 };
 
 /// A comment line must be empty or start with `#` (after optional blanks); a
 /// trailing comment must start with `#`; neither may contain a line break or a
-/// control character other than tab.
+/// control character other than tab, and both must be UTF-8.
 pub fn checkComments(c: Comments) error{InvalidComment}!void {
     for (c.before) |l| {
         if (l.len != 0) try checkLine(std.mem.trimStart(u8, l, " \t"));
@@ -233,6 +283,7 @@ pub fn checkComments(c: Comments) error{InvalidComment}!void {
 
 fn checkLine(l: []const u8) error{InvalidComment}!void {
     if (l.len == 0 or l[0] != '#') return error.InvalidComment;
+    if (!std.unicode.utf8ValidateSlice(l)) return error.InvalidComment;
     for (l) |ch| {
         if (ch == '\t') continue;
         if (ch < 0x20 or ch == 0x7F) return error.InvalidComment;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Compiled program for the backtracking VM, and the compiler from the AST.
 
 const std = @import("std");
@@ -13,6 +14,12 @@ pub const unset = std.math.maxInt(usize);
 /// instead (see ADR 0001, section 10).
 const max_inline_sequences = 16;
 
+/// Bounds the compiler's own work. A counted repeat compiles its body once per
+/// copy, and a body can hold many nodes that emit nothing, so the limit on
+/// emitted instructions does not by itself bound compile time.
+const work_per_instruction = 16;
+const min_work = 1 << 18;
+
 pub const Inst = union(enum) {
     byte: u8,
     any, // any byte except '\n'
@@ -26,6 +33,10 @@ pub const Inst = union(enum) {
     jmp: u32,
     /// regs[n] = current position (restored on backtrack).
     save: u32,
+    /// Backtracker only: capture group `group` closes. Publishes the start held
+    /// in regs[pending] and the current position together, so a
+    /// back-reference inside the group still sees the previous capture.
+    close_group: struct { group: u32, pending: u32 },
     assertion: ast.Assertion,
     backref: struct { index: u32, ignore_case: bool },
     /// Push a barrier; the body runs as an atomic unit.
@@ -58,6 +69,7 @@ pub const Engine = enum {
 /// What the compiler needs beyond the AST.
 pub const Settings = struct {
     utf8: bool = false,
+    unicode: bool = false,
     /// Leftmost-longest instead of leftmost-first (POSIX syntaxes).
     longest: bool = false,
     engine: Engine = .auto,
@@ -68,6 +80,17 @@ pub const Settings = struct {
 pub const Nfa = struct {
     insts: []const Inst,
     sets: []const ByteSet,
+
+    /// How many instructions can hold a thread: the consuming ones and
+    /// `match`. Each is in a thread list at most once.
+    pub fn threadSlots(n: Nfa) usize {
+        var count: usize = 0;
+        for (n.insts) |i| switch (i) {
+            .byte, .any, .any_nl, .set, .match => count += 1,
+            else => {},
+        };
+        return count;
+    }
 
     pub fn deinit(n: Nfa, gpa: std.mem.Allocator) void {
         gpa.free(n.insts);
@@ -88,6 +111,8 @@ pub const Program = struct {
     names: []const parse.Name,
     /// Matching is over UTF-8: start positions inside a character are skipped.
     utf8: bool,
+    /// `\b` and case-insensitive back-references follow Unicode.
+    unicode: bool,
     longest: bool,
     /// The engine `find` uses: .backtrack, .pike or .dfa, never .auto.
     engine: Engine,
@@ -133,6 +158,8 @@ const Compiler = struct {
     /// Compile the pattern right to left (the DFA that finds match starts).
     reverse: bool = false,
     depth: u32 = 0,
+    /// AST nodes compiled so far, counting every copy.
+    work: usize = 0,
     diag: *parse.Diagnostic,
 
     fn emit(c: *Compiler, i: Inst) parse.Error!u32 {
@@ -156,8 +183,16 @@ const Compiler = struct {
     fn compile(c: *Compiler, n: *const ast.Node) parse.Error!void {
         c.depth += 1;
         defer c.depth -= 1;
-        if (c.depth > c.limits.max_depth) {
+        // The parser enforces max_depth. One of its levels is at most three
+        // tree levels (group, alternation, sequence), so this is only a
+        // backstop and never fails for a pattern the parser accepted.
+        if (c.depth > c.limits.max_depth *| 3 +| 8) {
             c.diag.* = .{ .pos = 0, .message = "pattern nesting too deep" };
+            return error.LimitExceeded;
+        }
+        c.work += 1;
+        if (c.work > @max(c.limits.max_program_len *| work_per_instruction, min_work)) {
+            c.diag.* = .{ .pos = 0, .message = "pattern expands to too much compile work" };
             return error.LimitExceeded;
         }
         switch (n.*) {
@@ -182,9 +217,18 @@ const Compiler = struct {
             .repeat => |r| try c.compileRepeat(r),
             .group => |g| {
                 if (g.index) |i| {
-                    _ = try c.emit(.{ .save = 2 * i });
-                    try c.compile(g.sub);
-                    _ = try c.emit(.{ .save = 2 * i + 1 });
+                    if (c.nfa) {
+                        // No back-references here, so nothing can observe a
+                        // half-written capture.
+                        _ = try c.emit(.{ .save = 2 * i });
+                        try c.compile(g.sub);
+                        _ = try c.emit(.{ .save = 2 * i + 1 });
+                    } else {
+                        const pending = 2 * (c.group_count + 1) + (i - 1);
+                        _ = try c.emit(.{ .save = pending });
+                        try c.compile(g.sub);
+                        _ = try c.emit(.{ .close_group = .{ .group = i, .pending = pending } });
+                    }
                 } else try c.compile(g.sub);
             },
             .atomic => |sub| {
@@ -221,22 +265,27 @@ const Compiler = struct {
     /// utf8.zig). The sequences are disjoint, so their order does not matter.
     fn emitRanges(c: *Compiler, ranges: []const utf8.CpRange) parse.Error!void {
         if (c.nfa) return c.emitRangesNfa(ranges);
+        // A large set seen before: no need to lower it again.
+        for (c.cp_sources.items, 0..) |src, k| {
+            if (src.ptr == ranges.ptr and src.len == ranges.len) {
+                _ = try c.emit(.{ .cp_class = @intCast(k) });
+                return;
+            }
+        }
         var seqs: std.ArrayList(utf8.Sequence) = .empty;
         defer seqs.deinit(c.gpa);
         for (ranges) |r| try utf8.appendSequences(c.gpa, &seqs, r);
         if (seqs.items.len > max_inline_sequences) {
             // Trying hundreds of alternatives per character would be slow;
             // decode the character once and binary-search the ranges instead.
-            for (c.cp_sources.items, 0..) |src, k| {
-                if (src.ptr == ranges.ptr and src.len == ranges.len) {
-                    _ = try c.emit(.{ .cp_class = @intCast(k) });
-                    return;
-                }
-            }
             const copy = try c.gpa.dupe(utf8.CpRange, ranges);
-            errdefer c.gpa.free(copy);
-            try c.cp_sources.ensureUnusedCapacity(c.gpa, 1);
-            try c.cp_sets.append(c.gpa, copy);
+            {
+                // Only until `cp_sets` owns the copy: after that `build` frees
+                // it, also when the `emit` below fails.
+                errdefer c.gpa.free(copy);
+                try c.cp_sources.ensureUnusedCapacity(c.gpa, 1);
+                try c.cp_sets.append(c.gpa, copy);
+            }
             c.cp_sources.appendAssumeCapacity(ranges);
             _ = try c.emit(.{ .cp_class = @intCast(c.cp_sets.items.len - 1) });
             return;
@@ -393,7 +442,13 @@ const Compiler = struct {
     fn compileRepeatBody(c: *Compiler, r: ast.Repeat) parse.Error!void {
         const lazy = r.greed == .lazy;
         var i: u32 = 0;
-        while (i < r.min) : (i += 1) try c.compile(r.sub);
+        while (i < r.min) : (i += 1) {
+            const before = c.here();
+            try c.compile(r.sub);
+            // A body that emits nothing, such as `(?:)` or `x{0}`, emits
+            // nothing every time. Nested, such repeats would multiply.
+            if (c.here() == before) break;
+        }
 
         if (r.max) |max| {
             // (x(x(x)?)?)? — every optional copy exits to the same end.
@@ -440,7 +495,8 @@ const Compiler = struct {
         var slot: ?u32 = null;
         // The Pike VM needs no guard: its visited set stops empty loops.
         if (!c.nfa and canBeEmpty(r.sub)) {
-            slot = 2 * (c.group_count + 1) + c.loop_slots;
+            // After the captures and the pending group starts.
+            slot = 2 * (c.group_count + 1) + c.group_count + c.loop_slots;
             c.loop_slots += 1;
             _ = try c.emit(.{ .mark = slot.? });
         }
@@ -741,11 +797,20 @@ pub fn compile(gpa: std.mem.Allocator, parsed: parse.Parsed, limits: parse.Limit
         }
     }
 
+    if (nfa) |n| {
+        // The Pike VM's two thread lists each hold a capture array per slot.
+        const per_slot = 2 * 2 * (@as(usize, parsed.group_count) + 1) * @sizeOf(usize);
+        if (n.threadSlots() *| per_slot > limits.max_capture_bytes) {
+            diag.* = .{ .pos = 0, .message = "too many capture groups for the pattern's size (Limits.max_capture_bytes)" };
+            return error.LimitExceeded;
+        }
+    }
+
     // The lazy DFA needs the pattern compiled right to left as well.
     var reverse_nfa: ?Nfa = null;
     errdefer if (reverse_nfa) |n| n.deinit(gpa);
     if (nfa != null and (settings.engine == .auto or settings.engine == .dfa)) {
-        if (dfaEligible(parsed.root, settings.utf8 and unicode.enabled)) {
+        if (dfaEligible(parsed.root, settings.unicode and unicode.enabled)) {
             if (build(gpa, parsed, limits, settings.utf8, true, true, diag)) |b| {
                 reverse_nfa = .{ .insts = b.insts, .sets = b.sets };
                 gpa.free(b.cp_sets);
@@ -787,9 +852,10 @@ pub fn compile(gpa: std.mem.Allocator, parsed: parse.Parsed, limits: parse.Limit
         .sets = bt.sets,
         .cp_sets = bt.cp_sets,
         .group_count = parsed.group_count,
-        .reg_count = 2 * (parsed.group_count + 1) + bt.loop_slots,
+        .reg_count = 2 * (parsed.group_count + 1) + parsed.group_count + bt.loop_slots,
         .names = names,
         .utf8 = settings.utf8,
+        .unicode = settings.unicode,
         .longest = settings.longest,
         .engine = if (reverse_nfa != null) .dfa else if (nfa != null) .pike else .backtrack,
         .nfa = nfa,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The syntax tree. Nodes are plain structs linked by pointers and allocated
 //! from the owning `Document`'s arena, so freeing the document frees them all.
 
@@ -41,6 +42,26 @@ pub const Kind = enum {
     deflist_def,
 };
 
+/// Limits how many nodes the parser may make, since a node costs far more
+/// memory than the input bytes that cause it.
+pub const NodeBudget = struct {
+    left: usize,
+    /// Set when the budget ran out. The parser then reports `OutOfMemory`
+    /// internally, and this tells the two apart.
+    exceeded: bool = false,
+
+    pub fn create(self: *NodeBudget, a: std.mem.Allocator, value: Node) std.mem.Allocator.Error!*Node {
+        if (self.left == 0) {
+            self.exceeded = true;
+            return error.OutOfMemory;
+        }
+        self.left -= 1;
+        const n = try a.create(Node);
+        n.* = value;
+        return n;
+    }
+};
+
 pub const Align = enum { none, left, center, right };
 
 pub const Task = enum { none, unchecked, checked };
@@ -75,7 +96,8 @@ pub const Node = struct {
     /// Text of `text`, `code`, `html_inline`, `html_block` and `code_block`
     /// nodes; the destination of `link` and `image` nodes.
     literal: []const u8 = "",
-    /// Title of `link` and `image`; info string of `code_block`.
+    /// Title of `link` and `image`; info string of `code_block`; for
+    /// `front_matter`, its two fence lines with a `\n` between them.
     title: []const u8 = "",
     /// Level (1 to 6) of a heading.
     level: u8 = 0,

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Pike VM: runs the NFA program (program.zig, `Nfa`) over the haystack one
 //! byte at a time, keeping every live thread, so the work is bounded by
 //! (program size) x (input size) whatever the pattern. See
@@ -37,14 +38,15 @@ const List = struct {
     thread_caps: []usize,
     nthreads: usize = 0,
 
-    fn init(gpa: std.mem.Allocator, n: usize, ncap: usize) !List {
+    /// `n` instructions, of which `slots` can hold a thread.
+    fn init(gpa: std.mem.Allocator, n: usize, slots: usize, ncap: usize) !List {
         const dense = try gpa.alloc(u32, n);
         errdefer gpa.free(dense);
         const sparse = try gpa.alloc(u32, n);
         errdefer gpa.free(sparse);
-        const thread_pc = try gpa.alloc(u32, n);
+        const thread_pc = try gpa.alloc(u32, slots);
         errdefer gpa.free(thread_pc);
-        const thread_caps = try gpa.alloc(usize, n * ncap);
+        const thread_caps = try gpa.alloc(usize, slots * ncap);
         return .{ .dense = dense, .sparse = sparse, .thread_pc = thread_pc, .thread_caps = thread_caps };
     }
 
@@ -85,6 +87,7 @@ pub const Pike = struct {
     first_bytes: ?ByteSet,
     ncap: usize,
     utf8: bool,
+    unicode: bool,
     longest: bool,
     clist: List,
     nlist: List,
@@ -100,9 +103,10 @@ pub const Pike = struct {
         const nfa = prog.nfa.?;
         const n = nfa.insts.len;
         const ncap = 2 * (prog.group_count + 1);
-        var clist = try List.init(gpa, n, ncap);
+        const slots = nfa.threadSlots();
+        var clist = try List.init(gpa, n, slots, ncap);
         errdefer clist.deinit(gpa);
-        var nlist = try List.init(gpa, n, ncap);
+        var nlist = try List.init(gpa, n, slots, ncap);
         errdefer nlist.deinit(gpa);
         // Each instruction is visited once per closure and pushes at most one
         // frame for a split and one for a capture, so 2n+2 frames suffice and
@@ -120,6 +124,7 @@ pub const Pike = struct {
             .first_bytes = prog.first_bytes,
             .ncap = ncap,
             .utf8 = prog.utf8,
+            .unicode = prog.unicode,
             .longest = prog.longest,
             .clist = clist,
             .nlist = nlist,
@@ -145,15 +150,31 @@ pub const Pike = struct {
     /// Leftmost match at or after `from`: the capture registers (2 per
     /// group, group 0 first), valid until the next call, or null.
     pub fn find(p: *Pike, hay: []const u8, from: usize) ?[]const usize {
+        return p.search(hay, from, false);
+    }
+
+    /// As `find`, but only a match that starts at `at`.
+    pub fn matchAt(p: *Pike, hay: []const u8, at: usize) ?[]const usize {
+        return p.search(hay, at, true);
+    }
+
+    fn search(p: *Pike, hay: []const u8, from: usize, anchored: bool) ?[]const usize {
         if (from > hay.len) return null;
+        if (anchored) {
+            if (!p.startAllowed(hay, from)) return null;
+            if (p.first_bytes) |set| if (from == hay.len or !set.has(hay[from])) return null;
+        }
         p.clist.reset();
         p.nlist.reset();
         var matched = false;
         var pos = from;
         while (true) {
-            if (!matched and p.startAllowed(hay, pos)) {
+            if (!matched and (!anchored or pos == from) and p.startAllowed(hay, pos)) {
                 // With nothing running, skip positions that cannot start a match.
-                if (p.clist.nthreads == 0) if (p.first_bytes) |set| {
+                if (!anchored and p.clist.nthreads == 0) if (p.first_bytes) |set| {
+                    // Closures that died on an assertion leave visited marks
+                    // behind. They belong to this position; the skip may move.
+                    p.clist.reset();
                     while (pos < hay.len and !(set.has(hay[pos]) and p.startAllowed(hay, pos))) pos += 1;
                     // The pattern cannot match empty, so it needs a byte.
                     if (pos >= hay.len) return null;
@@ -162,7 +183,7 @@ pub const Pike = struct {
                 p.addThread(&p.clist, 0, pos, hay, from);
             }
             if (p.clist.nthreads == 0) {
-                if (matched or pos >= hay.len) break;
+                if (matched or anchored or pos >= hay.len) break;
                 // The failed start (for example an assertion) still marked
                 // instructions as visited; those marks belong to this position.
                 p.clist.reset();
@@ -235,7 +256,7 @@ pub const Pike = struct {
                             pc += 1;
                         },
                         .assertion => |a| {
-                            if (!context.check(a, hay, pos, search_start, p.utf8)) break;
+                            if (!context.check(a, hay, pos, search_start, p.unicode)) break;
                             pc += 1;
                         },
                         .byte, .any, .any_nl, .set, .match => {

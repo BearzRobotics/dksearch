@@ -223,7 +223,7 @@ fn openMemory() !*c.sqlite3 {
 }
 
 test "vendored SQLite is the pinned version" {
-    try testing.expectEqualStrings("3.54.1", std.mem.span(c.sqlite3_libversion()));
+    try testing.expectEqualStrings("3.55.0", std.mem.span(c.sqlite3_libversion()));
 }
 
 test "FTS5 is compiled in; extension loading is not" {

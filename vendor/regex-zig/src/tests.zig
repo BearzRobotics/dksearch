@@ -1,6 +1,7 @@
-//! Behaviour tests for the parser and the backtracking engine. Expected
-//! results follow Perl/PCRE and Oniguruma semantics as documented in
-//! docs/compatibility/perl.md.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! Behaviour, differential, reference, fuzz, limit and allocation-failure
+//! tests for the parser and all engines. Expected results follow the dialect
+//! pages in docs/compatibility/.
 
 const std = @import("std");
 const regex = @import("root.zig");
@@ -94,7 +95,8 @@ test "quantifiers: greedy, lazy, possessive, counted" {
     try expectSpan("a?b", "b", .{ 0, 1 });
     try expectSpan("a*+a", "aaa", null);
     try expectSpan("a++b", "aaab", .{ 0, 4 });
-    try expectSpan("x{,2}", "x{,2}", .{ 0, 5 }); // Perl: literal braces
+    try expectSpan("x{,2}", "xxx", .{ 0, 2 }); // Perl 5.34 and later
+    try expectSpan("x{,}", "x{,}", .{ 0, 4 }); // still literal in Perl
 }
 
 test "literal braces" {
@@ -110,7 +112,9 @@ test "classes" {
     try expectSpan("[\\d_]+", "ab12_3c", .{ 2, 6 });
     try expectSpan("[[:alpha:]]+", "12abC3", .{ 2, 5 });
     try expectSpan("[[:^alpha:]]+", "ab12c", .{ 2, 4 });
-    try expectSpan("[a[bc]]+", "xbcax", .{ 1, 4 }); // Oniguruma nested class
+    // Nested classes are Oniguruma syntax. `.perl` accepts them too, unlike
+    // Perl (docs/compatibility/perl.md).
+    try expectSpan("[a[bc]]+", "xbcax", .{ 1, 4 });
     try expectSpan("\\w+", "  foo_1 ", .{ 2, 7 });
     try expectSpan("\\S+", "  ab ", .{ 2, 4 });
 }
@@ -248,7 +252,9 @@ test "\\G anchors at the search start" {
     defer s.deinit();
     const m = (try s.find("xab ab", 4)).?;
     try std.testing.expectEqual(@as(usize, 4), m.start());
-    try std.testing.expect((try s.find("xab ab", 1)) != null);
+    const first = (try s.find("xab ab", 1)).?;
+    try std.testing.expectEqual(@as(usize, 1), first.start());
+    try std.testing.expectEqual(@as(usize, 3), first.end());
     try std.testing.expect((try s.find("xxab", 1)) == null);
 }
 
@@ -282,16 +288,6 @@ test "limits: nesting, repeat count, program size, pattern length" {
     try expectCompileError("abc", .{ .limits = .{ .max_pattern_len = 2 } }, error.LimitExceeded);
 }
 
-test "allocation failures do not leak" {
-    var i: usize = 0;
-    while (i < 40) : (i += 1) {
-        var fa = std.testing.FailingAllocator.init(gpa, .{ .fail_index = i });
-        const a = fa.allocator();
-        var re = regex.Regex.compile(a, "(?<n>a|b)+(?=c)\\k<n>[x-z]", .{}, null) catch continue;
-        re.deinit(a);
-    }
-}
-
 test "first-byte prefilter never skips a valid match" {
     try expectSpan("a*b", "xxb", .{ 2, 3 });
     try expectSpan("(a|)b", "zb", .{ 1, 2 });
@@ -321,6 +317,18 @@ test "posix_ere dialect" {
     // `*?` is `(*)?`: greedy, not lazy.
     try expectSpanOpts("a*?", "aaa", .{ 0, 3 }, ere);
     try expectSpanOpts("a+?b", "aab", .{ 0, 3 }, ere);
+    // GNU: `\\Q` is a plain Q, `{,n}` starts at zero, a lone `)` is literal.
+    try expectSpanOpts("\\Qa.b", "Qaxb", .{ 0, 4 }, ere);
+    try expectSpanOpts("a\\Q+", "aQQ", .{ 0, 3 }, ere);
+    try expectSpanOpts("\\E", "E", .{ 0, 1 }, ere);
+    try expectSpanOpts("a{,2}b", "aaab", .{ 1, 4 }, ere);
+    try expectSpanOpts("^a{,}$", "aaa", .{ 0, 3 }, ere);
+    try expectSpanOpts("a{,x}", "a{,x}", .{ 0, 5 }, ere);
+    try expectSpanOpts("a)b", "a)b", .{ 0, 3 }, ere);
+    try expectSpanOpts("(a))", "a)", .{ 0, 2 }, ere);
+    try expectSpanOpts("a)*", "a))", .{ 0, 3 }, ere);
+    try expectSpanOpts("a|)", "x)", .{ 1, 2 }, ere);
+    try expectCompileError("(a", ere, error.InvalidPattern);
     // `(?` has no meaning in ERE.
     try std.testing.expectError(error.InvalidPattern, regex.Regex.compile(gpa, "(?:a)", ere, null));
     // GNU escapes; others are the character itself.
@@ -354,6 +362,7 @@ test "isMatch and count" {
     }.f);
 }
 
+// Not the Rust crate's rule, which would skip the empty match at 3 (ops.zig).
 test "iteration over empty matches terminates and covers every position" {
     try withSearcher("x*", .{}, struct {
         fn f(s: *regex.Searcher) anyerror!void {
@@ -365,6 +374,12 @@ test "iteration over empty matches terminates and covers every position" {
             try std.testing.expectEqual(@as(usize, 4), spans.len);
             try std.testing.expectEqual(@as(usize, 1), spans[1].start);
             try std.testing.expectEqual(@as(usize, 3), spans[1].end);
+            try std.testing.expectEqual(@as(usize, 3), spans[2].start);
+            try std.testing.expectEqual(@as(usize, 3), spans[2].end);
+            const parts = try s.split(gpa, "axxb");
+            defer gpa.free(parts);
+            for ([_][]const u8{ "", "a", "", "b", "" }, parts) |want, got|
+                try std.testing.expectEqualStrings(want, got);
             try std.testing.expectEqual(@as(usize, 0), try s.count("") - 1);
         }
     }.f);
@@ -396,7 +411,7 @@ test "replaceAll expands numbered and named groups" {
 test "replaceAll rejects bad templates even without matches" {
     try withSearcher("(a)", .{}, struct {
         fn f(s: *regex.Searcher) anyerror!void {
-            for ([_][]const u8{ "$", "$x", "$2", "${nope}", "${1", "${}" }) |bad|
+            for ([_][]const u8{ "$", "$x", "$2", "${nope}", "${1", "${}", "${+1}", "${-0}", "${0_1}", "${99999999999}" }) |bad|
                 try std.testing.expectError(error.InvalidReplacement, s.replaceAll(gpa, "zzz", bad));
         }
     }.f);
@@ -633,7 +648,8 @@ test "utf8: \\b is Unicode-aware" {
 
 test "utf8: large classes stay small and run in one step per character" {
     if (!unicode.enabled) return error.SkipZigTest;
-    var re = try regex.Regex.compile(gpa, "\\p{L}+", u8opts, null);
+    // The backtracker is the engine with cp_class and a step budget.
+    var re = try regex.Regex.compile(gpa, "\\p{L}+", .{ .utf8 = true, .engine = .backtrack }, null);
     defer re.deinit(gpa);
     // The set is far too big to lower to byte sequences; it uses cp_class.
     try std.testing.expect(re.prog.insts.len < 20);
@@ -766,6 +782,8 @@ test "pathological patterns run in linear time with the default engine" {
         defer gpa.free(hay);
         var re = try regex.Regex.compile(gpa, c.pattern, .{}, null);
         defer re.deinit(gpa);
+        // The claim under test is about the engine, not the clock.
+        try std.testing.expect(re.isLinearTime());
         var s = try re.searcher(gpa);
         defer s.deinit();
         // None of these match; the point is that the answer comes back.
@@ -869,6 +887,8 @@ const Gen = struct {
     /// A quantifier was applied to something containing a group: capture
     /// positions may legitimately differ between the engines then.
     quantified_group: bool = false,
+    /// Some quantifier is lazy.
+    lazy: bool = false,
 
     fn put(g: *Gen, s: []const u8) Oom!void {
         try g.out.appendSlice(gpa, s);
@@ -893,7 +913,10 @@ const Gen = struct {
         const quants = [_][]const u8{ "*", "+", "?", "{1,2}", "{2}", "{0,2}" };
         const bre_quants = [_][]const u8{ "*", "\\+", "\\?", "\\{1,2\\}", "\\{2\\}", "\\{0,2\\}" };
         try g.put(if (g.bre) bre_quants[g.r.uintLessThan(usize, bre_quants.len)] else quants[g.r.uintLessThan(usize, quants.len)]);
-        if (!g.ere and g.r.uintLessThan(u8, 3) == 0) try g.put("?");
+        if (!g.ere and g.r.uintLessThan(u8, 3) == 0) {
+            try g.put("?");
+            g.lazy = true;
+        }
         if (has_group) g.quantified_group = true;
     }
 
@@ -981,7 +1004,9 @@ fn expectSameEngines(pattern: []const u8, opts: regex.Options, a: regex.Engine, 
 test "differential: the Pike VM agrees with the backtracker on random patterns" {
     var prng = std.Random.DefaultPrng.init(0xd1ff);
     const r = prng.random();
-    const alphabet = "abc\n";
+    // The bytes no pattern names ("xz ") make the first-byte skip jump, and the
+    // space gives word boundaries inside a line.
+    const alphabet = "abc\nxz ";
     var compared: usize = 0;
     for ([_]regex.Dialect{ .perl, .posix_ere, .posix_bre }) |dialect| {
         for (0..1500) |_| {
@@ -1016,7 +1041,7 @@ test "differential: utf8 patterns agree between the engines" {
 test "differential: the lazy DFA agrees with the Pike VM on random patterns" {
     var prng = std.Random.DefaultPrng.init(0xdfa);
     const r = prng.random();
-    const alphabet = "abc\n";
+    const alphabet = "abc\nxz ";
     var compared: usize = 0;
     for ([_]regex.Dialect{ .perl, .posix_ere, .oniguruma, .posix_bre }) |dialect| {
         for (0..1500) |_| {
@@ -1031,6 +1056,12 @@ test "differential: the lazy DFA agrees with the Pike VM on random patterns" {
                 const len = r.uintLessThan(usize, hay.len + 1);
                 for (hay[0..len]) |*c| c.* = alphabet[r.uintLessThan(usize, alphabet.len)];
                 try expectSameEngines(g.out.items, .{ .dialect = dialect }, .dfa, .pike, true, hay[0..len]);
+                // In the POSIX dialects the DFA path takes its spans from the
+                // Pike VM, so the backtracker is the independent answer. A
+                // lazy part inside a repeated group is the known deviation
+                // (ADR 0002, section 4).
+                if (!(g.lazy and g.quantified_group))
+                    try expectSameEngines(g.out.items, .{ .dialect = dialect }, .dfa, .backtrack, false, hay[0..len]);
                 compared += 1;
             }
         }
@@ -1053,22 +1084,74 @@ test "differential: utf8 patterns agree between the DFA and the Pike VM" {
     try expectCompileError("\\b\\w+", .{ .utf8 = true, .engine = .dfa }, error.Unsupported);
 }
 
-test "the DFA falls back when its cache is too small" {
-    // Many distinct states with a tiny cache: the answer must still be right.
-    const hay = try repeated("abcabcabd", 2000);
-    defer gpa.free(hay);
-    const opts: regex.Options = .{ .engine = .dfa, .limits = .{ .max_dfa_cache = 2000 } };
-    var re = try regex.Regex.compile(gpa, "(a|b|c)*abd(a|b|c|d){5}x", opts, null);
-    defer re.deinit(gpa);
-    var s = try re.searcher(gpa);
-    defer s.deinit();
-    try std.testing.expect((try s.find(hay, 0)) == null);
-    try std.testing.expect(!(try s.isMatch(hay)));
-    const hay2 = try std.mem.concat(gpa, u8, &.{ hay, "abdabcdax" });
-    defer gpa.free(hay2);
-    try std.testing.expect(try s.isMatch(hay2));
-    const m = (try s.find(hay2, 0)).?;
-    try std.testing.expectEqual(hay2.len, m.end());
+test "the DFA cache stays bounded, flushes, and falls back when it is too small" {
+    // "The seventh byte from the end is an a" needs a DFA state for each
+    // combination of the last seven bytes. The pattern asks it from both ends,
+    // so the forward and the reverse DFA both build many states.
+    const pattern = "[ab]{6}a[ab]*a[ab]{6}c";
+    var prng = std.Random.DefaultPrng.init(0xcac4e);
+    var hay: [600]u8 = undefined;
+    // u32, not usize: the text, and so what the test exercises, must be the
+    // same on 32-bit targets.
+    for (&hay) |*c| c.* = "ab"[prng.random().uintLessThan(u32, 2)];
+    // A match now and then, so that searches end at many places.
+    var at: usize = 40;
+    while (at < hay.len) : (at += 97) hay[at] = 'c';
+
+    var pike = try regex.Regex.compile(gpa, pattern, .{ .engine = .pike }, null);
+    defer pike.deinit(gpa);
+    var ps = try pike.searcher(gpa);
+    defer ps.deinit();
+
+    var seen: struct { fwd_flush: bool = false, rev_flush: bool = false, gave_up: bool = false, recovered: bool = false } = .{};
+    var size: usize = 0;
+    while (size <= 24_000) : (size += 400) {
+        const opts: regex.Options = .{ .engine = .dfa, .limits = .{ .max_dfa_cache = size } };
+        var re = try regex.Regex.compile(gpa, pattern, opts, null);
+        defer re.deinit(gpa);
+        var s = try re.searcher(gpa);
+        defer s.deinit();
+        var from: usize = 0;
+        while (from < hay.len) : (from += 83) {
+            // Short haystacks too: the last of them has no match.
+            for ([_]usize{ hay.len, @min(hay.len, from + 30) }) |end| {
+                const want = try ps.find(hay[0..end], from);
+                const wanted: ?[2]usize = if (want) |m| .{ m.start(), m.end() } else null;
+                const got = try s.find(hay[0..end], from);
+                try std.testing.expectEqual(wanted, if (got) |m| @as(?[2]usize, .{ m.start(), m.end() }) else null);
+                const f = &s.fwd.?;
+                if (f.search_flushes > 4) seen.gave_up = true;
+                if (f.search_flushes > 0 and f.search_flushes <= 4) seen.recovered = true;
+                try std.testing.expectEqual(try ps.isMatch(hay[from..end]), try s.isMatch(hay[from..end]));
+            }
+        }
+        for ([_]*const @TypeOf(s.fwd.?){ &s.fwd.?, &s.rev.? }) |d| {
+            // A single state may exceed a tiny cache; nothing else may.
+            try std.testing.expect(d.used <= @max(size, 1024));
+        }
+        if (s.fwd.?.epoch > 0) seen.fwd_flush = true;
+        if (s.rev.?.epoch > 0) seen.rev_flush = true;
+    }
+    // Without these the test would prove nothing about the cache.
+    try std.testing.expect(seen.fwd_flush);
+    try std.testing.expect(seen.rev_flush);
+    try std.testing.expect(seen.gave_up);
+    try std.testing.expect(seen.recovered);
+}
+
+test "the DFA drops a transition computed across a flush" {
+    // With room for about one state, a flush renumbers the states while a
+    // transition is being built. Runs of one byte would then follow a
+    // transition recorded against the wrong state.
+    for ([_][]const u8{ "a{3}b", "aab|a{5}c", "(?:ab){3}", "x[ab]{4}c" }) |pattern| {
+        for ([_][]const u8{ "aaab", "aaaaaaab", "aaaaac", "aaaab aab", "abababab", "xaaaac xbbbbc", "aaaaaaaa" }) |hay| {
+            var size: usize = 0;
+            while (size <= 1600) : (size += 16) {
+                const opts: regex.Options = .{ .limits = .{ .max_dfa_cache = size } };
+                try expectSameEngines(pattern, opts, .dfa, .pike, true, hay);
+            }
+        }
+    }
 }
 
 test "the DFA treats a final newline like the other engines" {
@@ -1149,6 +1232,8 @@ test "bre: syntax errors" {
     try expectCompileError("a\\{3,2\\}", bre_opts, error.InvalidPattern);
     try expectCompileError("\\{1\\}", bre_opts, error.InvalidPattern);
     try expectCompileError("a\\{\\}", bre_opts, error.InvalidPattern);
+    try expectSpanOpts("^a\\{,\\}$", "aaa", .{ 0, 3 }, bre_opts);
+    try expectSpanOpts("a)", "a)", .{ 0, 2 }, bre_opts);
     try expectCompileError("a\\{2000\\}", bre_opts, error.LimitExceeded);
 }
 
@@ -1233,12 +1318,28 @@ test "rust: unsupported constructs are errors" {
     try expectSpanOpts("(a)\\1", "aa", .{ 0, 2 }, .{});
 }
 
-test "rust: every pattern runs on a linear-time engine" {
+test "rust: ordinary patterns run on a linear-time engine" {
     for ([_][]const u8{ "a(b|c)*d", "(?i)x+y", "[a-z&&[^aeiou]]+", "\\bfoo\\b", "(a*)*b" }) |pat| {
         var re = try regex.Regex.compile(gpa, pat, rust, null);
         defer re.deinit(gpa);
-        try std.testing.expect(re.prog.engine != .backtrack);
+        try std.testing.expect(re.isLinearTime());
     }
+}
+
+test "isLinearTime reports the fallback to the backtracker" {
+    var plain = try regex.Regex.compile(gpa, "a+", .{}, null);
+    defer plain.deinit(gpa);
+    try std.testing.expect(plain.isLinearTime());
+    var needs = try regex.Regex.compile(gpa, "(a)\\1", .{}, null);
+    defer needs.deinit(gpa);
+    try std.testing.expect(!needs.isLinearTime());
+    var set = try regex.RegexSet.compile(gpa, &.{ "a", "(?=b)b" }, .{}, null);
+    defer set.deinit(gpa);
+    try std.testing.expect(!set.isLinearTime());
+    if (!unicode.enabled) return;
+    var large = try regex.Regex.compile(gpa, "\\p{L}{40}", .{ .dialect = .rust, .utf8 = true }, null);
+    defer large.deinit(gpa);
+    try std.testing.expect(!large.isLinearTime());
 }
 
 test "rust: class set operations" {
@@ -1291,6 +1392,9 @@ test "regex set: any member matches, earlier patterns win ties" {
     defer gpa.free(which);
     try std.testing.expectEqualSlices(usize, &.{ 0, 2 }, which);
     try std.testing.expectEqual(@as(usize, 3), set.len());
+    const every = try set.matchedPatterns(gpa, "foo baar x1");
+    defer gpa.free(every);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2 }, every);
 }
 
 test "regex set: leftmost-first picks the earlier pattern, POSIX the longest" {
@@ -1391,22 +1495,35 @@ test "literal prefix with a prefix at the end of the haystack and overlapping st
 // BRE and ERE patterns, and which lines GNU grep selects (LC_ALL=C).
 const grep_cases = @embedFile("testdata/grep_cases.txt");
 
-// Patterns where GNU grep 3.12 disagrees with Perl-style back-reference
-// semantics. regex-zig follows Perl here (leftmost-first/longest with the
-// capture of the last iteration, empty iterations allowed); GNU grep reports
-// no match. Documented in docs/compatibility/posix_ere.md.
-const known_grep_deviations = [_][]const u8{
-    "b|((c?)){2}\\1$", // back-reference to a group that is repeated and can be empty
-};
-
-fn isKnownDeviation(pattern: []const u8) bool {
-    for (known_grep_deviations) |k| if (std.mem.eql(u8, k, pattern)) return true;
-    return false;
+// One known difference, not in the generated data: for a back-reference to a
+// group that is repeated and can match empty, GNU grep selects fewer lines.
+// regex-zig follows Perl (docs/compatibility/posix_ere.md).
+test "back-reference to a repeated empty group follows Perl, not GNU grep" {
+    for ([_][]const u8{ "", "a", "c", "cc" }) |line|
+        try std.testing.expect((try span("b|((c?)){2}\\1$", line, .{ .dialect = .posix_ere })) != null);
 }
 
-fn checkGrepCases(mode: u8, engine: regex.Engine) !usize {
-    const dialect: regex.Dialect = if (mode == 'E') .posix_ere else .posix_bre;
-    var failures: usize = 0;
+const GrepCount = struct { failures: usize = 0, lines: usize = 0, spans: usize = 0 };
+
+/// The first non-empty match, which is what `grep -o` prints first.
+fn firstNonEmpty(s: *regex.Searcher, line: []const u8) !?[2]usize {
+    var it = s.matches(line);
+    while (try it.next()) |m| if (m.end() > m.start()) return .{ m.start(), m.end() };
+    return null;
+}
+
+fn parseSpan(text: []const u8) !?[2]usize {
+    if (std.mem.eql(u8, text, "-")) return null;
+    const comma = std.mem.indexOfScalar(u8, text, ',').?;
+    return .{ try std.fmt.parseInt(usize, text[0..comma], 10), try std.fmt.parseInt(usize, text[comma + 1 ..], 10) };
+}
+
+/// Checks every case of one mode ("E", "B", "Ei", "Bi") on one engine:
+/// which lines match, and where.
+fn checkGrepCases(mode: []const u8, engine: regex.Engine) !GrepCount {
+    const dialect: regex.Dialect = if (mode[0] == 'E') .posix_ere else .posix_bre;
+    const opts: regex.Options = .{ .dialect = dialect, .engine = engine, .ignore_case = mode.len > 1 };
+    var count: GrepCount = .{};
     var lines = std.mem.splitScalar(u8, grep_cases, '\n');
     var re: ?regex.Regex = null;
     var s: ?regex.Searcher = null;
@@ -1416,53 +1533,89 @@ fn checkGrepCases(mode: u8, engine: regex.Engine) !usize {
     }
     var pattern: []const u8 = "";
     var active = false;
-    while (lines.next()) |line| {
-        if (line.len == 0 or line[0] == '#') continue;
-        var f = std.mem.splitScalar(u8, line, '\t');
+    while (lines.next()) |record| {
+        if (record.len == 0 or record[0] == '#') continue;
+        var f = std.mem.splitScalar(u8, record, '\t');
         const kind = f.next().?;
         const a = f.next().?;
-        const b = f.rest();
         if (std.mem.eql(u8, kind, "P")) {
             if (s) |*x| x.deinit();
             if (re) |*x| x.deinit(gpa);
             s = null;
             re = null;
-            active = a[0] == mode and !isKnownDeviation(b);
+            pattern = f.rest();
+            active = std.mem.eql(u8, a, mode);
             if (!active) continue;
-            pattern = b;
-            re = regex.Regex.compile(gpa, pattern, .{ .dialect = dialect, .engine = engine }, null) catch |e| {
+            re = regex.Regex.compile(gpa, pattern, opts, null) catch |e| {
                 // A forced engine may legitimately refuse (back-references).
-                if (engine != .auto and e == error.Unsupported) {
-                    active = false;
-                    continue;
-                }
-                std.debug.print("COMPILE {s} pattern={s}: {s}\n", .{ @tagName(dialect), pattern, @errorName(e) });
-                failures += 1;
                 active = false;
+                if (engine != .auto and e == error.Unsupported) continue;
+                std.debug.print("COMPILE {s} pattern={s}: {s}\n", .{ mode, pattern, @errorName(e) });
+                count.failures += 1;
                 continue;
             };
             s = try re.?.searcher(gpa);
         } else if (active) {
             const want = a[0] == '1';
-            const got = try s.?.isMatch(b);
+            const want_span = try parseSpan(f.next().?);
+            const line = f.rest();
+            const got = try s.?.isMatch(line);
+            count.lines += 1;
             if (got != want) {
-                std.debug.print("GREP MISMATCH {s}/{s} pattern={s} line=\"{s}\" grep={} ours={}\n", .{ @tagName(dialect), @tagName(engine), pattern, b, want, got });
-                failures += 1;
+                std.debug.print("GREP MISMATCH {s}/{s} pattern={s} line=\"{s}\" grep={} ours={}\n", .{ mode, @tagName(engine), pattern, line, want, got });
+                count.failures += 1;
+            }
+            if (want_span == null) continue;
+            const got_span = try firstNonEmpty(&s.?, line);
+            count.spans += 1;
+            if (!std.meta.eql(got_span, want_span)) {
+                std.debug.print("GREP SPAN {s}/{s} pattern={s} line=\"{s}\" grep={any} ours={any}\n", .{ mode, @tagName(engine), pattern, line, want_span, got_span });
+                count.failures += 1;
             }
         }
     }
-    return failures;
+    return count;
 }
 
-test "GNU grep agreement: ERE and BRE on every engine" {
-    var total: usize = 0;
-    for ([_]u8{ 'E', 'B' }) |mode| {
-        for ([_]regex.Engine{ .auto, .pike, .backtrack }) |eng| total += try checkGrepCases(mode, eng);
+test "GNU grep agreement: lines and match spans, ERE and BRE, with and without -i" {
+    var failures: usize = 0;
+    for ([_][]const u8{ "E", "B", "Ei", "Bi" }) |mode| {
+        // .auto is the DFA where it can be.
+        for ([_]regex.Engine{ .auto, .pike, .backtrack }) |engine| {
+            const c = try checkGrepCases(mode, engine);
+            failures += c.failures;
+            // An empty or truncated data file must not pass.
+            const patterns: usize = if (mode.len > 1) 200 else 700;
+            try std.testing.expect(c.lines > patterns * 7);
+            try std.testing.expect(c.spans > patterns);
+        }
     }
-    try std.testing.expectEqual(@as(usize, 0), total);
+    try std.testing.expectEqual(@as(usize, 0), failures);
 }
 
 // ---- robustness: fuzzing and allocation failure -----------------------------------------
+
+/// Whether a compile failed for a reason a random pattern can give.
+fn expectedCompileFailure(e: regex.Error) regex.Error!void {
+    return switch (e) {
+        error.InvalidPattern, error.Unsupported, error.LimitExceeded => {},
+        error.OutOfMemory => e,
+    };
+}
+
+/// The span of every match, or false when a limit stopped the search.
+fn allSpans(s: *regex.Searcher, hay: []const u8, out: *std.ArrayList([2]usize)) !bool {
+    out.clearRetainingCapacity();
+    var it = s.matches(hay);
+    while (true) {
+        const m = it.next() catch |e| switch (e) {
+            error.StepLimitExceeded, error.StackLimitExceeded => return false,
+            error.OutOfMemory => return e,
+        } orelse return true;
+        try std.testing.expect(m.start() <= m.end() and m.end() <= hay.len);
+        try out.append(gpa, .{ m.start(), m.end() });
+    }
+}
 
 test "fuzz: arbitrary patterns and haystacks never crash, and engines agree" {
     var prng = std.Random.DefaultPrng.init(0xf022);
@@ -1471,6 +1624,11 @@ test "fuzz: arbitrary patterns and haystacks never crash, and engines agree" {
     const pat_chars = "abc.*+?|()[]{}^$\\-,:=!<>&~0123 \n\xc3\xa9\x80\xff";
     const hay_chars = "abc \n\xc3\xa9\x80\xff1";
     var compiled: usize = 0;
+    var compared: usize = 0;
+    var want: std.ArrayList([2]usize) = .empty;
+    defer want.deinit(gpa);
+    var got: std.ArrayList([2]usize) = .empty;
+    defer got.deinit(gpa);
     for (0..4000) |_| {
         var pat_buf: [14]u8 = undefined;
         const plen = r.uintLessThan(usize, pat_buf.len + 1);
@@ -1479,7 +1637,10 @@ test "fuzz: arbitrary patterns and haystacks never crash, and engines agree" {
         const dialect: regex.Dialect = @fromBackingInt(@intCast(r.uintLessThan(u8, 5)));
         const opts: regex.Options = .{ .dialect = dialect, .utf8 = r.boolean(), .ignore_case = r.uintLessThan(u8, 4) == 0, .limits = .{ .max_steps = 200_000 } };
 
-        var re = regex.Regex.compile(gpa, pat, opts, null) catch continue;
+        var re = regex.Regex.compile(gpa, pat, opts, null) catch |e| {
+            try expectedCompileFailure(e);
+            continue;
+        };
         re.deinit(gpa);
         compiled += 1;
         var hay_buf: [16]u8 = undefined;
@@ -1487,85 +1648,132 @@ test "fuzz: arbitrary patterns and haystacks never crash, and engines agree" {
         for (hay_buf[0..hlen]) |*c| c.* = hay_chars[r.uintLessThan(usize, hay_chars.len)];
         const hay = hay_buf[0..hlen];
 
-        // Every engine that accepts the pattern must give the same spans.
-        var first: ?[2]?[2]usize = null;
-        for ([_]regex.Engine{ .auto, .dfa, .pike, .backtrack }) |eng| {
+        // Every engine that accepts the pattern must find the same matches.
+        var have_first = false;
+        for ([_]regex.Engine{ .backtrack, .auto, .dfa, .pike }) |eng| {
             var o = opts;
             o.engine = eng;
-            var e = regex.Regex.compile(gpa, pat, o, null) catch continue;
+            var e = regex.Regex.compile(gpa, pat, o, null) catch |err| {
+                try expectedCompileFailure(err);
+                continue;
+            };
             defer e.deinit(gpa);
             var s = try e.searcher(gpa);
             defer s.deinit();
-            const m = s.find(hay, 0) catch |err| switch (err) {
-                error.StepLimitExceeded, error.StackLimitExceeded => continue,
-                else => return err,
-            };
-            const got: [2]?[2]usize = .{ if (m) |mm| .{ mm.start(), mm.end() } else null, null };
-            if (first) |f| {
-                if (!std.meta.eql(f[0], got[0])) {
-                    std.debug.print("ENGINE DISAGREE pattern={s} hay={any} dialect={s} utf8={}\n", .{ pat, hay, @tagName(dialect), opts.utf8 });
-                    return error.TestUnexpectedResult;
-                }
-            } else first = got;
+            if (!try allSpans(&s, hay, if (have_first) &got else &want)) continue;
+            try std.testing.expectEqual((if (have_first) got else want).items.len > 0, try s.isMatch(hay));
+            if (!have_first) {
+                have_first = true;
+                continue;
+            }
+            compared += 1;
+            if (!std.mem.eql(u8, std.mem.sliceAsBytes(want.items), std.mem.sliceAsBytes(got.items))) {
+                std.debug.print("ENGINE DISAGREE pattern={s} hay={any} dialect={s} utf8={} {s}\n", .{ pat, hay, @tagName(dialect), opts.utf8, @tagName(eng) });
+                return error.TestUnexpectedResult;
+            }
         }
     }
     try std.testing.expect(compiled > 300);
+    try std.testing.expect(compared > 3 * 300);
 }
 
-test "allocation failure: compile and search clean up and never crash" {
-    const patterns = [_]struct { pat: []const u8, opts: regex.Options }{
-        .{ .pat = "a(b|c)*d", .opts = .{} },
-        .{ .pat = "(a)\\1", .opts = .{} },
-        .{ .pat = "\\p{L}+é", .opts = .{ .utf8 = true } },
-        .{ .pat = "x\\{2,3\\}\\(y\\)", .opts = .{ .dialect = .posix_bre } },
-        .{ .pat = "[a-z&&[^aeiou]]+", .opts = .{ .dialect = .rust } },
-    };
-    patterns: for (patterns) |c| {
-        var fail_at: usize = 0;
-        while (true) : (fail_at += 1) {
-            var fa = std.testing.FailingAllocator.init(gpa, .{ .fail_index = fail_at });
-            const a = fa.allocator();
-            var re = regex.Regex.compile(a, c.pat, c.opts, null) catch |e| {
-                // Unsupported never depends on allocation (for example \p{..}
-                // with -Dunicode_tables=false), so retrying would not end.
-                if (e == error.Unsupported) continue :patterns;
-                try std.testing.expect(e == error.OutOfMemory);
-                continue;
-            };
-            defer re.deinit(a);
-            var s = re.searcher(a) catch {
-                continue;
-            };
+const AllocCase = struct { pattern: []const u8, opts: regex.Options = .{}, tables: bool = false };
+
+// Every instruction family and engine: cp_class, byte-sequence tries, named
+// groups, look-around, atomic groups, loop guards, each dialect.
+const alloc_cases = [_]AllocCase{
+    .{ .pattern = "(?<n>a|b)+(?=c)\\k<n>[x-z]" },
+    .{ .pattern = "(?<=ab|c)x(?>y+)(?!z)" },
+    .{ .pattern = "(a)(?<b>b)*abcdef" },
+    .{ .pattern = "^a(b|c)*d" },
+    .{ .pattern = "(?:a*)*b", .opts = .{ .engine = .backtrack } },
+    .{ .pattern = "[é-ü]+.[^a]", .opts = .{ .utf8 = true } },
+    .{ .pattern = "(?i)\\p{L}+é[^\\p{L}]\\p{L}", .opts = .{ .utf8 = true }, .tables = true },
+    .{ .pattern = "x\\{2,3\\}\\(y\\)", .opts = .{ .dialect = .posix_bre } },
+    .{ .pattern = "(a|ab)\\1", .opts = .{ .dialect = .posix_ere } },
+    .{ .pattern = "[a-z&&[^aeiou]]+", .opts = .{ .dialect = .rust } },
+};
+
+const alloc_hay = "abbcx cxyy abababcdef éü☺ aab dxx ac xxxy abd\n";
+
+/// Compiles and runs every operation. checkAllAllocationFailures runs this
+/// with each allocation failing in turn, and requires OutOfMemory (nothing
+/// else, nothing swallowed) and no leak or double free.
+fn useEverything(a: std.mem.Allocator, c: AllocCase) !void {
+    var re = try regex.Regex.compile(a, c.pattern, c.opts, null);
+    defer re.deinit(a);
+    var s = try re.searcher(a);
+    defer s.deinit();
+    _ = try s.find(alloc_hay, 0);
+    _ = try s.count(alloc_hay);
+    _ = try s.isMatch(alloc_hay);
+    var lines = s.matchingLines(alloc_hay, false);
+    while (try lines.next()) |_| {}
+    a.free(try s.replaceAll(a, alloc_hay, "<$0>"));
+    a.free(try s.split(a, alloc_hay));
+    a.free(try s.findAll(a, alloc_hay));
+}
+
+test "allocation failure: compile and every operation" {
+    for (alloc_cases) |c| {
+        if (c.tables and !unicode.enabled) continue;
+        try std.testing.checkAllAllocationFailures(gpa, useEverything, .{c});
+    }
+}
+
+fn useSet(a: std.mem.Allocator, utf8_mode: bool) !void {
+    const last: []const u8 = if (utf8_mode and unicode.enabled) "\\p{L}é" else "(d)";
+    var set = try regex.RegexSet.compile(a, &.{ "(?<n>ab)", "c+", last }, .{ .utf8 = utf8_mode }, null);
+    defer set.deinit(a);
+    var s = try set.searcher(a);
+    defer s.deinit();
+    a.free(try s.replaceAll(a, "abccdé", "<$0>"));
+    a.free(try set.matchedPatterns(a, "abccdé"));
+}
+
+test "allocation failure: sets" {
+    for ([_]bool{ false, true }) |utf8_mode|
+        try std.testing.checkAllAllocationFailures(gpa, useSet, .{utf8_mode});
+}
+
+test "allocation failure: a searcher stays correct afterwards" {
+    var failures: usize = 0;
+    for (alloc_cases) |c| {
+        if (c.tables and !unicode.enabled) continue;
+        var re = try regex.Regex.compile(gpa, c.pattern, c.opts, null);
+        defer re.deinit(gpa);
+        var reference = try re.searcher(gpa);
+        defer reference.deinit();
+        const want = try reference.findAll(gpa, alloc_hay);
+        defer gpa.free(want);
+        // Fail the n-th allocation made while searching, for each n.
+        var n: usize = 0;
+        while (true) : (n += 1) {
+            var fa = std.testing.FailingAllocator.init(gpa, .{});
+            var s = try re.searcher(fa.allocator());
             defer s.deinit();
-            _ = s.find("xabcd aab éé xxy", 0) catch {};
-            _ = s.count("abcabc") catch {};
+            fa.fail_index = fa.alloc_index + n;
+            fa.resize_fail_index = fa.resize_index;
+            if (s.findAll(gpa, alloc_hay)) |got| gpa.free(got) else |e| try std.testing.expectEqual(error.OutOfMemory, e);
             if (!fa.has_induced_failure) break;
+            failures += 1;
+            // Memory is available again: the same searcher must be right.
+            fa.fail_index = std.math.maxInt(usize);
+            fa.resize_fail_index = std.math.maxInt(usize);
+            const got = try s.findAll(gpa, alloc_hay);
+            defer gpa.free(got);
+            try std.testing.expectEqualSlices(regex.Span, want, got);
         }
-        try std.testing.expect(fail_at > 3);
     }
+    // The engines do allocate while searching, so this tested something.
+    try std.testing.expect(failures > 10);
 }
 
-test "allocation failure: sets and replacement" {
-    var fail_at: usize = 0;
-    while (true) : (fail_at += 1) {
-        var fa = std.testing.FailingAllocator.init(gpa, .{ .fail_index = fail_at });
-        const a = fa.allocator();
-        var set = regex.RegexSet.compile(a, &.{ "ab", "c+", "(d)" }, .{}, null) catch continue;
-        defer set.deinit(a);
-        var s = set.searcher(a) catch continue;
-        defer s.deinit();
-        const out = s.replaceAll(a, "abccd", "<$0>") catch |e| {
-            try std.testing.expect(e == error.OutOfMemory or e == error.InvalidReplacement);
-            continue;
-        };
-        a.free(out);
-        if (!fa.has_induced_failure) break;
-    }
-}
+const Line = struct { number: usize, start: usize, len: usize };
 
 /// Reference for matchingLines: every line tested on its own with the
 /// backtracking engine, which has no skipping.
-fn linesReference(pattern: []const u8, hay: []const u8, opts: regex.Options, out: *std.ArrayList(usize)) !void {
+fn linesReference(pattern: []const u8, hay: []const u8, opts: regex.Options, invert: bool, out: *std.ArrayList(Line)) !void {
     var bo = opts;
     bo.engine = .backtrack;
     var re = try regex.Regex.compile(gpa, pattern, bo, null);
@@ -1573,11 +1781,13 @@ fn linesReference(pattern: []const u8, hay: []const u8, opts: regex.Options, out
     var s = try re.searcher(gpa);
     defer s.deinit();
     var n: usize = 0;
+    var start: usize = 0;
     var it = std.mem.splitScalar(u8, hay, '\n');
     while (it.next()) |line| {
         n += 1;
         if (it.peek() == null and line.len == 0) break;
-        if ((try s.find(line, 0)) != null) try out.append(gpa, n);
+        if (((try s.find(line, 0)) != null) != invert) try out.append(gpa, .{ .number = n, .start = start, .len = line.len });
+        start += line.len + 1;
     }
 }
 
@@ -1597,21 +1807,23 @@ test "perf: matchingLines skipping agrees with per-line search (numbers, offsets
         .{ .pat = "x*", .opts = .{} },
     };
     for (cases) |c| {
-        var want: std.ArrayList(usize) = .empty;
-        defer want.deinit(gpa);
-        try linesReference(c.pat, hay, c.opts, &want);
-        var re = try regex.Regex.compile(gpa, c.pat, c.opts, null);
-        defer re.deinit(gpa);
-        var s = try re.searcher(gpa);
-        defer s.deinit();
-        var it = s.matchingLines(hay, false);
-        var got: std.ArrayList(usize) = .empty;
-        defer got.deinit(gpa);
-        while (try it.next()) |l| {
-            try got.append(gpa, l.number);
-            try std.testing.expect(std.mem.startsWith(u8, hay[l.start..], l.text));
+        for ([_]bool{ false, true }) |invert| {
+            var want: std.ArrayList(Line) = .empty;
+            defer want.deinit(gpa);
+            try linesReference(c.pat, hay, c.opts, invert, &want);
+            var re = try regex.Regex.compile(gpa, c.pat, c.opts, null);
+            defer re.deinit(gpa);
+            var s = try re.searcher(gpa);
+            defer s.deinit();
+            var it = s.matchingLines(hay, invert);
+            var got: std.ArrayList(Line) = .empty;
+            defer got.deinit(gpa);
+            while (try it.next()) |l| {
+                try got.append(gpa, .{ .number = l.number, .start = l.start, .len = l.text.len });
+                try std.testing.expectEqualStrings(hay[l.start..][0..l.text.len], l.text);
+            }
+            try std.testing.expectEqualSlices(Line, want.items, got.items);
         }
-        try std.testing.expectEqualSlices(usize, want.items, got.items);
     }
 }
 
@@ -1642,4 +1854,512 @@ test "perf: DFA start anchors, first-byte skipping and long haystacks agree with
         }
         try std.testing.expectEqual(try sb.matchesAnywhere(&buf), try sa.matchesAnywhere(&buf));
     }
+}
+
+// ---- regressions ----------------------------------------------------------------
+
+test "a cp_class that fails to compile is freed once: size limit" {
+    if (!unicode.enabled) return error.SkipZigTest;
+    // The sweep reaches the case where the cp_class instruction itself is the
+    // one over the limit.
+    var m: usize = 0;
+    while (m < 40) : (m += 1) {
+        var re = regex.Regex.compile(gpa, "ab\\p{L}c\\W", .{ .utf8 = true, .limits = .{ .max_program_len = m } }, null) catch |e| {
+            try std.testing.expectEqual(error.LimitExceeded, e);
+            continue;
+        };
+        re.deinit(gpa);
+    }
+}
+
+fn compileSet(a: std.mem.Allocator) !void {
+    var set = try regex.RegexSet.compile(a, &.{ "(?<n>ab)", "c+", "\\p{L}é" }, .{ .utf8 = true }, null);
+    set.deinit(a);
+}
+
+test "a cp_class that fails to compile is freed once: allocation failure" {
+    if (!unicode.enabled) return error.SkipZigTest;
+    try std.testing.checkAllAllocationFailures(gpa, compileSet, .{});
+}
+
+fn expectCaptures(pattern: []const u8, hay: []const u8, want: [2]usize, group1: ?[]const u8) !void {
+    try expectSpan(pattern, hay, want);
+    try expectGroup(pattern, hay, 1, group1);
+}
+
+test "a back-reference inside its own group sees the previous capture" {
+    // Expected results are Perl 5.40's. The first one used to underflow.
+    try expectCaptures("(?:(a|b\\1)x)+", "axbx", .{ 0, 2 }, "a");
+    try expectCaptures("(?:(a|b\\1)x)+", "axbax", .{ 0, 5 }, "ba");
+    try expectCaptures("(a|b\\1)+", "aba", .{ 0, 3 }, "ba");
+    try expectCaptures("^(a|b\\1)+$", "aba", .{ 0, 3 }, "ba");
+    try expectCaptures("(a\\1?)+", "aaaa", .{ 0, 4 }, "a");
+    try expectSpan("b|(?>a|(\\w{0,2}ba\\W|\\1*b{0,2}?c{1,2}|.|.)B)+b", "cBaaac", null);
+    try expectSpanOpts("(?:(a|b\\1)x)+", "axBAx", .{ 0, 5 }, .{ .ignore_case = true });
+    try expectSpanOpts("(?:(a|b\\1)x)+", "axbx", .{ 0, 2 }, .{ .ignore_case = true, .utf8 = true });
+}
+
+test "Match.group is null for a group the pattern does not have, on every engine" {
+    for ([_]regex.Engine{ .auto, .dfa, .pike, .backtrack }) |engine| {
+        // A loop that can match empty gives the backtracker extra registers,
+        // which must not show up as captures.
+        for ([_][]const u8{ "(?:a*)*b", "((?:a*)*)b" }) |pattern| {
+            var re = try regex.Regex.compile(gpa, pattern, .{ .engine = engine }, null);
+            defer re.deinit(gpa);
+            var s = try re.searcher(gpa);
+            defer s.deinit();
+            const m = (try s.find("aab", 0)).?;
+            const groups = re.groupCount();
+            try std.testing.expectEqual(2 * (groups + 1), m.regs.len);
+            for ([_]u32{ groups + 1, groups + 2, 7, std.math.maxInt(u32) }) |i|
+                try std.testing.expect(m.group(i) == null);
+            try std.testing.expect(m.group(groups) != null);
+        }
+    }
+}
+
+test "the Pike VM forgets failed assertions when the first-byte skip moves on" {
+    // Found by the DFA/Pike differential test's inputs on a 32-bit target.
+    try expectSameEngines("(?:c?)^[ab]", .{ .dialect = .oniguruma }, .pike, .dfa, false, "acc\nb");
+    // Perl and GNU grep find these; the Pike VM used to miss them.
+    for ([_]regex.Engine{ .auto, .dfa, .pike, .backtrack }) |engine| {
+        try expectSpanOpts("(?:\\bx)*\\by", "xz y", .{ 3, 4 }, .{ .engine = engine });
+        try expectSpanOpts("(\\bx)*\\by", "xz y", .{ 3, 4 }, .{ .dialect = .posix_ere, .engine = engine });
+    }
+    try expectSameEngines("x?\\bx*\\s", .{}, .pike, .backtrack, true, "\ncxybbc\ncaba");
+    try expectSameEngines("x?\\bz", .{ .dialect = .posix_ere }, .pike, .backtrack, false, "xb zc\nx y\nzc\n\n");
+}
+
+test "limits: repeats of a body that emits nothing compile at once" {
+    // Five levels would be 1000^5 copies.
+    try expectSpan("(?:(?:(?:(?:(?:){1000}){1000}){1000}){1000}){1000}x", "ax", .{ 1, 2 });
+    try expectSpan("(?:(?:(?:(?:y{0}){1000}){1000}){1000}){1000}x", "yx", .{ 1, 2 });
+}
+
+test "limits: compile work is bounded when copies emit little" {
+    // One instruction and many nodes that emit nothing, copied 100,000 times.
+    const empties = try repeated("(?:)", 2000);
+    defer gpa.free(empties);
+    const pattern = try std.mem.concat(gpa, u8, &.{ "(?:(?:a", empties, "){1000}){100}" });
+    defer gpa.free(pattern);
+    var diag: regex.Diagnostic = .{};
+    try std.testing.expectError(error.LimitExceeded, regex.Regex.compile(gpa, pattern, .{}, &diag));
+    // Ordinary large patterns stay well inside the bound.
+    var re = try regex.Regex.compile(gpa, "(?:(?:(?:ab)(?:c|d)){1000}){10}", .{}, null);
+    re.deinit(gpa);
+}
+
+test "limits: Pike VM capture memory is bounded" {
+    // Many groups and consuming instructions: the product is what counts.
+    const many = try repeated("(a)", 4000);
+    defer gpa.free(many);
+    for ([_]regex.Engine{ .auto, .pike, .dfa }) |engine| {
+        var diag: regex.Diagnostic = .{};
+        try std.testing.expectError(error.LimitExceeded, regex.Regex.compile(gpa, many, .{ .engine = engine }, &diag));
+        try std.testing.expect(diag.message.len > 0);
+    }
+    // The backtracker keeps one register set, so it still accepts the pattern.
+    var bt = try regex.Regex.compile(gpa, many, .{ .engine = .backtrack }, null);
+    bt.deinit(gpa);
+    // Empty groups hold no threads, so they cost little.
+    const empty = try repeated("()", 4000);
+    defer gpa.free(empty);
+    var re = try regex.Regex.compile(gpa, empty, .{}, null);
+    defer re.deinit(gpa);
+    var counting = std.testing.FailingAllocator.init(gpa, .{});
+    var s = try re.searcher(counting.allocator());
+    defer s.deinit();
+    try std.testing.expect(counting.allocated_bytes < 4 * 1024 * 1024);
+    try std.testing.expect((try s.find("x", 0)) != null);
+}
+
+test "limits: repeated Unicode classes do not multiply memory" {
+    if (!unicode.enabled) return error.SkipZigTest;
+    // Each of these used to keep its own copies of a large range table.
+    for ([_][]const u8{ "\\w", "\\W", "\\p{L}", "[\\w]", "(?i)[^\\p{L}]" }) |unit| {
+        const pattern = try repeated(unit, 1000);
+        defer gpa.free(pattern);
+        var counting = std.testing.FailingAllocator.init(gpa, .{});
+        var re = try regex.Regex.compile(counting.allocator(), pattern, .{ .utf8 = true }, null);
+        defer re.deinit(counting.allocator());
+        try std.testing.expectEqual(@as(usize, 1), re.prog.cp_sets.len);
+        try std.testing.expect(counting.allocated_bytes - counting.freed_bytes < 4 * 1024 * 1024);
+        try std.testing.expect(counting.allocated_bytes < 64 * 1024 * 1024);
+    }
+}
+
+test "limits: the step budget counts the bytes back-references compare" {
+    // About 2,000 instructions, but 900,000 bytes compared.
+    const hay = try repeated("a", 901_000);
+    defer gpa.free(hay);
+    for ([_]bool{ false, true }) |folded| {
+        var re = try regex.Regex.compile(gpa, "^(a{1000})\\1{900}$", .{ .ignore_case = folded, .utf8 = folded, .limits = .{ .max_steps = 10_000 } }, null);
+        defer re.deinit(gpa);
+        var s = try re.searcher(gpa);
+        defer s.deinit();
+        try std.testing.expectError(error.StepLimitExceeded, s.find(hay, 0));
+        s.limits.max_steps = 100_000;
+        try std.testing.expect((try s.find(hay, 0)) != null);
+    }
+}
+
+test "posix: the yes/no question does not search for the longest match" {
+    // Exhausting every way to split the line takes far more than the budget.
+    const hay = try repeated("a", 400);
+    defer gpa.free(hay);
+    for ([_]regex.Dialect{ .posix_ere, .posix_bre, .perl }) |dialect| {
+        const pattern = if (dialect == .posix_bre) "\\(.*\\)\\(.*\\)\\(.*\\)\\1" else "(.*)(.*)(.*)\\1";
+        var re = try regex.Regex.compile(gpa, pattern, .{ .dialect = dialect }, null);
+        defer re.deinit(gpa);
+        var s = try re.searcher(gpa);
+        defer s.deinit();
+        try std.testing.expect(try s.isMatch(hay));
+        var lines = s.matchingLines(hay, false);
+        try std.testing.expect((try lines.next()) != null);
+        // The longest match is the whole line, so find can stop there too.
+        try std.testing.expectEqual(hay.len, (try s.find(hay, 0)).?.end());
+    }
+}
+
+test "posix bracket expressions: '[' and '&&' are ordinary members" {
+    for ([_]regex.Dialect{ .posix_ere, .posix_bre }) |dialect| {
+        const o: regex.Options = .{ .dialect = dialect };
+        // All of these follow GNU grep 3.12.
+        try expectSpanOpts("[[]", "a[b", .{ 1, 2 }, o);
+        try expectSpanOpts("[a[]", "x[y", .{ 1, 2 }, o);
+        try expectSpanOpts("^[[]a]$", "[a]", .{ 0, 3 }, o);
+        try expectSpanOpts("^[[ab]]$", "a]", .{ 0, 2 }, o);
+        try expectSpanOpts("[[ab]]", "a", null, o);
+        try expectSpanOpts("[][]", "[", .{ 0, 1 }, o);
+        try expectSpanOpts("[^[]", "[a", .{ 1, 2 }, o);
+        try expectSpanOpts("[+-[]", "0", .{ 0, 1 }, o);
+        try expectSpanOpts("[+-[]", "a", null, o);
+        try expectSpanOpts("[a&&b]", "&", .{ 0, 1 }, o);
+        try expectSpanOpts("[&&]", "x&", .{ 1, 2 }, o);
+        try expectSpanOpts("[.a.]", ".", .{ 0, 1 }, o); // an ordinary class
+        for ([_][]const u8{ "[[.a.]]", "[[=a=]]", "[a[.-.]]", "[a-[.z.]]" }) |p|
+            try expectCompileError(p, o, error.Unsupported);
+        for ([_][]const u8{ "[[:]", "x[[.]y", "[[=]", "[a-[:digit:]]" }) |p|
+            try expectCompileError(p, o, error.InvalidPattern);
+    }
+    // The other dialects keep nested classes; .perl no longer misreads [. .].
+    try expectSpan("[a[bc]]+", "xbcax", .{ 1, 4 });
+    try expectCompileError("[[.a.]]", .{}, error.Unsupported);
+    try expectSpanOpts("[[.a.]]", ".", .{ 0, 1 }, .{ .dialect = .rust });
+}
+
+test "rust: word start and end assertions" {
+    for ([_][]const u8{ "\\<foo\\>", "\\b{start}foo\\b{end}" }) |p| {
+        try expectSpanOpts(p, "a foo b", .{ 2, 5 }, rust);
+        try expectSpanOpts(p, "<foo>", .{ 1, 4 }, rust);
+        try expectSpanOpts(p, "xfoo foox", null, rust);
+    }
+    try expectSpanOpts("\\b{1}foo", "a foo", .{ 2, 5 }, rust); // a repetition, as in the crate
+    try expectCompileError("\\b{start-half}a", rust, error.Unsupported);
+    try expectCompileError("\\b{foo}", rust, error.InvalidPattern);
+    try expectCompileError("\\b{start", rust, error.InvalidPattern);
+    // Perl keeps `\<` as the character.
+    try expectSpan("\\<a\\>", "<a>", .{ 0, 3 });
+}
+
+test "rust: malformed braces and class boundaries are errors, as in the crate" {
+    for ([_][]const u8{ "a{", "{", "a{x}", "a{,3}", "a{1", "[a-\\d]", "[\\d-z]", "[\\b]", "[\\<]", "[\\>]" }) |p|
+        try expectCompileError(p, rust, error.InvalidPattern);
+    try expectSpanOpts("a\\{[{]}", "a{{}", .{ 0, 4 }, rust);
+    try expectSpanOpts("(?x)a{ 2 , 3 }", "aaaa", .{ 0, 3 }, rust);
+    try expectSpanOpts("[\\d-]+", "1-2", .{ 0, 3 }, rust);
+}
+
+test "rust: case folding applies to the operands of set operations" {
+    try expectSpanOpts("(?i)[a-z--K]", "kKa", .{ 2, 3 }, rust);
+    try expectSpanOpts("(?i)[a&&A]", "xa", .{ 1, 2 }, rust);
+    try expectSpanOpts("(?i)[a-c&&B]", "b", .{ 0, 1 }, rust);
+    try expectSpanOpts("(?i)[^a&&A]", "aAb", .{ 2, 3 }, rust);
+    try expectSpanOpts("(?i)[[a-z]--[A-Z]]", "q", null, rust);
+    try expectSpanOpts("(?i)[a-b~~B-C]+", "abBcC", .{ 0, 1 }, rust);
+}
+
+test "perl: comments may stand before a quantifier" {
+    try expectSpan("a(?#c)*b", "aaab", .{ 0, 4 });
+    try expectSpan("a(?#c){2}", "aaa", .{ 0, 2 });
+    try expectSpan("(?x)a (?#c) +b", "aaab", .{ 0, 4 });
+    try expectSpan("a+(?#c)(?#d)b", "aab", .{ 0, 3 });
+    try expectSpan("a+(?#c)?", "aaa", .{ 0, 1 }); // lazy, as in Perl
+    try expectCompileError("(?#c)*", .{}, error.InvalidPattern);
+    try expectCompileError("a(?#c", .{}, error.InvalidPattern);
+}
+
+test "perl: multi-digit escapes are octal unless that many groups are open" {
+    try expectSpan("\\101", "xA", .{ 1, 2 });
+    try expectSpan("(a)\\10", "a\x08", .{ 0, 2 });
+    try expectSpan("\\18", "\x018", .{ 0, 2 });
+    try expectSpan("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10", "abcdefghijj", .{ 0, 11 });
+    try expectCompileError("(a)\\2", .{}, error.InvalidPattern);
+    try expectCompileError("\\89", .{}, error.InvalidPattern);
+    try expectCompileError("\\400", .{}, error.Unsupported); // needs utf8
+}
+
+test "malformed numbers and group names are errors" {
+    for ([_][]const u8{ "\\x{+41}", "\\x{-0}", "\\x{_41}", "\\x{41_}", "\\x{}", "(?<1>a)", "(?'2x'a)", "(?P<3>a)" }) |p|
+        try expectCompileError(p, .{}, error.InvalidPattern);
+    try expectSpan("\\x{4_1}", "A", .{ 0, 1 }); // as in Perl
+    try expectCompileError("\\x{4_1}", rust, error.InvalidPattern);
+    // Duplicate names: an error in the Rust syntax, allowed in Perl.
+    try expectCompileError("(?<n>a)(?<n>b)", rust, error.InvalidPattern);
+    try expectSpan("(?<n>a)(?<n>b)\\k<n>", "aba", .{ 0, 3 });
+}
+
+fn nested(open: []const u8, levels: usize, close: []const u8) ![]u8 {
+    const a = try repeated(open, levels);
+    defer gpa.free(a);
+    const b = try repeated(close, levels);
+    defer gpa.free(b);
+    return std.mem.concat(gpa, u8, &.{ a, "a", b });
+}
+
+test "limits: max_depth means the same whatever the shape of the nesting" {
+    // 199 groups inside the top level are the most the default 200 allows.
+    for ([_][]const u8{ "(", "(x", "(x|", "(?:x|y" }) |open| {
+        const ok = try nested(open, 199, ")");
+        defer gpa.free(ok);
+        var re = try regex.Regex.compile(gpa, ok, .{}, null);
+        re.deinit(gpa);
+        const deep = try nested(open, 200, ")");
+        defer gpa.free(deep);
+        try expectCompileError(deep, .{}, error.LimitExceeded);
+    }
+    // Quantifiers stacked on nested groups add up along the branch.
+    const stacked = try nested("(", 100, ")**");
+    defer gpa.free(stacked);
+    var diag: regex.Diagnostic = .{};
+    try std.testing.expectError(error.LimitExceeded, regex.Regex.compile(gpa, stacked, .{ .dialect = .posix_ere }, &diag));
+    try std.testing.expect(diag.pos > 0);
+    // Siblings do not add up.
+    const siblings = try repeated("((((a*)*)*)*)*", 100);
+    defer gpa.free(siblings);
+    var re = try regex.Regex.compile(gpa, siblings, .{ .dialect = .posix_ere }, null);
+    re.deinit(gpa);
+}
+
+test "limits: the parser guards its own recursion" {
+    // Far deeper than any stack would take if the parser did not stop.
+    const deep = try repeated("(", 60_000);
+    defer gpa.free(deep);
+    var diag: regex.Diagnostic = .{};
+    try std.testing.expectError(error.LimitExceeded, regex.Regex.compile(gpa, deep, .{}, &diag));
+    try std.testing.expectEqual(@as(usize, 199), diag.pos - 1);
+}
+
+test "regex set: diagnostics name the pattern at fault, or the whole set" {
+    var diag: regex.Diagnostic = .{};
+    const limits: regex.Options = .{ .limits = .{ .max_program_len = 1000 } };
+    // Each fits alone; together they do not.
+    try std.testing.expectError(error.LimitExceeded, regex.RegexSet.compile(gpa, &.{ "a", "b{900}", "c{900}" }, limits, &diag));
+    try std.testing.expectEqual(@as(usize, 3), diag.pattern);
+    try std.testing.expect(diag.message.len > 0);
+    // One is too large by itself.
+    try std.testing.expectError(error.LimitExceeded, regex.RegexSet.compile(gpa, &.{ "a", "(?:b{900}){2}", "c" }, limits, &diag));
+    try std.testing.expectEqual(@as(usize, 1), diag.pattern);
+}
+
+// A known difference, not a wanted one (ADR 0002, section 4). If a change makes
+// the engines agree, update the ADR and perl.md and turn this into a check that
+// all engines give Perl's spans, which are the backtracker's below.
+test "known deviation: a repeat body that prefers to match nothing" {
+    for ([_]struct { pattern: []const u8, hay: []const u8, perl: [2]usize, linear: [2]usize }{
+        .{ .pattern = "(?:b?|a)*", .hay = "ba", .perl = .{ 0, 1 }, .linear = .{ 0, 2 } },
+        .{ .pattern = "(\\w{0,2}?)+b", .hay = "cbb", .perl = .{ 0, 2 }, .linear = .{ 0, 3 } },
+    }) |c| {
+        try expectSpanOpts(c.pattern, c.hay, c.perl, .{ .engine = .backtrack });
+        try expectSpanOpts(c.pattern, c.hay, c.linear, .{ .engine = .pike });
+        try expectSpanOpts(c.pattern, c.hay, c.linear, .{ .engine = .dfa });
+    }
+}
+
+/// Random patterns using what only the backtracker implements, including
+/// references to a group from inside it.
+fn backtrackerPattern(r: std.Random, out: *std.ArrayList(u8), depth: u32) Oom!void {
+    const pieces = r.intRangeAtMost(u8, 1, 3);
+    for (0..pieces) |_| {
+        var repeatable = true;
+        switch (r.uintLessThan(u8, 12)) {
+            0, 1, 2 => try out.append(gpa, "abx "[r.uintLessThan(usize, 4)]),
+            3 => try out.append(gpa, '.'),
+            4, 5, 6 => if (depth > 0) {
+                const opens = [_][]const u8{ "(", "(", "(?:", "(?>", "(?=", "(?!" };
+                const k = r.uintLessThan(usize, opens.len);
+                try out.appendSlice(gpa, opens[k]);
+                try backtrackerPattern(r, out, depth - 1);
+                try out.append(gpa, ')');
+                repeatable = k < 4;
+            } else try out.append(gpa, 'a'),
+            7, 8, 9 => try out.appendSlice(gpa, if (r.boolean()) "\\1" else "\\2"),
+            10 => {
+                try out.appendSlice(gpa, if (r.boolean()) "(?<=a)" else "(?<!bx)");
+                repeatable = false;
+            },
+            else => {
+                try out.appendSlice(gpa, "\\b");
+                repeatable = false;
+            },
+        }
+        if (repeatable and r.uintLessThan(u8, 3) == 0) {
+            const quants = [_][]const u8{ "*", "+", "?", "{0,2}", "*?", "+?", "*+", "++" };
+            try out.appendSlice(gpa, quants[r.uintLessThan(usize, quants.len)]);
+        }
+    }
+    if (r.uintLessThan(u8, 4) == 0 and depth > 0) {
+        try out.append(gpa, '|');
+        try backtrackerPattern(r, out, depth - 1);
+    }
+}
+
+test "fuzz: back-references, look-around and atomic groups never crash" {
+    var prng = std.Random.DefaultPrng.init(0xbac);
+    const r = prng.random();
+    var searched: usize = 0;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var spans: std.ArrayList([2]usize) = .empty;
+    defer spans.deinit(gpa);
+    for (0..20_000) |_| {
+        out.clearRetainingCapacity();
+        try backtrackerPattern(r, &out, 3);
+        const opts: regex.Options = .{ .ignore_case = r.uintLessThan(u8, 4) == 0, .utf8 = r.boolean(), .limits = .{ .max_steps = 20_000 } };
+        var re = regex.Regex.compile(gpa, out.items, opts, null) catch |e| {
+            try expectedCompileFailure(e);
+            continue;
+        };
+        defer re.deinit(gpa);
+        var s = try re.searcher(gpa);
+        defer s.deinit();
+        for (0..4) |_| {
+            var hay: [10]u8 = undefined;
+            const len = r.uintLessThan(usize, hay.len + 1);
+            for (hay[0..len]) |*c| c.* = "aAbx "[r.uintLessThan(usize, 5)];
+            if (!try allSpans(&s, hay[0..len], &spans)) continue;
+            searched += 1;
+            // Every capture of every match lies inside the haystack.
+            var it = s.matches(hay[0..len]);
+            while (try it.next()) |m| {
+                var g: u32 = 1;
+                while (g <= re.groupCount()) : (g += 1) if (m.group(g)) |c|
+                    try std.testing.expect(c[0] <= c[1] and c[1] <= len);
+            }
+        }
+    }
+    try std.testing.expect(searched > 5000);
+}
+
+test "line search gives the same lines from a slice and from a stream" {
+    var prng = std.Random.DefaultPrng.init(0x57e4);
+    const r = prng.random();
+    for ([_][]const u8{ "ab", "^a|b$", "x*", "^$", "\\bab\\b", "(a)\\1", "[^a]b" }) |pattern| {
+        var re = try regex.Regex.compile(gpa, pattern, .{}, null);
+        defer re.deinit(gpa);
+        var s = try re.searcher(gpa);
+        defer s.deinit();
+        for (0..200) |_| {
+            var hay: [80]u8 = undefined;
+            const len = r.uintLessThan(usize, hay.len + 1);
+            for (hay[0..len]) |*c| c.* = "abx \n"[r.uintLessThan(usize, 5)];
+            for ([_]bool{ false, true }) |invert| {
+                var from_slice = s.matchingLines(hay[0..len], invert);
+                var reader = std.Io.Reader.fixed(hay[0..len]);
+                var from_stream: regex.LineStream = .{ .searcher = &s, .reader = &reader, .invert = invert };
+                while (true) {
+                    // Each iterator drives the same searcher in turn; a Line
+                    // borrows the haystack, not the searcher.
+                    const a = try from_slice.next();
+                    const b = try from_stream.next();
+                    try std.testing.expectEqual(a == null, b == null);
+                    if (a == null) break;
+                    try std.testing.expectEqual(a.?.number, b.?.number);
+                    try std.testing.expectEqual(a.?.start, b.?.start);
+                    try std.testing.expectEqualStrings(a.?.text, b.?.text);
+                }
+            }
+        }
+    }
+}
+
+test "matchAt is find restricted to one start" {
+    const patterns = [_][]const u8{ "a", "ab|a", "a*", "x*", "^b", "a$", "\\bfoo\\b", "(a+)(b?)", "[0-9]+", "(?i)AB", ".", "(?:a|ab)(?:c|bcd)(d*)" };
+    const hays = [_][]const u8{ "", "a", "abab", "xxaabcd 12 foo food", "b\nb a", "\xc3\xa9a\x80ab" };
+    for ([_]regex.Engine{ .auto, .pike, .backtrack }) |engine| {
+        for ([_]bool{ false, true }) |utf8_mode| {
+            for (patterns) |pattern| {
+                var re = try regex.Regex.compile(gpa, pattern, .{ .engine = engine, .utf8 = utf8_mode }, null);
+                defer re.deinit(gpa);
+                var find = try re.searcher(gpa);
+                defer find.deinit();
+                var at = try re.searcher(gpa);
+                defer at.deinit();
+                for (hays) |hay| {
+                    for (0..hay.len + 2) |pos| {
+                        var want: ?[2]usize = null;
+                        if (pos <= hay.len) if (try find.find(hay, pos)) |m| {
+                            if (m.start() == pos) want = .{ m.start(), m.end() };
+                        };
+                        const got: ?[2]usize = if (try at.matchAt(hay, pos)) |m| .{ m.start(), m.end() } else null;
+                        try std.testing.expectEqual(want, got);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- utf8 mode with Options.unicode = false ----------------------------------
+
+const ascii_u8: regex.Options = .{ .utf8 = true, .unicode = false };
+
+test "unicode=false: characters stay whole" {
+    try expectSpanOpts("^.$", "é", .{ 0, 2 }, ascii_u8);
+    try expectSpanOpts("^[^a]$", "☺", .{ 0, 3 }, ascii_u8);
+    try expectSpanOpts("[à-ü]+", "xéüy", .{ 1, 5 }, ascii_u8);
+}
+
+test "unicode=false: classes are ASCII" {
+    try expectSpanOpts("\\w+", "naïve", .{ 0, 2 }, ascii_u8);
+    try expectSpanOpts("\\d", "٣", null, ascii_u8);
+    try expectSpanOpts("\\s", "\u{a0}", null, ascii_u8);
+    try expectSpanOpts("^\\W$", "é", .{ 0, 2 }, ascii_u8);
+    try expectSpanOpts("^\\D\\S$", "٣é", .{ 0, 4 }, ascii_u8);
+    try expectSpanOpts("[[:alpha:]]+", "éab", .{ 2, 4 }, ascii_u8);
+    try expectSpanOpts("^[[:^alpha:]]$", "é", .{ 0, 2 }, ascii_u8);
+}
+
+test "unicode=false: word boundaries are ASCII" {
+    try expectSpanOpts("\\bve", "naïve", .{ 4, 6 }, ascii_u8);
+    try expectSpanOpts("na\\b", "naïve", .{ 0, 2 }, ascii_u8);
+    // A position inside a character is still never a match start.
+    try expectSpanOpts("\\B", "é", .{ 0, 0 }, ascii_u8);
+}
+
+test "unicode=false: case folding is ASCII" {
+    const opts: regex.Options = .{ .utf8 = true, .unicode = false, .ignore_case = true };
+    try expectSpanOpts("a", "A", .{ 0, 1 }, opts);
+    try expectSpanOpts("é", "É", null, opts);
+    try expectSpanOpts("é", "é", .{ 0, 2 }, opts);
+    try expectSpanOpts("[é]", "É", null, opts);
+    try expectSpanOpts("k", "\u{212A}", null, opts);
+    try expectSpanOpts("(k)\\1", "k\u{212A}", null, opts);
+    try expectSpanOpts("(k)\\1", "kK", .{ 0, 2 }, opts);
+}
+
+test "unicode=false: \\p still works" {
+    if (!unicode.enabled) return error.SkipZigTest;
+    try expectSpanOpts("\\p{Greek}+", "abαβ", .{ 2, 6 }, ascii_u8);
+    try expectSpanOpts("\\w\\p{L}", "aé", .{ 0, 3 }, ascii_u8);
+}
+
+test "unicode=false: pattern sets and the Rust dialect" {
+    const opts: regex.Options = .{ .dialect = .rust, .utf8 = true, .unicode = false };
+    try expectSpanOpts("\\w+$", "é ok", .{ 3, 5 }, opts);
+    var set = try regex.RegexSet.compile(gpa, &.{ "\\d", "x\\b" }, opts, null);
+    defer set.deinit(gpa);
+    const hit = try set.matchedPatterns(gpa, "٣ xé");
+    defer gpa.free(hit);
+    try std.testing.expectEqualSlices(usize, &.{1}, hit);
 }

@@ -56,4 +56,4 @@ Sources are optional. With none configured, `serve` still works and serves whate
 
 ## License
 
-GPL-2.0-only, see `LICENSE`. Vendored code keeps its own licenses (SQLite: public domain; toml-zig and xml-zig: MIT; bzip2: BSD-style), recorded in `vendor/*/README.md`. Data you import (Project Gutenberg books, Wikipedia text) has its own terms, which you must follow.
+GPL-2.0-only, see `LICENSE`. Vendored code keeps its own licenses (SQLite: public domain; md-zig, regex-zig, toml-zig and xml-zig: LGPL-2.1-or-later with a static linking exception; bzip2: BSD-style), recorded in `vendor/*/README.md`. Data you import (Project Gutenberg books, Wikipedia text) has its own terms, which you must follow.

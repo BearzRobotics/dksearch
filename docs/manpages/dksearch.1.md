@@ -1040,7 +1040,7 @@ Copyright 2026 dksearch contributors. SPDX-License-Identifier: GPL-2.0-only
 
 # LICENSE
 
-GNU General Public License, version 2 only. The complete text is in the file `LICENSE` in the source distribution. Vendored components keep their own licenses, which are compatible with it: SQLite is in the public domain (`vendor/sqlite/README.md`); toml-zig is MIT (`vendor/toml-zig/LICENSE`).
+GNU General Public License, version 2 only. The complete text is in the file `LICENSE` in the source distribution. Vendored components keep their own licenses, which are compatible with it: SQLite is in the public domain (`vendor/sqlite/README.md`); md-zig, regex-zig, toml-zig and xml-zig are LGPL-2.1-or-later with a static linking exception (`vendor/*/LICENSE`).
 
 # AVAILABILITY
 

@@ -1,7 +1,9 @@
-//! Backtracking VM for patterns that need back-references, look-around,
-//! atomic groups or possessive quantifiers (SPEC §2.3). It uses an explicit,
-//! bounded stack instead of recursion, and a step budget, so hostile patterns
-//! produce an error instead of a crash or an unbounded run.
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
+//! `Searcher`, which runs a compiled program on whichever engine it was built
+//! for, and the backtracking VM for patterns that need back-references,
+//! look-around, atomic groups or possessive quantifiers (SPEC §2.3). The VM
+//! uses an explicit, bounded stack instead of recursion, and a step budget, so
+//! hostile patterns produce an error instead of a crash or an unbounded run.
 
 const std = @import("std");
 const program = @import("program.zig");
@@ -15,6 +17,11 @@ const utf8 = @import("utf8.zig");
 const unicode = @import("unicode.zig");
 
 const Program = program.Program;
+
+/// A back-reference costs one extra step for each this many bytes it compares,
+/// so that the step budget bounds the time of a search and not only the number
+/// of instructions. Short references cost what any instruction does.
+const compare_bytes_per_step = 32;
 const unset = program.unset;
 
 pub const MatchError = error{
@@ -35,6 +42,8 @@ const Frame = union(enum) {
 };
 
 pub const Match = struct {
+    /// Two offsets per group, group 0 (the whole match) first; `unset` for a
+    /// group that did not participate.
     regs: []const usize,
 
     pub fn start(m: Match) usize {
@@ -46,8 +55,9 @@ pub const Match = struct {
     }
 
     /// Span of capture group `i` (0 = whole match), or null if it did not
-    /// participate.
+    /// participate or the pattern has no group `i`.
     pub fn group(m: Match, i: u32) ?[2]usize {
+        if (i >= m.regs.len / 2) return null;
         const a = m.regs[2 * i];
         const b = m.regs[2 * i + 1];
         if (a == unset or b == unset) return null;
@@ -122,6 +132,31 @@ pub const Searcher = struct {
             const regs = vm.find(hay, from) orelse return null;
             return .{ .regs = regs };
         }
+        return s.findBacktrack(hay, from, false);
+    }
+
+    /// The match that starts exactly at `at`, or null. The text before `at`
+    /// is still seen by `^`, `\b` and look-behind. Costs only what that one
+    /// attempt needs, so a caller can try positions in any order (searching
+    /// backwards, say). The Match is valid until the next call.
+    pub fn matchAt(s: *Searcher, hay: []const u8, at: usize) MatchError!?Match {
+        if (at > hay.len) return null;
+        if (s.pike) |*vm| {
+            const regs = vm.matchAt(hay, at) orelse return null;
+            return .{ .regs = regs };
+        }
+        if (s.prog.utf8 and at < hay.len and hay[at] & 0xC0 == 0x80) return null;
+        if (s.prog.first_bytes) |set| if (at == hay.len or !set.has(hay[at])) return null;
+        s.steps = 0;
+        @memset(s.regs, unset);
+        s.stack.clearRetainingCapacity();
+        if (try s.run(hay, at, at, false)) return .{ .regs = s.captureRegs() };
+        return null;
+    }
+
+    /// With `any`, the first match found will do, even in leftmost-longest
+    /// mode: only whether there is one matters.
+    fn findBacktrack(s: *Searcher, hay: []const u8, from: usize, any: bool) MatchError!?Match {
         s.steps = 0;
         var start = from;
         const first = s.prog.first_bytes;
@@ -136,9 +171,14 @@ pub const Searcher = struct {
             }
             @memset(s.regs, unset);
             s.stack.clearRetainingCapacity();
-            if (try s.run(hay, start, from)) return .{ .regs = s.regs };
+            if (try s.run(hay, start, from, any)) return .{ .regs = s.captureRegs() };
         }
         return null;
+    }
+
+    /// The capture part of `regs`; the backtracker keeps its own state after it.
+    fn captureRegs(s: *const Searcher) []const usize {
+        return s.regs[0 .. 2 * (s.prog.group_count + 1)];
     }
 
     fn findPike(s: *Searcher, hay: []const u8, from: usize) ?Match {
@@ -168,7 +208,7 @@ pub const Searcher = struct {
         if (s.prog.group_count == 0) {
             s.regs[0] = start;
             s.regs[1] = end;
-            return .{ .regs = s.regs };
+            return .{ .regs = s.captureRegs() };
         }
         return s.findPike(hay, start);
     }
@@ -196,6 +236,7 @@ pub const Searcher = struct {
             // null: either no match, or the DFA gave up; only the first is final.
             if (s.fwd.?.search_flushes <= 4) return false;
         }
+        if (s.fwd == null and s.pike == null) return (try s.findBacktrack(hay, 0, true)) != null;
         return (try s.find(hay, 0)) != null;
     }
 
@@ -256,7 +297,7 @@ pub const Searcher = struct {
         return true;
     }
 
-    fn run(s: *Searcher, hay: []const u8, start: usize, search_start: usize) MatchError!bool {
+    fn run(s: *Searcher, hay: []const u8, start: usize, search_start: usize, any: bool) MatchError!bool {
         s.have_best = false;
         const insts = s.prog.insts;
         var pc: u32 = 0;
@@ -307,7 +348,12 @@ pub const Searcher = struct {
                     try s.setReg(r, pos);
                     pc += 1;
                 },
-                .assertion => |a| if (context.check(a, hay, pos, search_start, s.prog.utf8)) {
+                .close_group => |g| {
+                    try s.setReg(2 * g.group, s.regs[g.pending]);
+                    try s.setReg(2 * g.group + 1, pos);
+                    pc += 1;
+                },
+                .assertion => |a| if (context.check(a, hay, pos, search_start, s.prog.unicode)) {
                     pc += 1;
                 } else {
                     ok = false;
@@ -318,10 +364,15 @@ pub const Searcher = struct {
                     // A group that did not participate makes the reference fail.
                     if (a == unset or e == unset) {
                         ok = false;
-                    } else if (backrefLen(hay, a, e, pos, b.ignore_case, s.prog.utf8)) |n| {
-                        pos += n;
-                        pc += 1;
-                    } else ok = false;
+                    } else {
+                        const r = backref(hay, a, e, pos, b.ignore_case, s.prog.unicode);
+                        // Checked before the next instruction.
+                        s.steps +|= r.compared / compare_bytes_per_step;
+                        if (r.len) |n| {
+                            pos += n;
+                            pc += 1;
+                        } else ok = false;
+                    }
                 },
                 .atomic_start => {
                     try s.push(.{ .marker = .{ .kind = .atomic, .pos = pos, .resume_pc = 0 } });
@@ -359,12 +410,14 @@ pub const Searcher = struct {
                     pc += 1;
                 },
                 .loop_end => |l| pc = if (s.regs[l.slot] == pos) pc + 1 else l.target,
-                .match => if (s.prog.longest) {
+                .match => if (s.prog.longest and !any) {
                     // Keep the longest; go on exploring the other alternatives.
                     if (!s.have_best or s.regs[1] > s.best[1]) {
                         @memcpy(s.best, s.regs);
                         s.have_best = true;
                     }
+                    // Nothing can be longer than the rest of the text.
+                    if (s.best[1] == hay.len) return s.finishRun();
                     ok = false;
                 } else return true,
             }
@@ -373,14 +426,29 @@ pub const Searcher = struct {
     }
 };
 
-/// Length of the text at `pos` that equals the captured text hay[a..e], or
-/// null. Case-insensitive comparison in utf8 mode works on characters (simple
-/// case folding), so the two texts may differ in byte length.
-fn backrefLen(hay: []const u8, a: usize, e: usize, pos: usize, ignore_case: bool, utf8_mode: bool) ?usize {
-    if (!ignore_case or !utf8_mode) {
+const BackrefResult = struct {
+    /// Length of the matching text, or null.
+    len: ?usize,
+    /// Roughly how many bytes of the capture were looked at.
+    compared: usize,
+};
+
+/// Compares the text at `pos` with the captured text hay[a..e].
+/// Case-insensitive comparison in Unicode mode works on characters (simple case
+/// folding), so the two texts may differ in byte length.
+fn backref(hay: []const u8, a: usize, e: usize, pos: usize, ignore_case: bool, unicode_mode: bool) BackrefResult {
+    if (!ignore_case or !unicode_mode) {
         const len = e - a;
-        if (hay.len - pos >= len and eqlBytes(hay[a..e], hay[pos..][0..len], ignore_case)) return len;
-        return null;
+        if (hay.len - pos < len) return .{ .len = null, .compared = 0 };
+        // In chunks, so a mismatch reports how far the comparison got.
+        var done: usize = 0;
+        while (done < len) {
+            const n = @min(len - done, compare_bytes_per_step);
+            if (!eqlBytes(hay[a + done ..][0..n], hay[pos + done ..][0..n], ignore_case))
+                return .{ .len = null, .compared = done };
+            done += n;
+        }
+        return .{ .len = len, .compared = len };
     }
     var i = a;
     var j = pos;
@@ -388,17 +456,17 @@ fn backrefLen(hay: []const u8, a: usize, e: usize, pos: usize, ignore_case: bool
         const x = context.decodeAt(hay, i);
         const y = context.decodeAt(hay, j);
         if (x != null and y != null and i + x.?.len <= e) {
-            if (!unicode.eqlFold(x.?.cp, y.?.cp)) return null;
+            if (!unicode.eqlFold(x.?.cp, y.?.cp)) return .{ .len = null, .compared = i - a };
             i += x.?.len;
             j += y.?.len;
         } else {
             // Not a whole character: compare the bytes themselves.
-            if (j >= hay.len or hay[j] != hay[i]) return null;
+            if (j >= hay.len or hay[j] != hay[i]) return .{ .len = null, .compared = i - a };
             i += 1;
             j += 1;
         }
     }
-    return j - pos;
+    return .{ .len = j - pos, .compared = e - a };
 }
 
 fn eqlBytes(a: []const u8, b: []const u8, ignore_case: bool) bool {

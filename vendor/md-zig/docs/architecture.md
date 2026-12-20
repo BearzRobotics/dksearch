@@ -14,9 +14,11 @@
 | `scan.zig` | Hand-written matchers for the spec's regular expressions (raw HTML, autolinks) |
 | `text.zig` | Escapes, character references, URL encoding, link label normalisation |
 | `unicode.zig` | Punctuation/whitespace classes, UTF-8 helpers, display width |
+| `unicode_tables.zig` | Generated punctuation, space and case folding tables (`scripts/gen-unicode.py`) |
+| `widths.zig` | Generated table of the wide and fullwidth code points (`scripts/gen-widths.py`) |
 | `entities.zig` | Generated table of the 2125 named character references |
 | `html.zig` | HTML renderer (also footnote section, tag filter) |
-| `term.zig` | Terminal renderer (wrapping, lists, tables, ANSI); `TextOptions.justify` pads wrapped lines to the margin, alternating which end gets the extra space; `tight_headings` drops the blank line under a level 2+ heading, as man pages have it |
+| `term.zig` | Terminal renderer (wrapping, lists, tables, ANSI); control characters from the document are replaced with U+FFFD, so only the renderer's own escape sequences are written; `TextOptions.justify` pads wrapped lines to the margin, alternating which end gets the extra space; `tight_headings` drops the blank line under a level 2+ heading, as man pages have it |
 
 ## The tree as an interface
 
@@ -30,9 +32,9 @@ instead of the default 4 (`Node.flush` for none).
 
 ## Data flow
 
-1. `Document.parseReader` streams one line at a time out of the reader
-   (`streamDelimiterLimit`), handles `\r\n`, lone `\r` and NUL, and calls
-   `Parser.feed`.
+1. `Document.parseReader` reads one line at a time out of the reader
+   (`readLine`: the endings are `\n`, `\r\n` and a lone `\r`), replaces NUL, and
+   calls `Parser.feed`.
 2. The block parser follows the CommonMark appendix "A parsing strategy": match
    the open containers, try to start new blocks, add the rest of the line to the
    innermost open leaf. Leaf text is kept raw until the block closes.
@@ -40,8 +42,9 @@ instead of the default 4 (`Node.flush` for none).
    `inline.processTree`: every paragraph, heading and table cell is parsed with
    the delimiter stack (emphasis) and bracket stack (links). Link reference
    definitions were collected in step 2, so a use before the definition works.
-4. A renderer walks the tree with `Walker` (no recursion, so deep nesting cannot
-   overflow the stack) and writes to a `std.Io.Writer`.
+4. A renderer writes the tree to a `std.Io.Writer`. The HTML renderer walks it
+   with `Walker` (no recursion). The terminal and Markdown writers recurse, with
+   a depth limit (see Limits).
 
 ## Memory
 
@@ -51,6 +54,22 @@ table cells).
 
 ## Limits
 
-`Options.max_bytes` and `max_line_bytes` bound the input. Nesting of containers
-is bounded by the input size only; the parser and the HTML renderer are
-iterative. The terminal renderer recurses and stops at 64 levels.
+Input is treated as untrusted.
+
+| Cost | Bound |
+|---|---|
+| Input size | `Options.max_bytes`, `max_line_bytes` |
+| Tree memory | `Options.max_nodes` |
+| Cells added to short table rows | `Options.max_padded_cells`, for the whole document |
+| Text repeated by link references | the input size, at least `inline.min_ref_expansion` |
+| Parentheses in a link destination | `inline.max_paren_depth` |
+| Time | linear in the input for the constructs in `src/perf_tests.zig` |
+
+The nesting of containers is bounded by the input only; the parser and the HTML
+renderer do not recurse over it. The terminal renderer recurses over blocks and
+over inlines and stops at 64 levels of each; deeper inline content is written as
+plain text. The Markdown writer stops with `error.TooDeep` at 200 levels.
+
+For HTML from untrusted input, `html.Options.safe` leaves out raw HTML and
+empties addresses that can run script or read local files. For the terminal,
+control characters are always replaced.

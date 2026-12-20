@@ -1,7 +1,3 @@
-% TOML-ZIG(3) Version 0.2.0 | toml-zig Manual
-% toml-zig contributors
-% 2026-11-10
-
 # NAME
 
 toml-zig - TOML 1.1.0 / 1.0.0 parser, editor and writer for Zig
@@ -31,24 +27,35 @@ exe.root_module.addImport("toml", b.dependency("toml", .{}).module("toml"));
 # DESCRIPTION
 
 toml-zig reads TOML into an in-memory tree, lets a program inspect and change
+
 the tree, and writes it back as TOML. It targets Zig 0.17 and depends only on
+
 the standard library. It performs no file-system or operating-system calls
+
 itself: input comes from a byte slice or any `std.Io.Reader`, output goes to
+
 any `std.Io.Writer`, so the caller decides where bytes live.
 
 A **Document** owns a single arena allocator. Every string, table and array
+
 reachable from `Document.root` is allocated there, and `Document.deinit` frees
+
 all of it at once. Nothing inside a document is freed individually.
 
 A tutorial with worked examples is in `docs/api.md`. The syntax itself is
+
 described in **toml-syntax**(5).
 
 # CONVENTIONS
 
 `gpa` is a `std.mem.Allocator` used for scratch memory and for the arena's
+
 backing storage. A value described as *borrowed* lives in the document's arena
+
 and is invalid after `deinit`. Function names are given as `Type.function`.
+
 "Path" means either a dotted string (`"a.b.c"`, for `lookup`) or a slice of
+
 key segments (`&.{ "a", "b", "c" }`, for `set` and `setComments`).
 
 # TYPES
@@ -87,7 +94,8 @@ key segments (`&.{ "a", "b", "c" }`, for `set` and `setComments`).
 
 **Options**
 : `version: Version = .v1_1`, `max_depth: u32 = 64` (nesting of arrays plus
-  inline tables), `max_bytes: usize = 16 MiB`.
+  inline tables), `max_key_depth: u32 = 128` (key segments from the root to a
+  value, counting headers and dotted keys), `max_bytes: usize = 16 MiB`.
 
 **Version**
 : `.v1_0` or `.v1_1`.
@@ -128,7 +136,8 @@ key segments (`&.{ "a", "b", "c" }`, for `set` and `setComments`).
 `Document.setComments(path, comments) !void`
 : Attach comments to the item at `path` (its `key = value` line, or its
   `[header]` line for a table written as a section). Strings are copied. Fails
-  with `NotFound` or `InvalidComment`.
+  with `NotFound`, `InvalidComment`, or `CommentsNotSupported` for an item
+  inside an inline table.
 
 `Document.write(gpa, writer) WriteError!void`
 : Write TOML to a `*std.Io.Writer`.
@@ -166,16 +175,25 @@ key segments (`&.{ "a", "b", "c" }`, for `set` and `setComments`).
   whether the key existed.
 
 `commentsOf(key) ?Comments`, `setComments(arena, key, comments) !void`
-: Read or replace the comments on a key's line.
+: Read or replace the comments on a key's line. The comment strings must be
+  arena-owned; the key is not retained, and may be one that is added later.
 
 Iterate entries with `table.entries.iterator()`; the order is the order in the
+
 file (or the order of insertion).
 
 # ERRORS
 
 `ParseError` is `Syntax`, `InvalidUtf8`, `LimitExceeded` or `OutOfMemory`.
+
 `ParseReaderError` adds `ReadFailed`. `WriteError` is `std.Io.Writer.Error`
-plus `OutOfMemory`.
+
+plus `OutOfMemory` and `NestingTooDeep` (a tree more than 1024 tables and
+arrays deep, or one that contains itself) and `InvalidValue` (a string, key or
+comment that is not UTF-8, a malformed comment, or a `Datetime` that is not one
+of the four forms with every field in range, or an `is_table_array` array
+holding a non-table). On either of these two, nothing
+is written.
 
 `Syntax`
 : Malformed TOML, or a construct TOML forbids: duplicate key, redefined table,
@@ -186,18 +204,22 @@ plus `OutOfMemory`.
 : Input is not UTF-8.
 
 `LimitExceeded`
-: `max_bytes` or `max_depth` exceeded.
+: `max_bytes`, `max_depth` or `max_key_depth` exceeded.
 
-Only the first error is reported. If a `Diagnostic` was given it receives the
-position and a short message. On any error no memory is leaked.
+Only the first error is reported. If a `Diagnostic` was given it is cleared
+
+when parsing starts, and on any failure receives the position and a short
+
+message (for `OutOfMemory` and `ReadFailed`, where parsing had got to). On any error no memory is leaked.
 
 # OWNERSHIP AND LIFETIME
 
 - Strings, tables and arrays returned by getters are borrowed from the
   document and become invalid at `deinit`.
 - Anything stored with `set` or `put` must be allocated from
-  `doc.allocator()`. Use `doc.dupe` for strings; a string literal or a slice of
-  caller memory dangles once its owner goes away.
+  `doc.allocator()`, or live at least as long as the document, as a string
+  literal does. Use `doc.dupe` for strings: a slice of caller memory dangles
+  once its owner frees or reuses it.
 - Replacing or removing a value does not free its old storage; it is reclaimed
   with the whole arena. A long-lived document edited in a loop therefore
   grows. Re-parse or rebuild such a document periodically.
@@ -206,14 +228,23 @@ position and a short message. On any error no memory is leaked.
 # OUTPUT
 
 The writer is deterministic. Keys appear in insertion order, except that
-scalar keys are written before sub-tables. Strings are written with the
-quoting needed to be valid. Output is valid under both TOML 1.0 and 1.1 and
-parses back to an equal tree.
+
+scalar and dotted keys are written before sub-tables. Dotted keys stay dotted. Strings are written with the
+
+quoting needed to be valid, and a tree with no TOML form is refused (see
+ERRORS). Output is valid under both TOML 1.0 and 1.1 and
+
+parses back to the same keys and values.
 
 Comments are preserved through parse, edit and write: lines above a key or
+
 header (including blank lines that separate groups of settings), a trailing
+
 comment on a line, and comments after the last item. They move with their
-item and are dropped with a removed key.
+
+item and are dropped with a removed key. They stay with a key whose value is
+changed with `set` or `put`, also between a scalar and a table. (Replacing a
+table by assigning through `getPtr` drops the old table's header comments.)
 
 # EXAMPLES
 
@@ -250,7 +281,9 @@ try doc.set(&.{ "panel", "height" }, .{ .integer = 40 });
 try doc.write(gpa, &out_writer.interface);
 ```
 
-More in `docs/api.md`; every example there is compiled by `zig build test`.
+More in `docs/api.md`; `src/api_examples.zig` holds tested copies of its
+
+examples.
 
 # LIMITATIONS
 
@@ -259,35 +292,59 @@ More in `docs/api.md`; every example there is compiled by `zig build test`.
   of blank lines collapse to one.
 - Datetime fractions beyond nanoseconds are truncated.
 - `Table.lookup` cannot reach keys containing a dot.
-- The official `toml-test` suite has not been run; conformance is based on the
-  specification's own examples and invalid cases. Treat full conformance as
-  unverified.
+- The decoder cases of the official `toml-test` suite pass for 1.0.0 and 1.1.0
+  (`zig build conformance`). Its encoder mode, which checks written output with
+  an independent parser, has not been run.
+
 - Memory from replaced values is not reclaimed until `deinit`.
 
 # RESOURCE USAGE
 
 Memory is the parsed tree plus one reused scratch buffer; the input is not held
-in memory when `parseReader` is used. Defaults bound input to 16 MiB and
-nesting to 64 levels so that untrusted input cannot exhaust the stack. Measured
+
+in memory when `parseReader` is used. Defaults bound input to 16 MiB, array and
+
+inline table nesting to 64 and key nesting to 128 levels, so that untrusted
+
+input cannot exhaust the stack.
+
+These limits do **not** bound memory tightly. Very small constructs each make a
+
+table, so hostile input can use about 90 times its own size: 16 MiB of long
+
+dotted keys took about 1.4 GB (x86_64, ReleaseFast, `smp_allocator`; 1.0 to
+
+1.3 GB for repeated `[[a]]` or `{}`). For untrusted input, lower `max_bytes`,
+
+or pass `parse` an allocator that enforces a budget; the parse then fails with
+
+`OutOfMemory`. Measured
+
 throughput is in `docs/decisions/0001-streaming-parser.md` (roughly 40 MB/s
+
 parse, 220 MB/s write on the recorded machine; `zig build bench` reproduces
+
 them).
 
 # COMPATIBILITY
 
 Requires Zig 0.17. Specifications: TOML 1.1.0 (default) and 1.0.0, selected by
+
 `Options.version`. Every valid 1.0 document is valid 1.1 and parses identically.
 
 # SEE ALSO
 
 **toml-syntax**(5), **toml-parse**(1), `docs/api.md`, `docs/decisions/`,
+
 <https://toml.io/en/v1.1.0>
 
 # AVAILABILITY
 
 Source: the repository containing this file. Report defects with a minimal
+
 TOML input and the printed `line:column: message`.
 
 # VERSION
 
-This manual describes toml-zig 0.2.0.
+This manual describes toml-zig 0.4.0.
+

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The examples in docs/api.md, compiled and run so they cannot go stale.
 
 const std = @import("std");
@@ -39,6 +40,20 @@ test "build a tree and look things up by namespace" {
     try testing.expectEqualStrings("Hello", text);
 }
 
+test "write a tree back, with its comments" {
+    const gpa = testing.allocator;
+    const bytes = "<?xml version=\"1.0\"?>\n<!--top-->\n<!DOCTYPE a>\n<a><!--c--><?p d?><![CDATA[<x>]]><b></b><c/></a>\n";
+    var aw: Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    const out = &aw.writer;
+
+    var doc = try xml.Document.parse(gpa, bytes, .{}, null);
+    defer doc.deinit();
+    // ... read or look things up ...
+    try doc.write(gpa, out, .{}); // comments, processing instructions, CDATA, DOCTYPE and the declaration survive
+    try testing.expectEqualStrings(bytes, aw.written());
+}
+
 test "report where a document is broken" {
     var diag: xml.Diagnostic = .{};
     const result = xml.Document.parse(testing.allocator, "<a>\n  <b>\n</a>", .{}, &diag);
@@ -63,4 +78,15 @@ test "write a document" {
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<catalog>\n  <book id=\"b1\">Fish &amp; Chips</book>\n</catalog>\n",
         aw.written(),
     );
+}
+
+test "XHTML entities and windows-1252" {
+    const gpa = testing.allocator;
+    var doc = try xml.Document.parse(gpa, "<?xml version=\"1.0\" encoding=\"windows-1252\"?><p>caf\xe9&nbsp;\x93ok\x94</p>", .{
+        .reader = .{ .entities = &xml.entities.xhtml },
+    }, null);
+    defer doc.deinit();
+    const text = try doc.root.textContent(gpa);
+    defer gpa.free(text);
+    try testing.expectEqualStrings("caf\u{e9}\u{a0}\u{201c}ok\u{201d}", text);
 }

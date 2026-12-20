@@ -30,7 +30,7 @@ Milestone 2 needs a small, working single-node search, not web scale. The index 
 
 ## Decision
 
-Use SQLite FTS5 as the first index backend, vendored as the public-domain amalgamation under `vendor/sqlite/` (version 3.54.1, hash recorded in `vendor/sqlite/README.md`). Rationale from the maintainer: databases are a mature, solved problem, so the project reuses one instead of building its own storage engine.
+Use SQLite FTS5 as the first index backend, vendored as the public-domain amalgamation under `vendor/sqlite/` (version 3.54.1 at the time, see 0082; hash recorded in `vendor/sqlite/README.md`). Rationale from the maintainer: databases are a mature, solved problem, so the project reuses one instead of building its own storage engine.
 
 The rest of the system must not depend on SQLite types. `src/sqlite.zig` is internal to the index backend and not exported from the core module. The `Indexer` interface already isolates writes; a query-side `Searcher` interface is added with the backend. If scale or ranking explainability later demand it, another backend can be added and the index rebuilt from retained content.
 
