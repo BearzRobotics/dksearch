@@ -57,7 +57,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | L3 | Legal: United States Code and GovInfo XML reader | L | done (ADR 0085) |
 | L4 | Legal: Michigan statutes XML reader | M | done (ADR 0085) |
 | L5 | Legal: CourtListener CSV reader | M | to do |
-| L6 | Legal: Michigan PDFs, a sample first | S | to do |
+| L6 | Legal: Michigan PDFs, a sample first | S | sampled: not needed |
 | L7 | Legal: measure index size and import time | S | case law and federal law sampled, Michigan statutes done (`performance.md`) |
 | L8 | Legal: download from the admin panel | L | to do |
 | L9 | Legal: other states, one at a time | L | to do |
@@ -130,7 +130,7 @@ Fetching United States and Michigan law from the admin panel, as ZIM files are f
 - [x] Reader: United States Code and the GovInfo XML collections (USLM and the other schemas).
 - [x] Reader: Michigan Compiled Laws XML (UTF-16).
 - [ ] Reader: CourtListener bulk CSV (bzip2).
-- [ ] Michigan PDFs: the `files` connector with pdftotext; try a sample first.
+- [x] Michigan PDFs, looked at on 2026-12-20: of 299,938 files, judging by their names all but one are copies of whole acts (`mcl-Act-N-of-YEAR.pdf`) in monthly folders from 2019 to 2026. The current chapters' XML should hold the same law (not compared text by text), so they are not imported; they matter only for how an act read in a given month.
 - [ ] Measure index size and import time on a sample of each before a full import.
 - [ ] Other states (L9), when the federal and Michigan readers are done. Bills (LegiScan, Open States) are not codes and are not planned. Checked on 2026-12-20:
   - California: the official site has yearly and daily database ZIPs (tab-delimited tables, section text as XML), https://downloads.leginfo.legislature.ca.gov/.
