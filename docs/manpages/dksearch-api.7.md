@@ -140,7 +140,9 @@ Response: 200 with `application/json`:
           "domain": "example.org",
           "author": null,
           "size": 718345,
-          "modified_at": 1700000000
+          "modified_at": 1700000000,
+          "duration_seconds": null,
+          "resolution": null
         }
       ],
       "has_more": false,

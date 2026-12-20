@@ -677,6 +677,9 @@ const ApiHit = struct {
     size: ?u64,
     /// Unix time in seconds, when the source gave one.
     modified_at: ?i64,
+    /// Length of audio or video, and the size of a picture or video (`1920x1080`), when the source knew them.
+    duration_seconds: ?u32 = null,
+    resolution: ?[]const u8 = null,
     /// With `explain=1`: the parts of the score (text match in the title and in the body, the source's
     /// boost, the recency factor).
     explain: ?dk.search.Explain = null,
@@ -1529,6 +1532,8 @@ fn apiHit(arena: Allocator, h: dk.search.Hit) error{OutOfMemory}!ApiHit {
         .author = h.author,
         .size = h.size,
         .modified_at = h.modified_at,
+        .duration_seconds = h.duration_seconds,
+        .resolution = h.resolution,
         .explain = h.explain,
     };
 }

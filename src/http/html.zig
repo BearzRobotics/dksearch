@@ -895,6 +895,14 @@ fn finishHit(w: *Writer, h: dk.search.Hit) Writer.Error!void {
         try w.writeAll(" &middot; ");
         try writeSize(w, n);
     }
+    if (h.duration_seconds) |d| {
+        try w.writeAll(" &middot; ");
+        try writeDuration(w, d);
+    }
+    if (h.resolution) |r| {
+        try w.writeAll(" &middot; ");
+        try writeEscaped(w, r);
+    }
     if (h.author) |au| if (au.len > 0) {
         try w.writeAll(" &middot; by ");
         try writeEscaped(w, au);
@@ -953,6 +961,11 @@ pub fn writeSize(w: *Writer, n: u64) Writer.Error!void {
     v /= 1024;
     while (v >= 1024 and i + 1 < units.len) : (i += 1) v /= 1024;
     try w.print("{d:.1} {s}", .{ v, units[i] });
+}
+
+/// `3:05`, `1:02:09`.
+fn writeDuration(w: *Writer, secs: u32) Writer.Error!void {
+    if (secs >= 3600) try w.print("{d}:{d:0>2}:{d:0>2}", .{ secs / 3600, secs / 60 % 60, secs % 60 }) else try w.print("{d}:{d:0>2}", .{ secs / 60, secs % 60 });
 }
 
 /// A Unix time as `2026-11-16` (UTC).
@@ -1504,4 +1517,13 @@ test "a result shows its tags as links, and tags shared by several results are o
     const none = try render(writeResults, .{ Form{ .q = "sky" }, dk.search.Page{ .hits = &bare, .has_more = false }, @as(u32, 0), @as(u32, 10) });
     defer testing.allocator.free(none);
     try testing.expect(std.mem.indexOf(u8, none, "Narrow by tag") == null and std.mem.indexOf(u8, none, "class=\"tags\"") == null);
+}
+
+test "a recording shows how long it is, a video its size too" {
+    var buf: [64]u8 = undefined;
+    var w: Writer = .fixed(&buf);
+    try writeDuration(&w, 3729);
+    try w.writeAll(" ");
+    try writeDuration(&w, 65);
+    try std.testing.expectEqualStrings("1:02:09 1:05", w.buffered());
 }

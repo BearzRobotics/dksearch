@@ -1049,7 +1049,10 @@ pub const SqliteIndex = struct {
         var page = try searchInner(ptr, arena, q);
         if (self.has_meta and page.hits.len > 0) {
             const hits = try arena.dupe(search.Hit, page.hits);
-            for (hits) |*h| h.tags = self.tagsOf(arena, h.id);
+            for (hits) |*h| {
+                h.tags = self.tagsOf(arena, h.id);
+                self.mediaFacts(arena, h);
+            }
             page.hits = hits;
         }
         return page;
@@ -1066,6 +1069,20 @@ pub const SqliteIndex = struct {
             if (st.colText(0)) |t| out.append(arena, arena.dupe(u8, t) catch return out.items) catch return out.items;
         }
         return out.items;
+    }
+
+    /// Length and size of the picture, for results that are audio, video or pictures.
+    fn mediaFacts(self: *SqliteIndex, arena: Allocator, h: *search.Hit) void {
+        const st = Stmt.prepare(self.db, "SELECT m.key, m.value FROM doc_meta m JOIN docs d ON d.rowid = m.doc WHERE d.id = ?1 AND m.key IN ('duration_seconds', 'resolution')") catch return;
+        defer st.deinit();
+        st.blob(1, &h.id) catch return;
+        while (st.step() catch return) {
+            const key = st.colText(0) orelse continue;
+            const value = st.colText(1) orelse continue;
+            if (std.mem.eql(u8, key, "resolution")) {
+                h.resolution = arena.dupe(u8, value) catch return;
+            } else h.duration_seconds = std.fmt.parseInt(u32, value, 10) catch null;
+        }
     }
 
     fn searchInner(ptr: *anyopaque, arena: Allocator, q: search.Query) search.Error!search.Page {

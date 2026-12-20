@@ -214,6 +214,9 @@ pub const Hit = struct {
     explain: ?Explain = null,
     /// The page's own tags (docs/decisions/0074), at most `max_hit_tags`; filled by the index for a search.
     tags: []const []const u8 = &.{},
+    /// For audio and video whose source knew: how long it plays; and, for pictures and video, `1920x1080`.
+    duration_seconds: ?u32 = null,
+    resolution: ?[]const u8 = null,
     /// The name of the peer node this result came from; null for this node's own results.
     node: ?[]const u8 = null,
     /// Where the document's page is, on the node that has it (an absolute address; only for results of peers).
