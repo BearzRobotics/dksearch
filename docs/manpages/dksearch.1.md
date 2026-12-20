@@ -568,6 +568,8 @@ Example:
     max_depth = 3
     max_pages = 500
 
+Format `courtlistener` of kind `dump` reads CourtListener's bulk CSV files (https://www.courtlistener.com/help/api/bulk-data/) from the folder `path`: `courts-DATE.csv.bz2`, `dockets-`, `opinion-clusters-`, `citations-` and `opinions-`, or the same unpacked. Each opinion is one document with its case name, citations, court, date and docket number. The tables are first joined in a scratch database in `work_dir` (required). `courts = "mich,michctapp,scotus"` takes only those courts, by CourtListener's court ids; `skip_harvard = true` leaves out opinions that came from the Caselaw Access Project. `max_file_bytes` limits one opinion's text. The whole set is tens of gigabytes compressed and a full import has not been measured.
+
 Kind `commoncrawl` indexes the pages of chosen sites as Common Crawl (https://commoncrawl.org) archived them. It asks the URL index which records hold those sites and fetches only those records, by byte range; the sites are not contacted. It uses the network and is used only when such a source is imported. Each page is a document with its archived address, title, text and capture date; pages not in UTF-8 are skipped. The index service is often busy (errors 502 to 504), so requests are repeated with growing waits, and an import can take several times the delay between requests would suggest. A stopped run goes on in the same crawl.
 
 | Key | Type | Default | Description |

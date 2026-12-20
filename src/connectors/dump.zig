@@ -35,6 +35,7 @@ const ziparchive = @import("../ziparchive.zig");
 const xmlzig = @import("xmlzig");
 const dates = @import("feeds/dates.zig");
 const cap = @import("dump/cap.zig");
+const courtlistener = @import("dump/courtlistener.zig");
 const uslaw = @import("dump/uslaw.zig");
 const mcl = @import("dump/mcl.zig");
 
@@ -42,13 +43,14 @@ pub const kind = "dump";
 pub const default_max_file_bytes: u32 = 4 * 1024 * 1024;
 pub const hard_max_file_bytes: u32 = 64 * 1024 * 1024;
 const checkpoint_every = 5;
-const allowed_options = [_][]const u8{ "path", "format", "language", "max_file_bytes", "site_url", "subreddits", "min_score", "include_nsfw", "zstd_window_mb" };
+const allowed_options = [_][]const u8{ "path", "format", "language", "max_file_bytes", "site_url", "subreddits", "min_score", "include_nsfw", "zstd_window_mb", "work_dir", "courts", "skip_harvard" };
 
 pub const Format = enum {
     zip,
     cap,
     uslaw,
     warc,
+    courtlistener,
     stackexchange,
     reddit,
     @"export",
@@ -60,6 +62,8 @@ pub const Format = enum {
             .warc => for ([_][]const u8{ ".warc", ".warc.gz", ".warc.wet", ".warc.wet.gz" }) |end| {
                 if (std.ascii.endsWithIgnoreCase(path, end)) break true;
             } else false,
+            // Its files are found by name (dump/courtlistener.zig).
+            .courtlistener => false,
             .stackexchange => std.mem.eql(u8, std.fs.path.basename(path), "Posts.xml"),
             .@"export" => std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl") or std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl.zst"),
             .reddit => std.ascii.endsWithIgnoreCase(path, ".jsonl") or std.ascii.endsWithIgnoreCase(path, ".ndjson") or std.ascii.endsWithIgnoreCase(path, ".json") or std.ascii.endsWithIgnoreCase(path, ".zst"),
@@ -96,7 +100,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
         }
     }
     if (std.meta.stringToEnum(Format, source.optionString("format").?) == null) {
-        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"stackexchange\", \"reddit\" or \"export\"", .{});
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"courtlistener\", \"stackexchange\", \"reddit\" or \"export\"", .{});
         return error.InvalidValue;
     }
     inline for (.{ .{ "max_file_bytes", 1, hard_max_file_bytes }, .{ "zstd_window_mb", 1, 2048 }, .{ "min_score", -1_000_000, 100_000_000 } }) |opt| {
@@ -114,6 +118,18 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             }
         }
     }
+    const work: []const u8 = source.optionString("work_dir") orelse "";
+    if (std.mem.eql(u8, source.optionString("format").?, "courtlistener") and work.len == 0) {
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].work_dir", .{source.name}) catch "work_dir", "is required for format \"courtlistener\": a folder for a scratch database", .{});
+        return error.InvalidValue;
+    }
+    if (source.option("skip_harvard")) |v| switch (v) {
+        .boolean => {},
+        else => {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].skip_harvard", .{source.name}) catch "skip_harvard", "expected true or false", .{});
+            return error.WrongType;
+        },
+    };
     if (source.option("include_nsfw")) |v| switch (v) {
         .boolean => {},
         else => {
@@ -121,7 +137,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             return error.WrongType;
         },
     };
-    inline for (.{ "language", "site_url", "subreddits" }) |skey| {
+    inline for (.{ "language", "site_url", "subreddits", "work_dir", "courts" }) |skey| {
         if (source.option(skey)) |v| {
             const key = std.fmt.bufPrint(&kbuf, "source[{s}]." ++ skey, .{source.name}) catch skey;
             switch (v) {
@@ -161,6 +177,10 @@ pub const DumpConnector = struct {
     min_score: i64,
     include_nsfw: bool,
     zstd_window_mb: u32,
+    /// For `courtlistener`.
+    work_dir: []const u8 = "",
+    courts: []const u8 = "",
+    skip_harvard: bool = false,
     checkpoint_buf: std.ArrayList(u8) = .empty,
 
     pub fn init(gpa: Allocator, io: Io, source: config.Source) Allocator.Error!DumpConnector {
@@ -188,7 +208,14 @@ pub const DumpConnector = struct {
                 try subs.append(gpa, low);
             }
         }
+        const work_dir = try gpa.dupe(u8, source.optionString("work_dir") orelse "");
+        errdefer gpa.free(work_dir);
+        const courts = try gpa.dupe(u8, source.optionString("courts") orelse "");
+        errdefer gpa.free(courts);
         return .{
+            .work_dir = work_dir,
+            .courts = courts,
+            .skip_harvard = source.optionBool("skip_harvard") orelse false,
             .gpa = gpa,
             .io = io,
             .name = name,
@@ -222,6 +249,8 @@ pub const DumpConnector = struct {
         if (self.site_url) |l| self.gpa.free(l);
         for (self.subreddits) |s| self.gpa.free(s);
         self.gpa.free(self.subreddits);
+        self.gpa.free(self.work_dir);
+        self.gpa.free(self.courts);
         self.checkpoint_buf.deinit(self.gpa);
         self.* = undefined;
     }
@@ -237,6 +266,7 @@ pub const DumpConnector = struct {
     fn run(ptr: *anyopaque, sink: api.Sink, control: *api.Control, resume_from: ?[]const u8) api.RunError!api.Outcome {
         const self: *DumpConnector = @ptrCast(@alignCast(ptr));
         const io = self.io;
+        if (self.format == .courtlistener) return self.runCourtListener(sink, control, resume_from);
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -287,6 +317,35 @@ pub const DumpConnector = struct {
         return .{};
     }
 
+    fn runCourtListener(self: *DumpConnector, sink: api.Sink, control: *api.Control, resume_from: ?[]const u8) api.RunError!api.Outcome {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        var ctx: Ctx = .{ .conn = self, .sink = sink, .control = control, .rel = "", .file_arena = arena.allocator() };
+        self.checkpoint_buf.clearRetainingCapacity();
+        const r = courtlistener.run(self.gpa, self.io, .{ .root = self.root, .work_dir = self.work_dir, .courts = self.courts, .skip_harvard = self.skip_harvard, .max_text = self.max_file_bytes }, .{ .ptr = &ctx, .submit = submitOpinion }, sink, control, resume_from, &self.checkpoint_buf) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Missing, error.Unsupported => return error.InvalidSource,
+            error.BadFiles, error.SourceFailed => return error.SourceFailed,
+        };
+        if (!r.interrupted) return .{};
+        // Nothing newly read: the earlier position stands.
+        if (self.checkpoint_buf.items.len == 0) if (resume_from) |p| try self.checkpoint_buf.appendSlice(self.gpa, p);
+        return .{ .interrupted = true, .checkpoint = if (self.checkpoint_buf.items.len > 0) self.checkpoint_buf.items else null };
+    }
+
+    fn submitOpinion(ptr: *anyopaque, a: Allocator, d_in: doc.Document) Allocator.Error!bool {
+        const ctx: *Ctx = @ptrCast(@alignCast(ptr));
+        var d = d_in;
+        d.connector = ctx.conn.name;
+        d.language = ctx.conn.language;
+        d.rights = rightsFor(a, "CourtListener, a project of Free Law Project");
+        return switch (ctx.submit(d)) {
+            .ok => true,
+            .stopped => false,
+            .out_of_memory => error.OutOfMemory,
+        };
+    }
+
     fn stopped(self: *DumpConnector, done: ?[]const u8) api.Outcome {
         const d = done orelse return .{ .interrupted = true };
         self.checkpoint_buf.clearRetainingCapacity();
@@ -320,6 +379,7 @@ pub const DumpConnector = struct {
             .cap => readCap(&ctx, file),
             .uslaw => readUsLaw(&ctx, file),
             .warc => readWarc(&ctx, file),
+            .courtlistener => unreachable, // handled by `run`
             .stackexchange => readStackExchange(&ctx, file),
             .reddit => readReddit(&ctx, file),
             .@"export" => readExport(&ctx, file),
