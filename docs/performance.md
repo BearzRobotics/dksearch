@@ -143,3 +143,15 @@ The same method (`crap`, `curl` against the live server, 414,000 documents). The
 
 A first attempt (`rowid IN (...)`) made `language` take 5 s on this index while passing every unit test; the unit tests use a few hundred documents. Check a change of query shape on the large index before it is deployed.
 
+
+## Case law (2026-12-20)
+
+The `cap` format of the `dump` connector (ADR 0084), a ReleaseSafe build, data directory on an NVMe drive. Sample: 40 volumes of 8 reporters (85 MB of ZIPs).
+
+| Measure | Result |
+|---|---|
+| Cases | 6,642 imported, none skipped |
+| Import | 9.6 s wall time, 7.1 s user and 2.2 s system CPU, 18 MB peak memory |
+| `index.db` / `content.db` / `state.db` | 139 / 40 / 15 MB (about 29 KB a case) |
+
+Extrapolated by ZIP size to the copy on the owner's disk (46 GB, 46 reporters; the download is not complete): about 3.6 million cases and 105 GB of data. This is a straight-line estimate from a 0.2 % sample: import time is likely to grow faster than that, and search time at that size is unmeasured.

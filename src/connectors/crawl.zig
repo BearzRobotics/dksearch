@@ -18,8 +18,9 @@
 //!   ignored) and each hop is checked against `robots.txt`;
 //! - bodies are capped (`max_page_bytes`) and every request has a deadline.
 //!
-//! Only the listed URLs are fetched: it follows no links and reads no
-//! sitemaps (a later step). Pages are converted to text with the same HTML
+//! It starts from the listed URLs and sitemaps and follows links down to
+//! `max_depth`, on the same site unless `follow_external` is set
+//! (docs/decisions/0036, 0058). Pages are converted to text with the same HTML
 //! converter as feed entries.
 
 const std = @import("std");

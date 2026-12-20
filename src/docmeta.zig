@@ -36,6 +36,11 @@ pub fn derive(d: doc.Document) Derived {
     if (d.canonical_url) |url| split(&out, url);
     out.kind = kindOf(d.content_type, if (out.ext_len > 0) out.ext_buf[0..out.ext_len] else null);
     if (d.text orelse d.summary) |t| out.size = @intCast(t.len);
+    // A document that is not one page of a website (a case out of a collection that has one web address for all of
+    // them) keeps its address but has no domain, so the limit of results per domain does not hide the collection.
+    for (d.extra) |e| if (std.mem.eql(u8, e.key, "domain_limit") and std.mem.eql(u8, e.value, "none")) {
+        out.host_len = 0;
+    };
     // A connector that knows the size of the original file says so; that is the size people mean.
     for (d.extra) |e| if (std.mem.eql(u8, e.key, "file_size")) {
         if (std.fmt.parseInt(i64, e.value, 10)) |n| {
@@ -192,4 +197,13 @@ test "odd input never crashes" {
         _ = d.host();
         _ = d.ext();
     }
+}
+
+test "a document can keep its address and stay out of the per-domain limit" {
+    const url = "https://static.case.law/mich/1/html/0001-01.html";
+    const with = derive(.{ .connector = "c", .source_id = "1", .canonical_url = url });
+    try std.testing.expectEqualStrings("static.case.law", with.host().?);
+    const without = derive(.{ .connector = "c", .source_id = "1", .canonical_url = url, .extra = &.{.{ .key = "domain_limit", .value = "none" }} });
+    try std.testing.expect(without.host() == null);
+    try std.testing.expectEqualStrings("html", without.ext().?);
 }

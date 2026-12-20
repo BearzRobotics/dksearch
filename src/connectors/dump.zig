@@ -1,8 +1,10 @@
 //! The dump connector (docs/decisions/0037): archives and data dumps that the administrator has already got on
-//! disk. It never uses the network and executes nothing. One kind, five `format`s:
+//! disk. It never uses the network and executes nothing. One kind, six `format`s:
 //!
 //!   zip            the text, Markdown and HTML files inside ZIP archives (`.zip`)
-//!   warc           the pages of web archives (`.warc`, `.warc.gz`: Common Crawl, Archive Team, wget `--warc-file`)
+//!   cap            the cases in the volume ZIPs of the Caselaw Access Project, from their JSON
+//!   warc           the pages of web archives (`.warc`, `.warc.gz`: Common Crawl, Archive Team, wget `--warc-file`) and
+//!                  the extracted text of Common Crawl WET files (`.warc.wet`, `.warc.wet.gz`)
 //!   stackexchange  a Stack Exchange data dump's `Posts.xml`: every question and every answer is a document
 //!   reddit         Reddit submissions and comments as JSON lines (`.jsonl`, `.ndjson`, `.json`, `.zst`)
 //!   export         documents written by `dksearch export` (`.dksearch.jsonl`, or `.dksearch.jsonl.zst`): full texts
@@ -28,6 +30,7 @@ const htmltext = @import("../htmltext.zig");
 const ziparchive = @import("../ziparchive.zig");
 const xmlzig = @import("xmlzig");
 const dates = @import("feeds/dates.zig");
+const cap = @import("dump/cap.zig");
 
 pub const kind = "dump";
 pub const default_max_file_bytes: u32 = 4 * 1024 * 1024;
@@ -37,6 +40,7 @@ const allowed_options = [_][]const u8{ "path", "format", "language", "max_file_b
 
 pub const Format = enum {
     zip,
+    cap,
     warc,
     stackexchange,
     reddit,
@@ -44,8 +48,10 @@ pub const Format = enum {
 
     fn matches(self: Format, path: []const u8) bool {
         return switch (self) {
-            .zip => std.ascii.endsWithIgnoreCase(path, ".zip"),
-            .warc => std.ascii.endsWithIgnoreCase(path, ".warc") or std.ascii.endsWithIgnoreCase(path, ".warc.gz"),
+            .zip, .cap => std.ascii.endsWithIgnoreCase(path, ".zip"),
+            .warc => for ([_][]const u8{ ".warc", ".warc.gz", ".warc.wet", ".warc.wet.gz" }) |end| {
+                if (std.ascii.endsWithIgnoreCase(path, end)) break true;
+            } else false,
             .stackexchange => std.mem.eql(u8, std.fs.path.basename(path), "Posts.xml"),
             .@"export" => std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl") or std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl.zst"),
             .reddit => std.ascii.endsWithIgnoreCase(path, ".jsonl") or std.ascii.endsWithIgnoreCase(path, ".ndjson") or std.ascii.endsWithIgnoreCase(path, ".json") or std.ascii.endsWithIgnoreCase(path, ".zst"),
@@ -82,7 +88,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
         }
     }
     if (std.meta.stringToEnum(Format, source.optionString("format").?) == null) {
-        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"warc\", \"stackexchange\", \"reddit\" or \"export\"", .{});
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"warc\", \"stackexchange\", \"reddit\" or \"export\"", .{});
         return error.InvalidValue;
     }
     inline for (.{ .{ "max_file_bytes", 1, hard_max_file_bytes }, .{ "zstd_window_mb", 1, 2048 }, .{ "min_score", -1_000_000, 100_000_000 } }) |opt| {
@@ -292,6 +298,7 @@ pub const DumpConnector = struct {
         defer file.close(self.io);
         return switch (self.format) {
             .zip => readZip(&ctx, file),
+            .cap => readCap(&ctx, file),
             .warc => readWarc(&ctx, file),
             .stackexchange => readStackExchange(&ctx, file),
             .reddit => readReddit(&ctx, file),
@@ -394,6 +401,52 @@ fn readZip(ctx: *Ctx, file: Io.File) DumpConnector.FileResult {
     return .ok;
 }
 
+// ------------------------------------------------------------------------------------------------ cap
+
+/// A volume of the Caselaw Access Project: every `json/NAME.json` is one case (docs/decisions/0084).
+fn readCap(ctx: *Ctx, file: Io.File) DumpConnector.FileResult {
+    const conn = ctx.conn;
+    var archive: ziparchive.Archive = undefined;
+    archive.open(ctx.file_arena, conn.io, file) catch |e| return if (e == error.OutOfMemory) .out_of_memory else .bad_file;
+    // The reporter is named by the folder the volume is in, which `rel` alone may not show.
+    const full = std.fs.path.join(ctx.file_arena, &.{ conn.root, if (std.mem.endsWith(u8, conn.root, ".zip")) "" else ctx.rel }) catch return .out_of_memory;
+    const volume = cap.volumeOf(full);
+    for (archive.entries) |entry| {
+        if (ctx.cancelled()) return .stopped;
+        if (!std.mem.startsWith(u8, entry.name, "json/") or !std.mem.endsWith(u8, entry.name, ".json")) continue;
+        var item = std.heap.ArenaAllocator.init(conn.gpa);
+        defer item.deinit();
+        const a = item.allocator();
+        const bytes = archive.read(a, entry.name, conn.max_file_bytes) catch |e| switch (e) {
+            error.OutOfMemory => return .out_of_memory,
+            else => {
+                ctx.reject(.unreadable, entry.name);
+                continue;
+            },
+        };
+        var d = cap.parse(a, bytes, volume, std.fs.path.stem(entry.name)) catch |e| switch (e) {
+            error.OutOfMemory => return .out_of_memory,
+            error.BadCase => {
+                ctx.reject(.unreadable, entry.name);
+                continue;
+            },
+            error.NoText => {
+                ctx.reject(.no_text, entry.name);
+                continue;
+            },
+        };
+        d.connector = conn.name;
+        d.language = conn.language orelse "en";
+        d.rights = rightsFor(a, "the Caselaw Access Project");
+        switch (ctx.submit(d)) {
+            .ok => {},
+            .stopped => return .stopped,
+            .out_of_memory => return .out_of_memory,
+        }
+    }
+    return .ok;
+}
+
 // ------------------------------------------------------------------------------------------------ warc
 
 fn readWarc(ctx: *Ctx, file: Io.File) DumpConnector.FileResult {
@@ -450,13 +503,16 @@ fn warcRecords(ctx: *Ctx, r: *Io.Reader) DumpConnector.FileResult {
             if (std.ascii.eqlIgnoreCase(name, "Content-Length")) length = std.fmt.parseInt(usize, value, 10) catch return .bad_file;
         }
         const n = length orelse return .bad_file;
-        const want = std.ascii.eqlIgnoreCase(wtype, "response") and std.ascii.startsWithIgnoreCase(ctype, "application/http") and uri != null and n <= conn.max_file_bytes * 4;
-        if (!want) {
+        // A response holds an HTTP answer; a conversion (a Common Crawl WET file) holds the text already taken out of one.
+        const response = std.ascii.eqlIgnoreCase(wtype, "response") and std.ascii.startsWithIgnoreCase(ctype, "application/http") and n <= conn.max_file_bytes * 4;
+        const conversion = std.ascii.eqlIgnoreCase(wtype, "conversion") and std.ascii.startsWithIgnoreCase(ctype, "text/plain") and n <= conn.max_file_bytes;
+        if (uri == null or (!response and !conversion)) {
             r.discardAll64(n) catch return .bad_file;
             continue;
         }
         const block = r.readAllocAll(a, n) catch |e| return if (e == error.OutOfMemory) .out_of_memory else .bad_file;
-        switch (warcResponse(ctx, a, uri.?, date, block)) {
+        const step = if (response) warcResponse(ctx, a, uri.?, date, block) else warcConversion(ctx, a, uri.?, date, block);
+        switch (step) {
             .ok => {},
             .stopped => return .stopped,
             .out_of_memory => return .out_of_memory,
@@ -534,6 +590,25 @@ fn warcResponse(ctx: *Ctx, a: Allocator, uri: []const u8, date: ?[]const u8, blo
         return .ok;
     }
     const title: ?[]const u8 = if (is_html) (htmltext.titleOf(a, body) catch return .out_of_memory) else null;
+    return submitArchived(ctx, a, uri, date, title, text, if (is_html) "text/html" else "text/plain");
+}
+
+/// One `conversion` record: the plain text of the page at `uri`.
+fn warcConversion(ctx: *Ctx, a: Allocator, uri: []const u8, date: ?[]const u8, block: []const u8) Step {
+    if (!std.unicode.utf8ValidateSlice(block) or std.mem.indexOfScalar(u8, block, 0) != null) {
+        ctx.reject(.encoding, uri);
+        return .ok;
+    }
+    const text = std.mem.trim(u8, block, " \t\r\n");
+    if (text.len == 0) {
+        ctx.reject(.no_text, uri);
+        return .ok;
+    }
+    return submitArchived(ctx, a, uri, date, null, text, "text/plain");
+}
+
+fn submitArchived(ctx: *Ctx, a: Allocator, uri: []const u8, date: ?[]const u8, title: ?[]const u8, text: []const u8, content_type: []const u8) Step {
+    const conn = ctx.conn;
     const host_start = if (std.mem.indexOf(u8, uri, "://")) |i| i + 3 else 0;
     const host_end = std.mem.indexOfAnyPos(u8, uri, host_start, "/?#") orelse uri.len;
     const d: doc.Document = .{
@@ -544,7 +619,7 @@ fn warcResponse(ctx: *Ctx, a: Allocator, uri: []const u8, date: ?[]const u8, blo
         .title = title,
         .text = text,
         .language = conn.language,
-        .content_type = if (is_html) "text/html" else "text/plain",
+        .content_type = content_type,
         .modified_at = if (date) |dt| dates.parse(dt) else null,
         .rights = rightsFor(a, "a web archive"),
     };
@@ -1012,6 +1087,29 @@ test "warc: archived pages with status 200 and text, plain and gzip with several
     defer gz.deinit();
     try testing.expectEqual(@as(usize, 2), gz.ids.items.len); // both members were read
     try testing.expectEqualStrings("hello chunky", gz.texts.items[1]);
+}
+
+test "warc: the text records of a Common Crawl WET file" {
+    const record = struct {
+        fn of(a: Allocator, out: *std.ArrayList(u8), kind_: []const u8, uri: []const u8, body: []const u8) !void {
+            try out.print(a, "WARC/1.0\r\nWARC-Type: {s}\r\nWARC-Target-URI: {s}\r\nWARC-Date: 2026-01-02T03:04:05Z\r\nContent-Type: text/plain\r\nContent-Length: {d}\r\n\r\n{s}\r\n\r\n", .{ kind_, uri, body.len, body });
+        }
+    }.of;
+    var wet: std.ArrayList(u8) = .empty;
+    defer wet.deinit(testing.allocator);
+    try record(testing.allocator, &wet, "warcinfo", "https://example.org/info", "software: test");
+    try record(testing.allocator, &wet, "conversion", "https://example.org/a", "Tides of the harbour\nHigh water at noon\n");
+    try record(testing.allocator, &wet, "conversion", "https://example.org/blank", "  \n");
+    try record(testing.allocator, &wet, "conversion", "https://example.org/binary", "a\xffb");
+    try record(testing.allocator, &wet, "conversion", "https://example.org/b", "Second page");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var got = try runAll(&tmp, "crawl.warc.wet", "warc", &.{}, wet.items);
+    defer got.deinit();
+    try testing.expectEqual(@as(usize, 2), got.ids.items.len);
+    try testing.expectEqualStrings("https://example.org/a", got.ids.items[0]);
+    try testing.expectEqualStrings("Tides of the harbour\nHigh water at noon", got.texts.items[0]);
+    try testing.expectEqualStrings("Second page", got.texts.items[1]);
 }
 
 test "stackexchange: questions with tags, answers that name their question, accepted answers" {

@@ -12,8 +12,8 @@ Each record states the context, the options considered, the decision and who mad
 | 6. Languages and tokenization | English first; `unicode61` default, optional `porter`; CJK deferred | 0007, 0013 |
 | 7. Installation targets and service integration | decided minimally: Linux and systemd from source | 0015 |
 | 8. Connector packaging and plugin boundary | built-in connectors behind one interface, chosen at compile time (`-Dwikipedia`, `-Dfeeds`); no runtime plugins | 0002, 0007, 0011, 0016 |
-| 9. Index partitioning and multi-collection | open | |
-| 10. Federation trust and synchronization | open | |
+| 9. Index partitioning and multi-collection | collections decided (sets of sources for access); partitioning open | 0033 |
+| 10. Federation trust and synchronization | decided for known peers (identity, signed requests, one-way copies); a public network of strangers is open | 0034, 0039, 0040 |
 
 | Record | Subject |
 |---|---|
@@ -99,3 +99,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0081 | Removing the documents of blocked domains, and hosts files as block lists |
 | 0082 | Updating the vendored dependencies (December 2026) |
 | 0083 | An override for robots.txt |
+| 0084 | Reading the Caselaw Access Project |

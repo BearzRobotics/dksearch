@@ -38,20 +38,49 @@ Standing rules that shape every item: the core stays lexical and works with no A
 - A crawl source can ignore `robots.txt` rules (`ignore_robots`, off by default; 0083).
 - regex-zig 0.4.0 (faster DFA loop, 0077), with its own UTF-8 mode and linear-time engines (0067). Fuzz targets for the parsers of outside input, two bugs found and fixed (0070). `zig build test` also builds the program. The manual pages in dkman layout, installed by `zig build` (`-Dman=false` to skip); the Docs page reads them. The decision index is complete.
 
+## Work plan
+
+Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single change, M several, L needs a design record first. The sections below give the detail.
+
+| ID | Item | Size | Status |
+|---|---|---|---|
+| 1 | Fix out-of-date documentation | S | done |
+| 2 | Common Crawl WET files | S | done |
+| 3 | Rebuild from the admin panel | M | to do |
+| 4 | Logs and diagnostics page | M | to do |
+| 5 | Test a source before importing | M | to do |
+| 6 | Seed bank | L | to do |
+| 7 | Configuration checks through the API, and reload | L | to do |
+| 8 | Fetch chosen sites from Common Crawl | L | to do |
+| L1 | Legal: design of fields, section splitting, overlaps | M | done (ADR 0084) |
+| L2 | Legal: Harvard case law reader | M | done |
+| L3 | Legal: United States Code and GovInfo XML reader | L | to do |
+| L4 | Legal: Michigan statutes XML reader | M | to do |
+| L5 | Legal: CourtListener CSV reader | M | to do |
+| L6 | Legal: Michigan PDFs, a sample first | S | to do |
+| L7 | Legal: measure index size and import time | S | case law done: about 105 GB for the copy on disk (`performance.md`) |
+| L8 | Legal: download from the admin panel | L | to do |
+| R1 | Library: inventory what needs Docling | S | to do |
+| R2 | Library: sample run and estimate | M | to do |
+| R3 | Library: resumable conversion script | M | to do |
+| R4 | Library: link converted files to originals, for page citations | M | to do |
+| R5 | Library: decide where the index lives, measure its size | S | to do |
+| R6 | Library: check retrieval quality on real questions | M | to do |
+
 ## Missing against the specification
 
 From a comparison with `ai/SPEC.md` on 2026-12-20 (documentation and targeted code searches, not a full audit). Listed in the order proposed. Size is relative: S a single change, M several, L needs a design record first.
 
 ### 1. Documentation that is out of date (S)
-- [ ] Manual LIMITATIONS: connector list, conditional requests, compressed sitemaps, and what the admin panel can do. Check every sentence against the code.
-- [ ] `README.md`: which connectors use the network, the list of connectors, the test and size figures.
-- [ ] `docs/decisions/README.md`: the status of multi-collection and federation trust (SPEC 16, items 9 and 10).
-- [ ] The crawl connector's module comment, which still says it follows no links and reads no sitemaps.
+- [x] Manual LIMITATIONS: connector list, conditional requests, compressed sitemaps, and what the admin panel can do. Check every sentence against the code.
+- [x] `README.md`: which connectors use the network, the list of connectors, the test and size figures.
+- [x] `docs/decisions/README.md`: the status of multi-collection and federation trust (SPEC 16, items 9 and 10).
+- [x] The crawl connector's module comment, which still says it follows no links and reads no sitemaps.
 
 Done when the manual, README and decision index agree with the program.
 
 ### 2. Common Crawl WET files (S) — SPEC 4.1
-- [ ] The `warc` reader of the `dump` connector reads `conversion` records (extracted text) as well as `response` records.
+- [x] The `warc` reader of the `dump` connector reads `conversion` records (extracted text) as well as `response` records.
 
 Done when a small WET fixture gives one document per record, with its address, and WARC results are unchanged.
 
@@ -94,8 +123,8 @@ Done when a bad file leaves the running configuration untouched and says why.
 
 Fetching United States and Michigan law from the admin panel, as ZIM files are fetched, and searching it. The owner has a downloader script (Python) and a partial copy of the data; the readers come first, so that what is already on disk can be searched.
 
-- [ ] Design record: document fields (citation, court, jurisdiction, decision date, current or historical), how large acts and codes are split into sections, overlap between collections.
-- [ ] Reader: Harvard Caselaw Access Project volume ZIPs, from the JSON (the `dump` connector's `zip` format reads only the HTML and loses the case data).
+- [x] Design record: document fields (citation, court, jurisdiction, decision date, current or historical), how large acts and codes are split into sections, overlap between collections.
+- [x] Reader: Harvard Caselaw Access Project volume ZIPs, from the JSON (the `dump` connector's `zip` format reads only the HTML and loses the case data).
 - [ ] Reader: United States Code and the GovInfo XML collections (USLM and the other schemas).
 - [ ] Reader: Michigan Compiled Laws XML (UTF-16).
 - [ ] Reader: CourtListener bulk CSV (bzip2).

@@ -390,7 +390,7 @@ fn datePeriod(text: []const u8) ?struct { start: i64, end: i64 } {
     const ys = it.next() orelse return null;
     if (ys.len != 4) return null;
     const y = std.fmt.parseInt(i64, ys, 10) catch return null;
-    if (y < 1970 or y > 2200) return null;
+    if (y < 1000 or y > 2200) return null;
     const ms = it.next();
     const ds = it.next();
     if (it.next() != null) return null;

@@ -26,3 +26,7 @@ People have data in archive and dump formats that dksearch could not read: ZIP f
 
 - A very large dump is one long run. Cancel and restart repeat the current file.
 - zstd dumps made with `--long` need a large window in memory; the option says so.
+
+## Addendum (2026-12): WET files
+
+The `warc` format also reads Common Crawl WET files: `conversion` records of type `text/plain`, one document each, under the same size and UTF-8 checks. They carry no title.
