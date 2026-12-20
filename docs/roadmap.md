@@ -1,6 +1,6 @@
 # Roadmap
 
-What is built is described in the manual (`docs/manpages/`) and the decision records (`docs/decisions/`). This page lists what has been built since the last update, then what is agreed but not built, roughly in the order planned. It records intent, not a promise of dates; items move when the maintainer decides. Last updated 2026-11-20.
+What is built is described in the manual (`docs/manpages/`) and the decision records (`docs/decisions/`). This page lists what has been built since the last update, then what is agreed but not built, roughly in the order planned. It records intent, not a promise of dates; items move when the maintainer decides. Last updated 2026-12-20.
 
 Standing rules that shape every item: the core stays lexical and works with no AI involved; anything that calls an external program or service (pdftotext, ffprobe, Docling, MinerU, Ollama, whisper, a headless browser, other search engines) is optional, off by default and documented; one search page that works without JavaScript; the admin panel should reach feature parity with the configuration file. Nothing is tuned by eye any more: a ranking change is measured with `dksearch eval` against the golden queries and the owner's marks (ADRs 0064, 0065).
 
@@ -37,6 +37,82 @@ Standing rules that shape every item: the core stays lexical and works with no A
 - All vendored dependencies updated (0082).
 - A crawl source can ignore `robots.txt` rules (`ignore_robots`, off by default; 0083).
 - regex-zig 0.4.0 (faster DFA loop, 0077), with its own UTF-8 mode and linear-time engines (0067). Fuzz targets for the parsers of outside input, two bugs found and fixed (0070). `zig build test` also builds the program. The manual pages in dkman layout, installed by `zig build` (`-Dman=false` to skip); the Docs page reads them. The decision index is complete.
+
+## Missing against the specification
+
+From a comparison with `ai/SPEC.md` on 2026-12-20 (documentation and targeted code searches, not a full audit). Listed in the order proposed. Size is relative: S a single change, M several, L needs a design record first.
+
+### 1. Documentation that is out of date (S)
+- [ ] Manual LIMITATIONS: connector list, conditional requests, compressed sitemaps, and what the admin panel can do. Check every sentence against the code.
+- [ ] `README.md`: which connectors use the network, the list of connectors, the test and size figures.
+- [ ] `docs/decisions/README.md`: the status of multi-collection and federation trust (SPEC 16, items 9 and 10).
+- [ ] The crawl connector's module comment, which still says it follows no links and reads no sitemaps.
+
+Done when the manual, README and decision index agree with the program.
+
+### 2. Common Crawl WET files (S) — SPEC 4.1
+- [ ] The `warc` reader of the `dump` connector reads `conversion` records (extracted text) as well as `response` records.
+
+Done when a small WET fixture gives one document per record, with its address, and WARC results are unchanged.
+
+### 3. Rebuild from the admin panel (M) — SPEC 3.2 (Indexing)
+- [ ] Rebuild as a job with progress. Today it is command-line only; `admin.actions` excludes it because it replaces the index (ADR 0014), so decide first how searches behave while it runs.
+
+Done when a rebuild started in the panel finishes without stopping `serve`, or the decision not to is recorded.
+
+### 4. Logs and diagnostics page (M) — SPEC 3.2
+- [ ] An admin page of recent operational events and errors: failed jobs, scheduler and peer errors, failures of external programs.
+- [ ] No search queries and no client details (the privacy rule of ADR 0012).
+
+Done when a failed import can be understood from the panel alone.
+
+### 5. Testing a source (M) — SPEC 3.2 (Sources)
+- [ ] A "Test" button and command: check a source's settings and reach, and show a few documents it would give, storing nothing.
+
+Done when a wrong path, seeds file or dump format is reported before an import.
+
+### 6. Seed bank (L) — SPEC 4.3
+Today: seeds files (text, or TOML of which only `url`, `sitemap` and the section name are read) and suggested sites.
+- [ ] Design record: where seeds live (a file the program edits, or operational state), and how this relates to crawl sources.
+- [ ] Per seed: name, description, category, enabled, depth and domain limits, priority, schedule hint.
+- [ ] Admin page to list, add, change and disable seeds.
+- [ ] Export and import of collections. An import never sets `ignore_robots`, private addresses or network limits.
+
+Done when a collection can be exported from one install, imported on another and crawled.
+
+### 7. Configuration through the API, and reload (L) — SPEC 3.3, 9
+Today: `check-config` on the command line; the panel's own edits apply at once; a file edited by hand needs a restart.
+- [ ] Validate a configuration through the admin API.
+- [ ] A controlled reload that applies all of a valid file or none of it. Design record first: which settings can change while running.
+
+Done when a bad file leaves the running configuration untouched and says why.
+
+### 8. Selective Common Crawl retrieval (L) — SPEC 4.1
+- [ ] Look up chosen sites in Common Crawl's URL index and fetch only those records. It uses the network, so it is opt-in like the crawler. Measure size and time on a few sites before going further.
+
+## Public legal collections (asked for by the owner, not in the specification)
+
+Fetching United States and Michigan law from the admin panel, as ZIM files are fetched, and searching it. The owner has a downloader script (Python) and a partial copy of the data; the readers come first, so that what is already on disk can be searched.
+
+- [ ] Design record: document fields (citation, court, jurisdiction, decision date, current or historical), how large acts and codes are split into sections, overlap between collections.
+- [ ] Reader: Harvard Caselaw Access Project volume ZIPs, from the JSON (the `dump` connector's `zip` format reads only the HTML and loses the case data).
+- [ ] Reader: United States Code and the GovInfo XML collections (USLM and the other schemas).
+- [ ] Reader: Michigan Compiled Laws XML (UTF-16).
+- [ ] Reader: CourtListener bulk CSV (bzip2).
+- [ ] Michigan PDFs: the `files` connector with pdftotext; try a sample first.
+- [ ] Measure index size and import time on a sample of each before a full import.
+- [ ] Download from the admin panel, in Zig, as for ZIM files (ADR 0028): pick a collection, see its size, confirm; resume, free-space check, one request a second to the Michigan Legislature. Most of these publishers give no checksum, so verification is by size and format, and the record must say so.
+
+## The owner's library as a RAG source (asked for by the owner)
+
+The goal: the documents under `/mnt/ebooks` that need converting are run through Docling, indexed, and offered to a RAG client through the retrieval API (ADR 0030). dksearch never starts Docling; a run is started with the owner, each time.
+
+- [ ] Inventory the library by type: what is read as it is (text, Markdown, HTML in archives, office files, ebooks, PDFs with a text layer), what needs Docling (scans, tables, several columns), what has a reader of its own (the legal collections above) and must not be converted.
+- [ ] A sample run: time, output size and quality for each kind of document, then an estimate for the whole.
+- [ ] A conversion script outside dksearch: Markdown with page breaks, into a separate folder, originals untouched, resumable, unchanged files skipped, failures listed.
+- [ ] Link each converted file to its original, so that a passage cites the book and the page.
+- [ ] Decide where the index lives and measure its size before the full run.
+- [ ] Check retrieval quality on real questions, with and without semantic search.
 
 ## Next
 
