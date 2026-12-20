@@ -60,7 +60,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | L6 | Legal: Michigan PDFs, a sample first | S | sampled: not needed |
 | L7 | Legal: measure index size and import time | S | case law and federal law sampled, Michigan statutes done (`performance.md`) |
 | L8 | Legal: download from the admin panel | L | done (ADR 0093) |
-| L9 | Legal: other states, one at a time | L | to do |
+| L9 | Legal: other states, one at a time | L | California done (ADR 0095); others to do |
 | L10 | Legal: citation links between cases, statutes and regulations | L | done (ADR 0094) |
 | R1 | Library: inventory what needs Docling | S | to do |
 | R2 | Library: sample run and estimate | M | to do |
@@ -133,7 +133,7 @@ Fetching United States and Michigan law from the admin panel, as ZIM files are f
 - [x] Michigan PDFs, looked at on 2026-12-20: of 299,938 files, judging by their names all but one are copies of whole acts (`mcl-Act-N-of-YEAR.pdf`) in monthly folders from 2019 to 2026. The current chapters' XML should hold the same law (not compared text by text), so they are not imported; they matter only for how an act read in a given month.
 - [ ] Measure index size and import time on a sample of each before a full import.
 - [ ] Other states (L9), when the federal and Michigan readers are done. Bills (LegiScan, Open States) are not codes and are not planned. Checked on 2026-12-20:
-  - California: the official site has yearly and daily database ZIPs (tab-delimited tables, section text as XML), https://downloads.leginfo.legislature.ca.gov/.
+  - California, done (ADR 0095): the official site has yearly and daily database ZIPs (tab-delimited tables, section text as XML), https://downloads.leginfo.legislature.ca.gov/.
   - Texas: the official site offers each code as ZIPped chapter files (PDF, HTML or Word), https://statutes.capitol.texas.gov/download/.
   - Reported by a vendor's blog and not checked at the source: XML or JSON in Virginia, Utah, New York (API with a key), Iowa and Wisconsin; fixed files only in several others; Colorado through a commercial publisher. https://www.vaquill.ai/blog/state-statutes-in-bulk-which-states-publish-xml-json-or-an-api
   - Read each state's terms before fetching.

@@ -3,7 +3,7 @@
 //! checked by its size and first bytes, and the record kept beside the files says so.
 //!
 //! Collections: `uscode`, `michigan`, `govinfo:NAME[:YEAR]` (ECFR, CFR, COMPS, PLAW, FR, STATUTE),
-//! `cap:REPORTER` and `courtlistener`.
+//! `cap:REPORTER`, `courtlistener` and `california` (the newest session's database).
 
 const std = @import("std");
 const Io = std.Io;
@@ -12,6 +12,7 @@ const http = std.http;
 const build_options = @import("build_options");
 const connector = @import("connector.zig");
 const kiwix = @import("kiwix.zig");
+const cap = @import("connectors/dump/cap.zig");
 
 const have_http = build_options.crawler;
 const fetch = if (have_http) @import("connectors/crawl/fetch.zig") else struct {};
@@ -25,6 +26,7 @@ pub const Options = struct {
     govinfo_files: []const u8 = "https://www.govinfo.gov/bulkdata/",
     cap_root: []const u8 = "https://static.case.law/",
     courtlistener_root: []const u8 = "https://com-courtlistener-storage.s3.us-west-2.amazonaws.com/",
+    california_dir: []const u8 = "https://downloads.leginfo.legislature.ca.gov/",
     /// Between requests. The Michigan Legislature asks for at most one a second.
     delay_ms: u32 = 250,
     michigan_delay_ms: u32 = 1050,
@@ -41,6 +43,8 @@ pub const Item = struct {
     path: []const u8,
     /// 0: the publisher does not say.
     size: u64 = 0,
+    /// When the publisher last changed it (read as UTC), for files that keep their name; 0: not asked.
+    modified: i64 = 0,
 };
 
 pub const Plan = struct {
@@ -72,7 +76,7 @@ const max_items = 500_000;
 const max_listing = 64 * 1024 * 1024;
 
 pub fn validSpec(spec: []const u8) bool {
-    if (std.mem.eql(u8, spec, "uscode") or std.mem.eql(u8, spec, "michigan") or std.mem.eql(u8, spec, "courtlistener")) return true;
+    if (std.mem.eql(u8, spec, "uscode") or std.mem.eql(u8, spec, "michigan") or std.mem.eql(u8, spec, "courtlistener") or std.mem.eql(u8, spec, "california")) return true;
     var it = std.mem.splitScalar(u8, spec, ':');
     const kind = it.next().?;
     const name = it.next() orelse return false;
@@ -265,6 +269,27 @@ const Lister = struct {
         if (self.items.items.len == 0) return error.BadListing;
     }
 
+    /// The newest session's database: it holds the codes as they stand. The directory gives only rounded sizes, but
+    /// the date each file was written, which is how a newer week is told from the one already here.
+    fn california(self: *Lister) Error!void {
+        const body = try self.page(self.o.california_dir, self.o.delay_ms);
+        var best: []const u8 = "";
+        var modified: i64 = 0;
+        var rest = body;
+        while (between(&rest, "<a href=\"", "\"")) |name| {
+            if (name.len != 16 or !std.mem.startsWith(u8, name, "pubinfo_") or !std.mem.endsWith(u8, name, ".zip")) continue;
+            for (name[8..12]) |c| if (!std.ascii.isDigit(c)) break else {};
+            _ = std.fmt.parseInt(u16, name[8..12], 10) catch continue;
+            if (!std.mem.lessThan(u8, best, name)) continue;
+            best = name;
+            var after = rest;
+            modified = if (between(&after, "<td align=\"right\">", "</td>")) |d| listedTime(d) else 0;
+        }
+        if (best.len == 0) return error.BadListing;
+        try self.add(try std.fmt.allocPrint(self.arena, "{s}{s}", .{ self.o.california_dir, best }), try std.fmt.allocPrint(self.arena, "california/{s}", .{best}), 0);
+        if (self.items.items.len > 0) self.items.items[self.items.items.len - 1].modified = modified;
+    }
+
     /// The newest dated set of the tables the reader needs, from the bucket's listing.
     fn courtlistener(self: *Lister) Error!void {
         const tables = [_][]const u8{ "courts-", "dockets-", "opinion-clusters-", "citations-", "opinions-" };
@@ -317,6 +342,16 @@ fn between(rest: *[]const u8, open: []const u8, close: []const u8) ?[]const u8 {
     return after[0..j];
 }
 
+/// `2026-12-13 21:22` as seconds, or 0.
+fn listedTime(text: []const u8) i64 {
+    const s = std.mem.trim(u8, text, " ");
+    if (s.len != 16) return 0;
+    const day = cap.decisionTime(s[0..10]) orelse return 0;
+    const hour = std.fmt.parseInt(u8, s[11..13], 10) catch return 0;
+    const minute = std.fmt.parseInt(u8, s[14..16], 10) catch return 0;
+    return day + @as(i64, hour) * 3600 + @as(i64, minute) * 60;
+}
+
 fn dateOf(name: []const u8, prefix: []const u8) ?[]const u8 {
     if (!std.mem.startsWith(u8, name, prefix) or name.len < prefix.len + 10) return null;
     const d = name[prefix.len..][0..10];
@@ -337,7 +372,7 @@ pub fn plan(gpa: Allocator, io: Io, arena: Allocator, spec: []const u8, control:
     const kind = it.next().?;
     const name = it.next() orelse "";
     const year = it.next();
-    if (std.mem.eql(u8, kind, "uscode")) try l.uscode() else if (std.mem.eql(u8, kind, "michigan")) try l.michigan() else if (std.mem.eql(u8, kind, "cap")) try l.cap(name) else if (std.mem.eql(u8, kind, "courtlistener")) try l.courtlistener() else {
+    if (std.mem.eql(u8, kind, "uscode")) try l.uscode() else if (std.mem.eql(u8, kind, "michigan")) try l.michigan() else if (std.mem.eql(u8, kind, "cap")) try l.cap(name) else if (std.mem.eql(u8, kind, "courtlistener")) try l.courtlistener() else if (std.mem.eql(u8, kind, "california")) try l.california() else {
         try l.govinfo(try std.fmt.allocPrint(arena, "{s}{s}", .{ o.govinfo_json, name }), name, year, &.{});
         if (l.items.items.len == 0) return error.BadListing;
     }
@@ -557,7 +592,9 @@ pub fn download(gpa: Allocator, io: Io, p: Plan, dir: []const u8, control: *conn
         const full = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, item.path });
         if (Io.Dir.cwd().statFile(io, full, .{})) |s| {
             // With no listed size, a finished file is taken as it is.
-            if (item.size == 0 or s.size == item.size) {
+            // A file written since the publisher's last change (half a day's margin for its time zone) is current.
+            const stale = item.modified != 0 and s.mtime.toSeconds() < item.modified + 12 * 3600;
+            if (!stale and (item.size == 0 or s.size == item.size)) {
                 report.skipped += 1;
                 continue;
             }
@@ -619,7 +656,7 @@ const testing = std.testing;
 const nettest = @import("connectors/nettest.zig");
 
 test "collection names, safe paths and first bytes" {
-    for ([_][]const u8{ "uscode", "michigan", "courtlistener", "govinfo:CFR:2025", "govinfo:ECFR", "cap:mich-app" }) |s| try testing.expect(validSpec(s));
+    for ([_][]const u8{ "uscode", "michigan", "courtlistener", "california", "govinfo:CFR:2025", "govinfo:ECFR", "cap:mich-app" }) |s| try testing.expect(validSpec(s));
     for ([_][]const u8{ "", "govinfo:XYZ", "cap:../x", "cap", "govinfo:CFR:../", "other" }) |s| try testing.expect(!validSpec(s));
     try testing.expect(safePath("michigan/statutes/Chapter 1.xml"));
     try testing.expect(!safePath("a/../b"));
@@ -668,4 +705,9 @@ test "a directory is listed with its sizes, then fetched once, with a record" {
     const again = try download(testing.allocator, testing.io, saved, dir, &ctl, o);
     try testing.expectEqual(@as(u64, 1), again.skipped);
     try testing.expectError(error.NoSpace, download(testing.allocator, testing.io, .{ .collection = "michigan", .items = &.{.{ .url = "http://127.0.0.1:1/x", .path = "x.xml", .size = 1 << 60 }} }, dir, &ctl, o));
+}
+
+test "the time a directory listing gives a file" {
+    try testing.expectEqual(@as(i64, 1797196920), listedTime("2026-12-13 21:22  "));
+    try testing.expectEqual(@as(i64, 0), listedTime("-"));
 }

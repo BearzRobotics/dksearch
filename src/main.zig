@@ -2325,7 +2325,7 @@ fn buildDomainLists(io: Io, la: std.mem.Allocator, cfg: dk.config.Config, announ
 /// Lists a legal collection and, with `--yes`, downloads it.
 fn fetchLegalCmd(io: Io, gpa: std.mem.Allocator, dir: []const u8, spec: []const u8, yes: bool) u8 {
     if (!dk.legaldl.validSpec(spec)) {
-        err(io, "unknown collection \"{s}\" (uscode, michigan, courtlistener, govinfo:NAME[:YEAR] or cap:REPORTER)", .{spec});
+        err(io, "unknown collection \"{s}\" (uscode, michigan, california, courtlistener, govinfo:NAME[:YEAR] or cap:REPORTER)", .{spec});
         return exit_usage;
     }
     var arena_state = std.heap.ArenaAllocator.init(gpa);

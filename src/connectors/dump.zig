@@ -35,6 +35,7 @@ const ziparchive = @import("../ziparchive.zig");
 const xmlzig = @import("xmlzig");
 const dates = @import("feeds/dates.zig");
 const cap = @import("dump/cap.zig");
+const california = @import("dump/california.zig");
 const courtlistener = @import("dump/courtlistener.zig");
 const uslaw = @import("dump/uslaw.zig");
 const mcl = @import("dump/mcl.zig");
@@ -51,6 +52,7 @@ pub const Format = enum {
     uslaw,
     warc,
     courtlistener,
+    california,
     stackexchange,
     reddit,
     @"export",
@@ -63,7 +65,7 @@ pub const Format = enum {
                 if (std.ascii.endsWithIgnoreCase(path, end)) break true;
             } else false,
             // Its files are found by name (dump/courtlistener.zig).
-            .courtlistener => false,
+            .courtlistener, .california => false,
             .stackexchange => std.mem.eql(u8, std.fs.path.basename(path), "Posts.xml"),
             .@"export" => std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl") or std.ascii.endsWithIgnoreCase(path, ".dksearch.jsonl.zst"),
             .reddit => std.ascii.endsWithIgnoreCase(path, ".jsonl") or std.ascii.endsWithIgnoreCase(path, ".ndjson") or std.ascii.endsWithIgnoreCase(path, ".json") or std.ascii.endsWithIgnoreCase(path, ".zst"),
@@ -100,7 +102,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
         }
     }
     if (std.meta.stringToEnum(Format, source.optionString("format").?) == null) {
-        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"courtlistener\", \"stackexchange\", \"reddit\" or \"export\"", .{});
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].format", .{source.name}) catch "format", "must be \"zip\", \"cap\", \"uslaw\", \"warc\", \"courtlistener\", \"california\", \"stackexchange\", \"reddit\" or \"export\"", .{});
         return error.InvalidValue;
     }
     inline for (.{ .{ "max_file_bytes", 1, hard_max_file_bytes }, .{ "zstd_window_mb", 1, 2048 }, .{ "min_score", -1_000_000, 100_000_000 } }) |opt| {
@@ -267,6 +269,7 @@ pub const DumpConnector = struct {
         const self: *DumpConnector = @ptrCast(@alignCast(ptr));
         const io = self.io;
         if (self.format == .courtlistener) return self.runCourtListener(sink, control, resume_from);
+        if (self.format == .california) return self.runCalifornia(sink, control, resume_from);
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -333,6 +336,34 @@ pub const DumpConnector = struct {
         return .{ .interrupted = true, .checkpoint = if (self.checkpoint_buf.items.len > 0) self.checkpoint_buf.items else null };
     }
 
+    fn runCalifornia(self: *DumpConnector, sink: api.Sink, control: *api.Control, resume_from: ?[]const u8) api.RunError!api.Outcome {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        var ctx: Ctx = .{ .conn = self, .sink = sink, .control = control, .rel = "", .file_arena = arena.allocator() };
+        self.checkpoint_buf.clearRetainingCapacity();
+        const r = california.run(self.gpa, self.io, .{ .root = self.root, .max_text = self.max_file_bytes }, .{ .ptr = &ctx, .document = submitSection }, sink, control, resume_from, &self.checkpoint_buf) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Missing => return error.InvalidSource,
+            error.BadFiles, error.SourceFailed => return error.SourceFailed,
+        };
+        if (!r.interrupted) return .{};
+        if (self.checkpoint_buf.items.len == 0) if (resume_from) |p| try self.checkpoint_buf.appendSlice(self.gpa, p);
+        return .{ .interrupted = true, .checkpoint = if (self.checkpoint_buf.items.len > 0) self.checkpoint_buf.items else null };
+    }
+
+    fn submitSection(ptr: *anyopaque, a: Allocator, d_in: doc.Document) Allocator.Error!bool {
+        const ctx: *Ctx = @ptrCast(@alignCast(ptr));
+        var d = d_in;
+        d.connector = ctx.conn.name;
+        d.language = ctx.conn.language orelse "en";
+        d.rights = rightsFor(a, "the California Legislative Counsel");
+        return switch (ctx.submit(d)) {
+            .ok => true,
+            .stopped => false,
+            .out_of_memory => error.OutOfMemory,
+        };
+    }
+
     fn submitOpinion(ptr: *anyopaque, a: Allocator, d_in: doc.Document) Allocator.Error!bool {
         const ctx: *Ctx = @ptrCast(@alignCast(ptr));
         var d = d_in;
@@ -379,7 +410,7 @@ pub const DumpConnector = struct {
             .cap => readCap(&ctx, file),
             .uslaw => readUsLaw(&ctx, file),
             .warc => readWarc(&ctx, file),
-            .courtlistener => unreachable, // handled by `run`
+            .courtlistener, .california => unreachable, // handled by `run`
             .stackexchange => readStackExchange(&ctx, file),
             .reddit => readReddit(&ctx, file),
             .@"export" => readExport(&ctx, file),

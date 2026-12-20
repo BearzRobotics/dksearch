@@ -525,7 +525,7 @@ pub const App = struct {
         }
         try w.writeAll("</tbody></table>");
         const token = csrf orelse return;
-        try w.writeAll("<section class=\"card\"><h2>List a collection</h2><p class=\"muted\"><code>uscode</code> (the U.S. Code), <code>michigan</code> (Compiled Laws), <code>govinfo:ECFR</code>, <code>govinfo:CFR:2025</code>, <code>govinfo:FR:2025</code>, <code>govinfo:PLAW</code>, <code>govinfo:COMPS</code>, <code>govinfo:STATUTE</code>, <code>cap:mich</code> (any Caselaw Access Project reporter), <code>courtlistener</code> (opinions; over 60 GB).</p><form action=\"/actions/legal\" method=\"post\">");
+        try w.writeAll("<section class=\"card\"><h2>List a collection</h2><p class=\"muted\"><code>uscode</code> (the U.S. Code), <code>michigan</code> (Compiled Laws), <code>california</code> (codes and constitution), <code>govinfo:ECFR</code>, <code>govinfo:CFR:2025</code>, <code>govinfo:FR:2025</code>, <code>govinfo:PLAW</code>, <code>govinfo:COMPS</code>, <code>govinfo:STATUTE</code>, <code>cap:mich</code> (any Caselaw Access Project reporter), <code>courtlistener</code> (opinions; over 60 GB).</p><form action=\"/actions/legal\" method=\"post\">");
         try w.print("<input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"op\" value=\"list\"><input type=\"text\" name=\"collection\" aria-label=\"Collection\" required> <button type=\"submit\">List</button></form></section>", .{token});
         try w.writeAll("<p class=\"muted\">Progress is on the <a href=\"/jobs\">Jobs</a> page; the last result shows here.</p>");
     }

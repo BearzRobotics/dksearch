@@ -42,6 +42,11 @@ pub const Archive = struct {
 
     /// Opens the archive in place (the reader points into this struct, so it must not move).
     pub fn open(self: *Archive, arena: Allocator, io: Io, file: Io.File) Error!void {
+        return self.openWith(arena, io, file, max_entries);
+    }
+
+    /// `open` for an archive known to hold many parts (a database dump).
+    pub fn openWith(self: *Archive, arena: Allocator, io: Io, file: Io.File, limit: usize) Error!void {
         self.io = io;
         self.reader = file.reader(io, &self.buf);
         var it = std.zip.Iterator.init(&self.reader) catch |e| return switch (e) {
@@ -54,7 +59,7 @@ pub const Archive = struct {
             error.ReadFailed => error.Io,
             else => error.Damaged,
         }) |entry| {
-            if (list.items.len >= max_entries) return error.TooLarge;
+            if (list.items.len >= limit) return error.TooLarge;
             if (entry.filename_len == 0 or entry.filename_len > max_name_bytes) continue;
             const name = entry.getFilename(&self.reader, &name_buf, .{}) catch |e| switch (e) {
                 // A name that is unsafe (`..`, absolute, backslashes) or a method we cannot read: not offered.
@@ -79,7 +84,11 @@ pub const Archive = struct {
             found = e;
             break;
         };
-        const entry = found orelse return error.NotFound;
+        return self.readEntry(arena, found orelse return error.NotFound, max_bytes);
+    }
+
+    /// `read` for one of `entries`, without looking its name up again.
+    pub fn readEntry(self: *Archive, arena: Allocator, entry: Entry, max_bytes: u64) Error![]u8 {
         const size = entry.zip.uncompressed_size;
         if (size > max_bytes) return error.TooLarge;
         if (size > ratio_checked_above and entry.zip.compressed_size > 0 and size / entry.zip.compressed_size > max_ratio) return error.TooLarge;
