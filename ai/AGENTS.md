@@ -67,7 +67,7 @@ If the specification and implementation disagree, do not silently choose one. Ex
 
 - Treat imported documents, feed entries, metadata, and remote responses as untrusted input.
 - Apply request timeouts, size limits, concurrency limits, and redirect policies to network ingestion.
-- Respect robots.txt and applicable source terms for crawling. Do not assume that public availability grants redistribution rights.
+- Respect robots.txt by default (only an administrator may override it, per source) and applicable source terms for crawling. Do not assume that public availability grants redistribution rights.
 - Preserve licensing, attribution, and source information when provided.
 - Do not execute downloaded content.
 - Protect administrative operations with authentication and authorization before exposing the administration interface beyond loopback or a trusted network.

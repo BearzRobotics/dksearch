@@ -3448,7 +3448,7 @@ const kind_infos = [_]KindInfo{
     .{
         .kind = "crawl",
         .title = "A list of web pages (crawler)",
-        .blurb = "Fetches the web pages you list in a text file, one address per line, and can follow links on the same site. Polite by default: it obeys robots.txt and waits between requests.",
+        .blurb = "Fetches the web pages you list in a text file, one address per line, and can follow links on the same site. Polite by default: it obeys robots.txt (a source can be set to ignore it) and waits between requests.",
         .needs = "A seeds file (one URL per line) and who you are (user agent).",
         .template = "seeds_file = \"/etc/dksearch/seeds.txt\"   # one URL per line (change this)\nuser_agent = \"mysearch/1.0 (+https://example.org/about)\"   # who you are, so site owners can reach you\nmax_depth = 1       # 0 = only the listed pages; 1 = also pages they link to on the same site\nmax_pages = 500\n",
     },

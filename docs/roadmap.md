@@ -35,6 +35,7 @@ Standing rules that shape every item: the core stays lexical and works with no A
 
 **Engineering**
 - All vendored dependencies updated (0082).
+- A crawl source can ignore `robots.txt` rules (`ignore_robots`, off by default; 0083).
 - regex-zig 0.4.0 (faster DFA loop, 0077), with its own UTF-8 mode and linear-time engines (0067). Fuzz targets for the parsers of outside input, two bugs found and fixed (0070). `zig build test` also builds the program. The manual pages in dkman layout, installed by `zig build` (`-Dman=false` to skip); the Docs page reads them. The decision index is complete.
 
 ## Next

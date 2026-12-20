@@ -94,6 +94,7 @@ const crawl = [_]Option{
     .{ .key = "max_pages", .label = "Most pages per run", .type = .number, .min = 1, .max = 1000000, .default = "1000", .help = "The run ends normally when this is reached; raise it to crawl more." },
     delay,
     .{ .key = "follow_external", .label = "Follow links to other sites", .type = .flag, .help = "Each new site gets its own robots.txt check and delay." },
+    .{ .key = "ignore_robots", .label = "Ignore robots.txt rules", .type = .flag, .help = "Fetch pages the site asks crawlers to leave alone. The delay between requests, a Crawl-delay and the backoff still apply. Sites may block you for this, and their terms may forbid it." },
     .{ .key = "allow_private_addresses", .label = "Allow private and local addresses", .type = .flag, .help = "Only with the option above; seeds you list yourself are always fetched." },
     .{ .key = "max_hosts", .label = "Most other sites per run", .type = .number, .min = 1, .max = 100000, .default = "100", .help = "Sites found by following links; sites you list are not counted." },
     .{ .key = "max_pages_per_host", .label = "Most pages per site per run", .type = .number, .min = 1, .max = 1000000, .help = "Leave empty for no limit. A site is asked by one worker at a time, so a site with tens of thousands of pages can hold the whole crawl for days; this lets the rest of the crawl go on." },

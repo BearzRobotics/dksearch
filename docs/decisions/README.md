@@ -98,3 +98,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0080 | Search types, the picture page and a gallery that fills |
 | 0081 | Removing the documents of blocked domains, and hosts files as block lists |
 | 0082 | Updating the vendored dependencies (December 2026) |
+| 0083 | An override for robots.txt |

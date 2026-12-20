@@ -8,7 +8,9 @@
 //! - `robots.txt` is fetched first for every host (RFC 9309), and a page it
 //!   disallows is never requested. A `robots.txt` that cannot be fetched
 //!   (network error, 5xx) disallows the host for the run; a 4xx answer means
-//!   no rules, as the RFC says;
+//!   no rules, as the RFC says. A source with `ignore_robots = true` still
+//!   reads the file (for its crawl delay and sitemaps) but does not apply its
+//!   allow and disallow rules (docs/decisions/0083);
 //! - requests to one host are at least `delay_ms` apart (more if the site's
 //!   `crawl-delay` asks), one at a time: several seeds are crawled at once
 //!   (`workers`), but a host is only ever asked by one of them at a time;
@@ -94,7 +96,7 @@ const max_mediawiki_calls = 200;
 const feed_cap = 100;
 const accept_robots = "text/plain";
 
-const allowed_options = [_][]const u8{ "user_agent", "seeds_file", "delay_ms", "max_page_bytes", "max_depth", "max_pages", "follow_external", "allow_private_addresses", "max_hosts", "max_pages_per_host", "timeout_seconds", "ca_bundle", "language", "workers", "window", "validators_file", "tor_socks", "i2p_proxy", "hidden_links", "allow_unbanned_onions", "seeds_sections", "seeds_skip", "recrawl_adaptive", "recrawl_min_hours", "recrawl_max_days", "index_images", "max_images_per_page", "report_file", "robots_sitemaps", "use_feeds", "mediawiki", "mediawiki_max_pages", "render_command", "render_args", "render_hosts", "render_timeout_seconds", "render_max_pages", "watch_seeds" };
+const allowed_options = [_][]const u8{ "user_agent", "seeds_file", "delay_ms", "max_page_bytes", "max_depth", "max_pages", "follow_external", "allow_private_addresses", "max_hosts", "max_pages_per_host", "timeout_seconds", "ca_bundle", "language", "workers", "window", "validators_file", "tor_socks", "i2p_proxy", "hidden_links", "allow_unbanned_onions", "seeds_sections", "seeds_skip", "recrawl_adaptive", "recrawl_min_hours", "recrawl_max_days", "index_images", "max_images_per_page", "report_file", "robots_sitemaps", "use_feeds", "mediawiki", "mediawiki_max_pages", "render_command", "render_args", "render_hosts", "render_timeout_seconds", "render_max_pages", "watch_seeds", "ignore_robots" };
 
 // ------------------------------------------------------------ validation
 
@@ -199,6 +201,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
     try boolOption(source, "use_feeds", diag);
     try boolOption(source, "mediawiki", diag);
     try boolOption(source, "watch_seeds", diag);
+    try boolOption(source, "ignore_robots", diag);
     try intOption(source, "mediawiki_max_pages", 1, 100000, diag);
     try intOption(source, "render_timeout_seconds", 5, 300, diag);
     try intOption(source, "render_max_pages", 1, 100000, diag);
@@ -257,6 +260,8 @@ pub const CrawlConnector = struct {
     /// tens of thousands of pages cannot hold every worker for days (a site is asked by one worker at a time).
     max_pages_per_host: u32,
     follow_external: bool,
+    /// Fetch pages that robots.txt disallows (docs/decisions/0083). Off unless the source asks for it.
+    ignore_robots: bool,
     allow_private: bool,
     timeout_s: u32,
     /// How many seeds are crawled at once (each in its own task, with its own connection).
@@ -348,6 +353,7 @@ pub const CrawlConnector = struct {
             .max_hosts = @intCast(source.optionInt("max_hosts") orelse default_max_hosts),
             .max_pages_per_host = @intCast(source.optionInt("max_pages_per_host") orelse 0),
             .follow_external = source.optionBool("follow_external") orelse false,
+            .ignore_robots = source.optionBool("ignore_robots") orelse false,
             .allow_private = source.optionBool("allow_private_addresses") orelse false,
             .timeout_s = @intCast(source.optionInt("timeout_seconds") orelse default_timeout_s),
             .workers = @intCast(source.optionInt("workers") orelse default_workers),
@@ -1491,7 +1497,7 @@ const Run = struct {
                 if (host.resolves_private == null) host.resolves_private = resolvesToPrivate(self.conn.io, u.host);
                 if (host.resolves_private.?) return self.skip(.limit);
             }
-            if (!host.rules.allowed(try targetOf(a, u))) return self.skip(.robots);
+            if (!self.conn.ignore_robots and !host.rules.allowed(try targetOf(a, u))) return self.skip(.robots);
             if (!self.waitTurn(host)) return .stopped;
             host.requests += 1;
 
@@ -3072,6 +3078,45 @@ test "robots.txt applies to followed links too" {
     try crawlWith(&srv, &tmp, srv.url(&b, "/"), 5, 100, &got, &ctl);
     try testing.expectEqual(@as(usize, 0), srv.count("/deep1"));
     try testing.expect(hasId(&got, "/a"));
+}
+
+test "ignore_robots fetches what robots.txt disallows and still keeps its crawl delay" {
+    var srv: TestServer = undefined;
+    try srv.start(&.{
+        .{ .path = "/robots.txt", .content_type = "text/plain", .body = "User-agent: *\nDisallow: /\nCrawl-delay: 1\n" },
+        .{ .path = "/a", .body = "<p>first</p>" },
+        .{ .path = "/b", .body = "<p>second</p>" },
+    });
+    defer srv.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var b: [2][96]u8 = undefined;
+    var seeds: [256]u8 = undefined;
+    const text = try std.fmt.bufPrint(&seeds, "{s}\n{s}\n", .{ srv.url(&b[0], "/a"), srv.url(&b[1], "/b") });
+    var conn = try testConnector(&tmp, text, "dksearch-test/1.0");
+    defer conn.deinit();
+    try testing.expect(!conn.ignore_robots); // off unless the source asks
+    conn.ignore_robots = true;
+    var got: Collect = .{};
+    defer got.deinit();
+    var ctl: api.Control = .{};
+    const started = Io.Timestamp.now(testing.io, .awake);
+    _ = try conn.connector().run(got.sink(), &ctl, null);
+    try testing.expectEqual(@as(usize, 2), got.ids.items.len);
+    try testing.expectEqual(@as(usize, 1), srv.count("/robots.txt"));
+    try testing.expect(started.durationTo(Io.Timestamp.now(testing.io, .awake)).nanoseconds >= 900 * std.time.ns_per_ms);
+
+    const opts = [_]config.Option{
+        .{ .key = "user_agent", .value = .{ .string = "dksearch-test/1.0" } },
+        .{ .key = "seeds_file", .value = .{ .string = "/nonexistent" } },
+        .{ .key = "ignore_robots", .value = .{ .boolean = true } },
+    };
+    const source: config.Source = .{ .name = "web", .kind = "crawl", .options = &opts };
+    var diag: config.Diagnostic = .{};
+    try validate(source, &diag);
+    var from_config = try CrawlConnector.init(testing.allocator, testing.io, source);
+    defer from_config.deinit();
+    try testing.expect(from_config.ignore_robots);
 }
 
 test "sitemaps and sitemap indexes list pages, only for their own site" {

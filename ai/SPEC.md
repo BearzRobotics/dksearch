@@ -276,7 +276,7 @@ Define backup and restore behavior for configuration, operational state, retaine
 - Protect administrative endpoints and sensitive operations.
 - Do not expose secrets in logs or API responses.
 - Avoid mandatory telemetry or external analytics.
-- Respect robots.txt and source-specific terms for crawling.
+- Respect robots.txt by default and source-specific terms for crawling.
 - Track licensing, attribution, and access restrictions.
 - Provide administrators with controls over retention and deletion.
 - Make network listeners and authentication defaults safe.
