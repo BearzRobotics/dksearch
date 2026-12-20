@@ -48,7 +48,7 @@ Suggested order: 1, then L1, L2 and L7; R1 can run alongside. Sizes: S a single 
 | 2 | Common Crawl WET files | S | done |
 | 3 | Rebuild from the admin panel | M | done (ADR 0086) |
 | 4 | Logs and diagnostics page | M | done (ADR 0087) |
-| 5 | Test a source before importing | M | to do |
+| 5 | Test a source before importing | M | done (ADR 0088) |
 | 6 | Seed bank | L | to do |
 | 7 | Configuration checks through the API, and reload | L | to do |
 | 8 | Fetch chosen sites from Common Crawl | L | to do |
@@ -98,7 +98,7 @@ Done when a rebuild started in the panel finishes without stopping `serve`, or t
 Done when a failed import can be understood from the panel alone.
 
 ### 5. Testing a source (M) — SPEC 3.2 (Sources)
-- [ ] A "Test" button and command: check a source's settings and reach, and show a few documents it would give, storing nothing.
+- [x] A "Test" button and command: check a source's settings and reach, and show a few documents it would give, storing nothing.
 
 Done when a wrong path, seeds file or dump format is reported before an import.
 

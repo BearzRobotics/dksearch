@@ -170,7 +170,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -178,7 +178,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
@@ -192,6 +192,8 @@ pub const App = struct {
             .{ "/sources/new", .sources_new },
             .{ "/sources/edit", .source_edit },
             .{ "/actions/sources", .action_sources },
+            .{ "/actions/source-test", .action_source_test },
+            .{ "/api/v1/admin/sources/test", .api_source_test },
             .{ "/settings", .settings_page },
             .{ "/actions/settings", .action_settings },
             .{ "/maintenance", .maintenance },
@@ -273,7 +275,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -300,6 +302,8 @@ pub const App = struct {
             .api_jobs_skipped => self.apiSkipped(arena, t.params),
             .maintenance => self.pageMaintenance(arena, csrf),
             .action_maintenance => self.startOperation(arena, req, auth, false),
+            .action_source_test => self.testSource(arena, req, auth, csrf, false),
+            .api_source_test => self.testSource(arena, req, auth, csrf, true),
             .docs_page => self.pageDocs(arena, csrf, t.params),
             .action_embed => self.startEmbedding(arena, req, auth),
             .findimage_page => self.pageFindImage(arena, csrf, null, null),
@@ -430,6 +434,27 @@ pub const App = struct {
             else => {}, // a bearer token is not an ambient credential: no form token needed
         }
         return .{ .ok = t.params };
+    }
+
+    /// Tries a configured source and shows what it would give (docs/decisions/0088). Nothing is stored; it answers
+    /// when the test is over, which its limits keep to seconds.
+    fn testSource(self: *App, arena: Allocator, req: server.Request, auth: Auth, csrf: ?[]const u8, is_api: bool) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, is_api)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const name = params.get("source") orelse "";
+        const source = for (self.opts.jobs.?.sources()) |s| {
+            if (std.mem.eql(u8, s.name, name)) break s;
+        } else return actionFailure(arena, is_api, .{ .status = .not_found, .code = "unknown_source", .message = "no such source" });
+        const report = try dk.sourcetest.run(self.gpa, arena, self.io, source, .{});
+        if (is_api) return handler.jsonResponse(arena, .ok, report);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Test a source", csrf, "sources") catch return error.OutOfMemory;
+        writeSourceTest(w, name, report) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
     }
 
     fn startImport(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!Response {
@@ -3380,6 +3405,9 @@ fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8,
                 try w.writeAll("<td class=\"actions\"><a class=\"btn secondary\" href=\"/sources/edit?name=");
                 try query.writeEncoded(w, s.name);
                 try w.writeAll("\">Edit</a> ");
+                try w.print("<form class=\"inline\" action=\"/actions/source-test\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"source\" value=\"", .{csrf.?});
+                try html.writeEscaped(w, s.name);
+                try w.writeAll("\"><button type=\"submit\" class=\"btn secondary\">Test</button></form> ");
                 for ([_]struct { []const u8, []const u8, []const u8, []const u8 }{
                     .{ "toggle", if (s.enabled) "0" else "1", if (s.enabled) "Disable" else "Enable", "secondary" },
                     .{ "delete", "", "Delete", "danger" },
@@ -3826,6 +3854,49 @@ fn writeLogs(w: *Io.Writer, list: []const dk.events.Event, bad: []const dk.state
     }
     try w.writeAll("<h2>Imports that failed, stopped or skipped items</h2><p class=\"muted\">From the last hundred jobs, those run on the command line included. The number of skipped items links to examples.</p>");
     try writeJobs(w, bad);
+}
+
+fn writeSourceTest(w: *Io.Writer, name: []const u8, r: dk.sourcetest.Report) Io.Writer.Error!void {
+    try w.writeAll("<h2>Test of ");
+    try html.writeEscaped(w, name);
+    try w.writeAll("</h2><p>");
+    try w.writeAll(switch (r.verdict) {
+        .ok => "<span class=\"badge ok\">works</span> Nothing was stored.",
+        .nothing => "<span class=\"badge off\">gave no documents</span>",
+        .failed => "<span class=\"badge off\">cannot be read</span>",
+    });
+    if (r.stopped_early and r.documents.len > 0) try w.writeAll(" Stopped early: there may be more.");
+    try w.writeAll("</p>\n");
+    for (r.problems) |p| {
+        try w.writeAll("<p class=\"error\">");
+        try html.writeEscaped(w, p);
+        try w.writeAll("</p>\n");
+    }
+    for (r.documents) |d| {
+        try w.writeAll("<section class=\"card\"><h3>");
+        try html.writeEscaped(w, if (d.title.len > 0) d.title else "(no title)");
+        try w.writeAll("</h3><p class=\"muted\"><code>");
+        try html.writeEscaped(w, d.source_id);
+        try w.print("</code>, {d} characters ", .{d.characters});
+        try html.writeEscaped(w, d.url);
+        try w.writeAll("</p><p>");
+        try html.writeEscaped(w, d.excerpt);
+        try w.writeAll("</p></section>\n");
+    }
+    if (r.rejected > 0) {
+        try w.print("<h3>Skipped: {d}</h3><p class=\"muted\">", .{r.rejected});
+        try html.writeEscaped(w, r.reasons);
+        try w.writeAll("</p><ul>");
+        for (r.examples) |e| {
+            try w.writeAll("<li>");
+            try html.writeEscaped(w, e.reason);
+            try w.writeAll(": ");
+            try html.writeEscaped(w, e.what);
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul>\n");
+    }
+    try w.writeAll("<p><a class=\"btn secondary\" href=\"/sources\">Back to the sources</a></p>\n");
 }
 
 // ---------------------------------------------------------------- tests
@@ -4384,6 +4455,10 @@ test "start an import through the API, watch it finish, and see it on the dashbo
     const a = arena.allocator();
     const auth = try f.bearer(a);
 
+    const tried = try f.call(a, .POST, "/api/v1/admin/sources/test", .{ .auth = auth, .body = "source=notes" });
+    try testing.expectEqual(http.Status.ok, tried.status);
+    try testing.expect(std.mem.indexOf(u8, tried.body, "\"verdict\":\"ok\"") != null);
+    try testing.expectEqual(http.Status.not_found, (try f.call(a, .POST, "/api/v1/admin/sources/test", .{ .auth = auth, .body = "source=nope" })).status);
     const bad = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "source=nope" });
     try testing.expectEqual(http.Status.not_found, bad.status);
     const off = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "source=wiki" });

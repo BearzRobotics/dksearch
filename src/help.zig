@@ -179,6 +179,18 @@ pub const commands = [_]Command{
         ,
     },
     .{
+        .name = "test-source",
+        .synopsis = "test-source --config FILE SOURCE",
+        .summary = "Show what a source would give, storing nothing",
+        .detail =
+        \\Runs the source's connector, stops after a few documents (or 30 seconds) and
+        \\prints them with what was skipped and why. Nothing is stored or indexed. A
+        \\crawl source asks its sites for a few pages. Exit status 0 when it gives
+        \\documents.
+        \\
+        ,
+    },
+    .{
         .name = "rebuild",
         .synopsis = "rebuild [--config FILE]",
         .summary = "Recreate the search index from the stored text",

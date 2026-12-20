@@ -334,6 +334,22 @@ fn run(init: std.process.Init) u8 {
         return removeCmd(io, gpa, config_path.?, source orelse return usageError(io, "remove needs a SOURCE name"), yes);
     }
 
+    if (eq(first, "test-source")) {
+        var config_path: ?[]const u8 = null;
+        var source: ?[]const u8 = null;
+        while (args.next()) |a| {
+            if (eq(a, "--config")) {
+                config_path = args.next() orelse return usageError(io, "--config needs a FILE");
+            } else if (std.mem.startsWith(u8, a, "--config=")) {
+                config_path = a["--config=".len..];
+            } else if (source == null and !std.mem.startsWith(u8, a, "-")) {
+                source = a;
+            } else return usageError(io, "test-source takes --config FILE and one SOURCE");
+        }
+        if (config_path == null) return usageError(io, "test-source needs --config FILE");
+        return testSourceCmd(io, gpa, config_path.?, source orelse return usageError(io, "test-source needs a SOURCE name"));
+    }
+
     if (eq(first, "import")) {
         var config_path: ?[]const u8 = null;
         var source: ?[]const u8 = null;
@@ -2283,6 +2299,41 @@ fn buildDomainLists(io: Io, la: std.mem.Allocator, cfg: dk.config.Config, announ
         if (cfg.safe_search.enabled) err(io, "safe search is on for visitors: {d} domains hidden unless unlocked; {d} banned for everyone ({d} demoted)", .{ lists.safe.count(), lists.blocked.count(), lists.demoted.count() }) else if (!lists.blocked.isEmpty() or !lists.demoted.isEmpty()) err(io, "domain lists: {d} blocked, {d} demoted", .{ lists.blocked.count(), lists.demoted.count() });
     }
     return lists;
+}
+
+/// Shows what a source would give, storing nothing. Exit status 0 when it gives documents.
+fn testSourceCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, name: []const u8) u8 {
+    var diag: dk.config.Diagnostic = .{};
+    var cfg = loadAndValidate(gpa, io, config_path, &diag) catch |e| return configFailure(io, e, &diag);
+    defer cfg.deinit();
+    const source = for (cfg.sources) |s| {
+        if (eq(s.name, name)) break s;
+    } else {
+        err(io, "no source named \"{s}\" in {s}", .{ name, config_path });
+        return exit_usage;
+    };
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var lists = buildDomainLists(io, arena, cfg, false, config_path) orelse return exit_config;
+    dk.domainlist.global = if (lists.blocked.isEmpty()) null else &lists;
+    defer dk.domainlist.global = null;
+    const r = dk.sourcetest.run(gpa, arena, io, source, .{}) catch {
+        err(io, "out of memory", .{});
+        return exit_io;
+    };
+    for (r.documents) |d| {
+        out(io, "{s}\n  id {s}, {d} characters{s}{s}\n", .{ if (d.title.len > 0) d.title else "(no title)", d.source_id, d.characters, if (d.url.len > 0) ", " else "", d.url });
+    }
+    if (r.rejected > 0) out(io, "skipped: {d}{s}{s}\n", .{ r.rejected, if (r.reasons.len > 0) ": " else "", r.reasons });
+    for (r.examples) |e| out(io, "  {s}: {s}\n", .{ e.reason, e.what });
+    for (r.problems) |p| out(io, "problem: {s}\n", .{p});
+    out(io, "{s}: {s}{s}\n", .{ name, switch (r.verdict) {
+        .ok => "works",
+        .nothing => "gave no documents",
+        .failed => "cannot be read",
+    }, if (r.stopped_early and r.documents.len > 0) " (stopped early; there may be more)" else "" });
+    return if (r.verdict == .ok) exit_ok else exit_io;
 }
 
 fn importCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, one: ?[]const u8, all: bool, prune: bool) u8 {

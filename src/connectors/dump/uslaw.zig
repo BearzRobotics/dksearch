@@ -773,6 +773,10 @@ test "a section of the Michigan Compiled Laws, current and archived" {
     try testing.expectEqualStrings("https://www.legislature.mi.gov/Laws/MCL?objectName=mcl-750-3", docs.items[0].canonical_url.?);
     try testing.expectEqualStrings("repealed", extraOf(docs.items[1], "status"));
 
+    var constitution: std.ArrayList(doc.Document) = .empty;
+    _ = try mcl.run(testing.allocator, Collect{ .arena = &arena, .docs = &constitution }, "<MCLChapterInfo><MCLSectionInfo><MCLNumber>Article I § 1</MCLNumber><CatchLine>Political power.</CatchLine></MCLSectionInfo></MCLChapterInfo>", null, 1 << 20);
+    try testing.expectEqualStrings("Const 1963, Article I § 1. Political power", constitution.items[0].title.?);
+
     const date = mcl.snapshotOf("a/2007-10-02/mcl-xml-2007-10-02.zip").?;
     try testing.expect(mcl.snapshotOf("statutes/Chapter 750.xml") == null);
     _ = try mcl.run(testing.allocator, sink, xml, date, 1 << 20);

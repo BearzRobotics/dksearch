@@ -126,7 +126,9 @@ fn emit(section: *Level, outer: []const *const Level, sink: anytype, snapshot: ?
     const repealed = std.mem.eql(u8, section.get(.Repealed), "true");
     if (body.len == 0 and catch_line.len == 0) return false;
 
-    const cite = try std.fmt.allocPrint(a, "MCL {s}", .{number});
+    // The first chapter file is the state constitution, whose sections are numbered `Article I § 1`.
+    const constitution = std.mem.startsWith(u8, number, "Article ") or std.mem.startsWith(u8, number, "Schedule ");
+    const cite = try std.fmt.allocPrint(a, "{s} {s}", .{ if (constitution) "Const 1963," else "MCL", number });
     const short = std.mem.trimEnd(u8, catch_line, ".");
     const title = if (snapshot) |d|
         try std.fmt.allocPrint(a, "{s}{s}{s} (as of {s})", .{ cite, if (short.len > 0) ". " else "", short, d })

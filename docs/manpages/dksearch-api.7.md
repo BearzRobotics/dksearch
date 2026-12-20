@@ -295,6 +295,9 @@ POST /api/v1/admin/imports/cancel
 POST /api/v1/admin/sources
 : With actions enabled and the server started with `--config`, edits the `[[source]]` tables of the configuration file and applies the change at once. Form fields: `op` is `save` (the default: add a source, or with `original` replace the source of that name), `delete` or `toggle`. For `save`: `name`, `kind`, `enabled` and `retain_text` (`1` or `0`; default 1), `rights` (`unknown`, `allowed`, `restricted` or `forbidden`; default the connector's own) and `options`, the connector's options as TOML, one `key = value` per line (text, whole numbers and true/false only). For `delete` and `toggle`: `name`; `toggle` also takes `enabled`. The whole new file is validated as at startup before anything is written; the old file is kept as `FILE.bak` and the new one replaces it atomically. Returns 200 with `done` and `name`. Errors: 400 `invalid_source` (with the reason), 409 `no_config_file` (the server was started without `--config`), 500 `config_not_writable`, 403 `actions_disabled`. Only sources can be edited this way; other settings are changed by hand and need a restart. Deleting a source does not delete its documents (use `maintenance` for that).
 
+POST /api/v1/admin/sources/test
+: With actions enabled, tries the source named by the form field `source` and returns when done: `verdict` (`ok`, `nothing` or `failed`), `problems`, `documents` (`source_id`, `title`, `url`, `excerpt`, `characters`), `rejected`, `reasons`, `examples`, `stopped_early`. Nothing is stored.
+
 GET /api/v1/admin/events
 : The newest events of the server process (`events`: `at` in Unix seconds, `level` `info`, `warning` or `error`, `area`, `message`), newest first: finished jobs, scheduler, peers and external programs. In memory only; no queries or client details.
 

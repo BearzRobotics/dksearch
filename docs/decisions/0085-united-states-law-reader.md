@@ -19,7 +19,7 @@ The owner holds the United States Code and GovInfo's collections as XML, loose o
 
 ## Michigan
 
-The Legislature publishes one XML file per chapter (`MCLChapterInfo`, UTF-16), and dated ZIPs of earlier copies. The same `uslaw` format reads them (`dump/mcl.zig`). One document per section: id `mcl:750.3`, the chapter, act and divisions above the text, the history, editor's notes and commentary below it, and the Legislature's address. A repealed section has no text but keeps its catch line and history, marked `meta.status` = `repealed`. A date in the archive's name makes it an archived copy, with ids, title and `meta.snapshot` of its own, so it never overwrites current law; every copy repeats most of the code, so point the source at the current chapters unless history is wanted. Nothing depends on how the files were downloaded. The PDFs are not read by this format.
+The Legislature publishes one XML file per chapter (`MCLChapterInfo`, UTF-16), and dated ZIPs of earlier copies. The same `uslaw` format reads them (`dump/mcl.zig`). One document per section: id `mcl:750.3`, the chapter, act and divisions above the text, the history, editor's notes and commentary below it, and the Legislature's address. The first chapter file is the state constitution, cited as `Const 1963, Article I § 1`. A repealed section has no text but keeps its catch line and history, marked `meta.status` = `repealed`. A date in the archive's name makes it an archived copy, with ids, title and `meta.snapshot` of its own, so it never overwrites current law; every copy repeats most of the code, so point the source at the current chapters unless history is wanted. Nothing depends on how the files were downloaded. The PDFs are not read by this format.
 
 ## Not done
 
