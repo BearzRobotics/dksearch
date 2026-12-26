@@ -711,6 +711,27 @@ pub fn fuzzyEligible(word: []const u8) bool {
     return true;
 }
 
+test "a canon is found however it is cited, and a bare c. is not one" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "canon 915", "can. 915", "cann. 915", "CIC can. 915", "c. 915 CIC", "CIC, c. 915", "can. 915 \u{a7}2 CIC/83", "CCEO c. 915" }) |text| {
+        const r = (try referenceAt(a, text)) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqualStrings("\"can 915\" OR \"canon 915\"", r.names);
+        try std.testing.expectEqual(text.len, r.len);
+    }
+    for ([_][]const u8{ "c. 915", "can 915 people vote", "canon law", "cic 1983", "canon 915th" }) |text|
+        try std.testing.expect(try referenceAt(a, text) == null);
+}
+
+test "a rule with a letter is not the rule without it" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try std.testing.expect(std.mem.startsWith(u8, (try referenceAt(a, "MCR 5.743a")).?.names, "\"mcr 5 743a\""));
+    try std.testing.expect(std.mem.startsWith(u8, (try referenceAt(a, "MCR 2.116(C) and")).?.names, "\"mcr 2 116\""));
+}
+
 test "a statute is found with an en dash, and the chunk query names no title column" {
     var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer ar.deinit();
@@ -725,7 +746,7 @@ test "a statute is found with an en dash, and the chunk query names no title col
 
 /// Whether a phrase is one that `quoteStatutes` writes.
 fn isStatutePhrase(text: []const u8) bool {
-    return std.mem.startsWith(u8, text, "mcl ") or std.mem.indexOf(u8, text, " u s c ") != null;
+    return std.mem.startsWith(u8, text, "mcl ") or std.mem.startsWith(u8, text, "mcr ") or std.mem.indexOf(u8, text, " u s c ") != null;
 }
 
 /// A citation of a statute found at the start of `s`: the phrase that finds it, and how much of `s` it takes.
@@ -861,6 +882,8 @@ fn ruleAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
         const start = i;
         while (i < s.len and (std.ascii.isDigit(s[i]) or (s[i] == '.' and i > start and i + 1 < s.len and std.ascii.isDigit(s[i + 1])))) i += 1;
         if (i == start) return null;
+        // `5.743a` is a rule of its own, not a part of 5.743.
+        if (i < s.len and std.ascii.isLower(s[i]) and (i + 1 >= s.len or !std.ascii.isAlphanumeric(s[i + 1]))) i += 1;
         const number = try arena.dupe(u8, s[start..i]);
         std.mem.replaceScalar(u8, number, '.', ' ');
         // A letter and the parts after it name a part of the rule: the whole rule is what is found.
@@ -875,6 +898,61 @@ fn ruleAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
         return .{ .names = names.items, .bare = null, .len = i };
     }
     return null;
+}
+
+/// The codes of canon law as they are named beside a canon: the Latin Church's of 1983 and 1917, and the Eastern
+/// Churches'. Longer spellings come first.
+const canon_codes = [_][]const u8{ "CIC/1983", "CIC/1917", "CIC/83", "CIC/17", "CIC 1983", "CIC 1917", "CCEO", "CIC" };
+
+fn codeAt(s: []const u8) ?usize {
+    for (canon_codes) |code| {
+        if (!std.ascii.startsWithIgnoreCase(s, code)) continue;
+        if (s.len > code.len and std.ascii.isAlphanumeric(s[code.len])) continue;
+        return code.len;
+    }
+    return null;
+}
+
+/// A canon at the start of `s`: `canon 915`, `can. 1055 \u{a7}1`, `CIC can. 915`, `c. 915 CIC`, `CCEO c. 780`. A bare
+/// `c.` is only a canon beside a code's name, being also `circa` and `chapter`. The code's name is taken with the
+/// citation, so that a text which gives the canon without it is found.
+fn canonAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    var i: usize = 0;
+    var coded = false;
+    if (codeAt(s)) |n| {
+        i = n;
+        while (i < s.len and (s[i] == ' ' or s[i] == ',')) i += 1;
+        coded = true;
+    }
+    var short = false;
+    for ([_][]const u8{ "canons ", "canon ", "cann. ", "can. ", "cc. ", "c. " }) |word| {
+        if (!std.ascii.startsWithIgnoreCase(s[i..], word)) continue;
+        short = word[1] == '.' or word[2] == '.';
+        i += word.len;
+        break;
+    } else return null;
+    while (i < s.len and s[i] == ' ') i += 1;
+    const start = i;
+    while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+    if (i == start or i - start > 4 or (i < s.len and std.ascii.isAlphabetic(s[i]))) return null;
+    const number = s[start..i];
+    // A section of the canon names a part of it: the canon is what is found.
+    var after = i;
+    while (after < s.len and s[after] == ' ') after += 1;
+    if (std.mem.startsWith(u8, s[after..], "\u{a7}")) {
+        after += "\u{a7}".len;
+        while (after < s.len and (s[after] == ' ' or std.ascii.isDigit(s[after]))) after += 1;
+        while (after > i and s[after - 1] == ' ') after -= 1;
+        i = after;
+    }
+    after = i;
+    while (after < s.len and (s[after] == ' ' or s[after] == ',')) after += 1;
+    if (after > i) if (codeAt(s[after..])) |n| {
+        i = after + n;
+        coded = true;
+    };
+    if (short and !coded) return null;
+    return .{ .names = try std.fmt.allocPrint(arena, "\"can {s}\" OR \"canon {s}\"", .{ number, number }), .bare = null, .len = i };
 }
 
 /// The amendments by their place: the word, the figure and the Roman numeral.
@@ -928,6 +1006,7 @@ fn amendmentAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
 /// at the start of `s`.
 pub fn referenceAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
     if (try ruleAt(arena, s)) |r| return r;
+    if (try canonAt(arena, s)) |r| return r;
     if (try amendmentAt(arena, s)) |r| return r;
     for (families) |family| {
         var i: usize = for (family.written) |word| {

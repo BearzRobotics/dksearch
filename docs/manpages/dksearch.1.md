@@ -53,7 +53,7 @@ These read files you already have, and never use the network:
 - `feeds` indexes the entries of RSS and Atom feed files.
 - `dump` indexes archives and data dumps.
 - `caselaw` indexes court decisions from a local Caselaw Access Project mirror.
-- `statutes` indexes the U.S. Code and the Michigan Compiled Laws from their published XML.
+- `statutes` indexes the U.S. Code, the Michigan Compiled Laws and the Michigan Court Rules from their publishers' files.
 
 These use the network:
 
@@ -91,6 +91,7 @@ Without arguments it lists the collections, who publishes each and under what te
 |---|---|---|
 | `uscode` | The United States Code, all titles | `statutes` |
 | `michigan-laws` | The Michigan Compiled Laws | `statutes` |
+| `michigan-court-rules` | The Michigan Court Rules, one PDF of every chapter | `statutes` |
 | `caselaw` | Court decisions from the Caselaw Access Project, for the reporters you name with `--reporter` | `caselaw` |
 
 Without `--yes` it shows what it would fetch and changes nothing. Each collection goes in its own folder under `--dir`, and at the end it prints the source to add to the configuration. A run that is stopped goes on where it was, files that are already complete are left alone, and there is at most one request a second to the Michigan Legislature, as it asks.
@@ -672,9 +673,9 @@ reporters = "us, mich, mich-app"
 
 Kind `statutes` indexes codes of law from a folder, one result for each section, so that an answer can cite the section. It never uses the network.
 
-It reads the U.S. Code as uscode.house.gov offers it (the zip `xml_uscAll@RELEASE.zip`; when the folder holds several releases only the newest is read) and the Michigan Compiled Laws as legislature.mi.gov offers them (`Chapter N.xml`). `path` is that folder; subfolders are not read.
+It reads the U.S. Code as uscode.house.gov offers it (the zip `xml_uscAll@RELEASE.zip`; when the folder holds several releases only the newest is read) the Michigan Compiled Laws as legislature.mi.gov offers them (`Chapter N.xml`), and the Michigan Court Rules as courts.michigan.gov offers them (`michigan-court-rules.pdf`; reading it needs `pdftotext`, from poppler-utils). `path` is that folder; subfolders are not read.
 
-A result is titled with its citation and heading (*18 U.S.C. § 4. Misprision of felony*, *MCL 750.1. ...*), links to the official page of the section, and is tagged `tag:us-code` or `tag:michigan-compiled-laws` (and `tag:repealed`). The editors' notes of a U.S. Code section are kept under a heading saying they are not the law, and an answer that cites them is marked.
+A result is titled with its citation and heading (*18 U.S.C. § 4. Misprision of felony*, *MCL 750.1. ...*), links to the official page of the section, and is tagged `tag:us-code`, `tag:michigan-compiled-laws` or `tag:michigan-court-rules` (and `tag:repealed`). A court rule is titled *MCR 2.116. Summary Disposition*, names its chapter and when that chapter was last updated, and links to its page of the courts' PDF. The editors' notes of a U.S. Code section are kept under a heading saying they are not the law, and an answer that cites them is marked.
 
 A citation typed in a search (`18 U.S.C. § 4`, `42 USC 1983`, `MCL 750.1`) is looked for as that citation. On a document's page such citations, and case citations (`543 U.S. 37`), are links: they open the cited document, or a search for it when it is not indexed here; "section 4 of this title" in the U.S. Code and "section 333.7401" in Michigan law are links too.
 
@@ -904,9 +905,13 @@ The model is asked with a context of 8192 tokens (Ollama's own default is smalle
 
 `max_per_minute` limits the answers the whole server writes in a minute (over it: 429 `busy`); if the model does not respond: 503 `model_unavailable`. Retrieval alone, without any model, is unchanged and stays the default.
 
+# CANON LAW
+
+A canon is found however it is cited: **canon 915**, **can. 915**, **cann. 915**, **CIC can. 915**, **c. 915 CIC** and **CCEO c. 780** look for *can 915* and *canon 915*. A bare *c. 915* is not read as a canon, being also *circa*; a part such as *§ 2* finds the whole canon. The code's name (**CIC**, **CCEO**) does not limit the results, so the two codes' canons of the same number are both found. **canon 28 of Chalcedon** searches for the canon and the council's name. This works on the text of your documents; dksearch offers no download of church law.
+
 # COURT RULES AND AMENDMENTS
 
-Court rules are found under their usual short and long forms: **MCR 2.116(C)(10)**, **MRE 404(b)**, **FRCP 12**, **Fed. R. Evid. 404**, and the criminal and appellate rules. A part in parentheses finds the whole rule. **14th Amendment**, **Fourteenth Amendment** and **amend. XIV** find each other. This works on the text of your documents; dksearch has no download of the rules themselves yet.
+Court rules are found under their usual short and long forms: **MCR 2.116(C)(10)**, **MRE 404(b)**, **FRCP 12**, **Fed. R. Evid. 404**, and the criminal and appellate rules. A part in parentheses finds the whole rule. **14th Amendment**, **Fourteenth Amendment** and **amend. XIV** find each other. This works on the text of your documents. The Michigan Court Rules themselves can be downloaded (`dksearch download michigan-court-rules`) and are then one result a rule; the Michigan Rules of Evidence and the federal rules are not offered. A question that cites a rule or a statute section is given the beginning of that provision as well as the passages that match the question's words.
 
 # TRANSLATING A RESULT
 

@@ -1056,6 +1056,41 @@ fn retrieveChunks(arena: Allocator, searcher: dk.search.Searcher, services: Serv
     return if (found == .array) found.array.items else &.{};
 }
 
+/// For a question that cites a provision: half the places go to how the first document found begins, in its own order
+/// (a rule's grounds and definitions stand there, in words the question does not use), the rest to the passages ranked
+/// for the question.
+fn openingFirst(arena: Allocator, wide: []const std.json.Value, ranked: []const std.json.Value, limit: u32) error{OutOfMemory}![]const std.json.Value {
+    if (wide.len == 0 or ranked.len == 0) return ranked;
+    const Place = struct {
+        fn doc(v: std.json.Value) []const u8 {
+            if (v != .object) return "";
+            const d = v.object.get("doc_id") orelse return "";
+            return if (d == .string) d.string else "";
+        }
+        fn index(v: std.json.Value) i64 {
+            if (v != .object) return 0;
+            const i = v.object.get("index") orelse return 0;
+            return if (i == .integer) i.integer else 0;
+        }
+        fn before(_: void, a: std.json.Value, b: std.json.Value) bool {
+            return index(a) < index(b);
+        }
+    };
+    var first: std.ArrayList(std.json.Value) = .empty;
+    for (wide) |c| if (std.mem.eql(u8, Place.doc(c), Place.doc(ranked[0]))) try first.append(arena, c);
+    std.mem.sort(std.json.Value, first.items, {}, Place.before);
+    var out: std.ArrayList(std.json.Value) = .empty;
+    try out.appendSlice(arena, first.items[0..@min(first.items.len, (limit + 1) / 2)]);
+    for (ranked) |c| {
+        if (out.items.len >= limit) break;
+        const had = for (out.items) |o| {
+            if (Place.index(o) == Place.index(c) and std.mem.eql(u8, Place.doc(o), Place.doc(c))) break true;
+        } else false;
+        if (!had) try out.append(arena, c);
+    }
+    return out.items;
+}
+
 /// Up to `limit` passages taken from each of `lists` in turn, each passage once.
 fn inTurn(arena: Allocator, lists: []const []const std.json.Value, limit: u32) error{OutOfMemory}![]const std.json.Value {
     var out: std.ArrayList(std.json.Value) = .empty;
@@ -1236,6 +1271,18 @@ fn citedStatutes(arena: Allocator, question: []const u8) error{OutOfMemory}!?str
             i += found[1];
             continue;
         };
+        // A Michigan court rule has its own document too.
+        if (i == 0 or question[i - 1] == ' ') if (try dk.queryparse.referenceAt(arena, question[i..])) |ref| if (std.mem.startsWith(u8, ref.names, "\"mcr ")) {
+            const phrase = ref.names[0 .. std.mem.indexOfScalarPos(u8, ref.names, 1, '"').? + 1];
+            if (found_count < 3) {
+                if (found_count > 0) try find.appendSlice(arena, " OR ");
+                try find.print(arena, "title:{s}", .{phrase});
+                try about.print(arena, " {s} ", .{std.mem.trim(u8, phrase, "\"")});
+                found_count += 1;
+            }
+            i += ref.len;
+            continue;
+        };
         try about.append(arena, question[i]);
         i += 1;
     }
@@ -1310,7 +1357,9 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     };
     // A question that cites a statute is answered from that section.
     if (chunks.len == 0) if (try citedStatutes(arena, q)) |cited| {
-        chunks = try retrieveChunks(arena, searcher, services, svc.passages, cited.find, cited.about, null, &timed_out);
+        const ranked = try retrieveChunks(arena, searcher, services, svc.passages, cited.find, cited.about, null, &timed_out);
+        const wide = try retrieveChunks(arena, searcher, services, 50, cited.find, cited.about, null, &timed_out);
+        chunks = try openingFirst(arena, wide, ranked, svc.passages);
     };
     if (chunks.len == 0) {
         // A question with quotes is left as written. Otherwise passages are found three ways and taken in turn, so
@@ -5330,6 +5379,26 @@ test "answers: off by default, a question is needed, nothing is asked of the mod
     const next = handleServices(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}&q=and+their+names", .{&talk}));
     try testing.expect(std.mem.indexOf(u8, next.body, "id=\"facts-1\"") != null);
     try testing.expect(std.mem.indexOf(u8, next.body, "the model did not respond") != null);
+}
+
+test "a cited provision is read from its beginning, then by the question" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const Make = struct {
+        fn at(arena: Allocator, doc: []const u8, index: i64) !std.json.Value {
+            var o: std.json.ObjectMap = .empty;
+            try o.put(arena, "doc_id", .{ .string = doc });
+            try o.put(arena, "index", .{ .integer = index });
+            return .{ .object = o };
+        }
+    };
+    const wide = [_]std.json.Value{ try Make.at(a, "r", 7), try Make.at(a, "r", 1), try Make.at(a, "x", 0), try Make.at(a, "r", 0), try Make.at(a, "r", 2) };
+    const ranked = [_]std.json.Value{ try Make.at(a, "r", 7), try Make.at(a, "r", 1), try Make.at(a, "x", 0) };
+    const got = try openingFirst(a, &wide, &ranked, 4);
+    const want = [_]i64{ 0, 1, 7, 0 };
+    try testing.expectEqual(want.len, got.len);
+    for (got, want) |g, w| try testing.expectEqual(w, g.object.get("index").?.integer);
 }
 
 test "chats: the owner's are saved, listed, renamed and deleted; a live answer comes in pieces; visitors' are not saved" {

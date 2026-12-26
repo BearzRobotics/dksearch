@@ -18,6 +18,11 @@ pub const Citation = struct {
 /// The citation `text` begins with.
 pub fn at(arena: Allocator, text: []const u8) Allocator.Error!?Citation {
     if (try queryparse.statuteAt(arena, text)) |s| return .{ .phrase = std.mem.trim(u8, s[0], "\""), .len = s[1], .statute = true };
+    // A Michigan court rule: the first of the ways it is written finds it.
+    if (std.mem.startsWith(u8, text, "MCR ")) if (try queryparse.referenceAt(arena, text)) |r| {
+        const close = std.mem.indexOfScalarPos(u8, r.names, 1, '"') orelse return null;
+        return .{ .phrase = r.names[1..close], .len = r.len, .statute = true };
+    };
     if (text.len == 0 or !std.ascii.isDigit(text[0])) return null;
     var end = @min(text.len, 48);
     while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
@@ -228,4 +233,15 @@ test "an en dash in a title is the hyphen of the citation" {
     try std.testing.expect(sameSection("2000e-2", "2000e\u{2013}2"));
     try std.testing.expect(!sameSection("2000e-2", "2000e\u{2013}3"));
     try std.testing.expect(!sameSection("2000e", "2000e\u{2013}2"));
+}
+
+test "a Michigan court rule is a link to that rule" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const found = (try at(a, "MCR 2.116(C)(10) and more")).?;
+    try std.testing.expectEqualStrings("mcr 2 116", found.phrase);
+    try std.testing.expectEqualStrings("MCR 2.116(C)(10)", "MCR 2.116(C)(10) and more"[0..found.len]);
+    try std.testing.expect(names("MCR 2.116. Summary Disposition", found));
+    try std.testing.expect(!names("MCR 2.119. Motion Practice", found));
 }

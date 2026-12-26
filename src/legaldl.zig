@@ -54,6 +54,16 @@ pub const collections = [_]Collection{
         .pause_ms = 1100,
     },
     .{
+        .name = "michigan-court-rules",
+        .title = "Michigan Court Rules (one PDF of every chapter)",
+        .publisher = "Michigan Courts (Michigan Supreme Court)",
+        .licence = "Published by the courts at courts.michigan.gov; read the site's notices before republishing.",
+        .kind = "statutes",
+        .folder = "michigan-court-rules",
+        // The rules are one file at an address that stays; there is no listing to read.
+        .listing = "https://www.courts.michigan.gov/siteassets/rules-instructions-administrative-orders/michigan-court-rules/michigan-court-rules.pdf",
+    },
+    .{
         .name = "caselaw",
         .title = "Caselaw Access Project (court decisions, by reporter)",
         .publisher = "Library Innovation Lab, Harvard Law School",
@@ -177,6 +187,11 @@ pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, li
             };
         }
     }.get;
+    if (std.mem.eql(u8, collection.name, "michigan-court-rules")) {
+        const one = try arena.alloc(Item, 1);
+        one[0] = .{ .url = listing, .path = "michigan-court-rules.pdf" };
+        return one;
+    }
     if (std.mem.eql(u8, collection.name, "uscode")) return uscodeItems(arena, listing, try page(gpa, io, arena, listing, options));
     if (std.mem.eql(u8, collection.name, "michigan-laws")) return michiganItems(arena, listing, try page(gpa, io, arena, listing, options));
     var out: std.ArrayList(Item) = .empty;
@@ -288,6 +303,7 @@ fn looksRight(io: Io, file: Io.File, size: u64, path: []const u8) bool {
     const n = file.readPositional(io, &bufs, 0) catch return false;
     const start = std.mem.trimStart(u8, head[0..n], " \r\n\t");
     if (std.ascii.startsWithIgnoreCase(start, "<!doctype html") or std.ascii.startsWithIgnoreCase(start, "<html")) return false;
+    if (std.mem.endsWith(u8, path, ".pdf")) return std.mem.startsWith(u8, head[0..n], "%PDF-");
     if (!std.mem.endsWith(u8, path, ".zip")) return true;
     var tail: [66 * 1024]u8 = undefined;
     const want: usize = @intCast(@min(size, tail.len));

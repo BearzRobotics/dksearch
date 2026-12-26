@@ -1,6 +1,6 @@
 # Roadmap
 
-What is built is described in the manual (`docs/manpages/`) and the decision records (`docs/decisions/`). This page lists what has been built since the last update, then what is agreed but not built, roughly in the order planned. It records intent, not a promise of dates; items move when the maintainer decides. Last updated 2026-11-20.
+What is built is described in the manual (`docs/manpages/`) and the decision records (`docs/decisions/`). This page lists what has been built since the last update, then what is agreed but not built, roughly in the order planned. It records intent, not a promise of dates; items move when the maintainer decides. Last updated 2026-12-26.
 
 Standing rules that shape every item: the core stays lexical and works with no AI involved; anything that calls an external program or service (pdftotext, ffprobe, Docling, MinerU, Ollama, whisper, a headless browser, other search engines) is optional, off by default and documented; one search page that works without JavaScript; the admin panel should reach feature parity with the configuration file. Nothing is tuned by eye any more: a ranking change is measured with `dksearch eval` against the golden queries and the owner's marks (ADRs 0064, 0065).
 
@@ -35,6 +35,19 @@ Standing rules that shape every item: the core stays lexical and works with no A
 
 **Engineering**
 - regex-zig 0.4.0 (faster DFA loop, 0077), with its own UTF-8 mode and linear-time engines (0067). Fuzz targets for the parsers of outside input, two bugs found and fixed (0070). `zig build test` also builds the program. The manual pages in dkman layout, installed by `zig build` (`-Dman=false` to skip); the Docs page reads them. The decision index is complete.
+
+## Order of work
+
+Agreed 2026-12-26. Built that day and described in the manual and ADRs 0082 to 0093: statutes, case law, legal downloads, citations, later citing cases, chat (follow-ups, sources, live and saved answers), translation, branding and themes, and crawling of PDF and office files.
+
+1. **Michigan Court Rules** as a downloadable source.
+2. **Church law:** canon citation forms, then Catholic (1983, Eastern and 1917 codes), Orthodox and Protestant texts, each one's terms checked first.
+3. **Finding the right section:** everyday questions still miss some (ADR 0088).
+4. **Crawler and media:** a frontier without levels; an in-browser player with streaming; then optional speech-to-text.
+5. **Management and network:** saved searches and opt-in statistics; syncing deletions between copies; serving over Tor or I2P; the public network.
+6. **Search quality:** near-duplicates, the language of pages that do not say, other languages, measuring tag ranking and a `/tags` page.
+
+Not yet placed in the order: GovInfo and CourtListener, US and other countries' sources, law reviews, a fuller citation test, two-factor and organisation sign-in.
 
 ## Next
 

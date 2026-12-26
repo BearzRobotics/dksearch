@@ -2,7 +2,8 @@
 //! can cite the section. It reads two published forms and never uses the network:
 //!
 //!   * the U.S. Code in USLM XML, as uscode.house.gov offers it (`xml_uscAll@RELEASE.zip`, one `uscNN.xml` a title);
-//!   * the Michigan Compiled Laws as legislature.mi.gov offers them (`Chapter N.xml`, UTF-16).
+//!   * the Michigan Compiled Laws as legislature.mi.gov offers them (`Chapter N.xml`, UTF-16);
+//!   * the Michigan Court Rules as courts.michigan.gov offers them (one PDF, read with `pdftotext`; see courtrules.zig).
 //!
 //! When the folder holds several releases of the whole U.S. Code only the newest is read. The editors' notes of a U.S.
 //! Code section (amendments, references) are kept under a heading that says they are not the law
@@ -19,6 +20,7 @@ const config = @import("../config.zig");
 const api = @import("../connector.zig");
 const doc = @import("../document.zig");
 const ziparchive = @import("../ziparchive.zig");
+const courtrules = @import("courtrules.zig");
 
 pub const kind = "statutes";
 const max_file_bytes = 512 * 1024 * 1024;
@@ -450,6 +452,30 @@ fn chooseFiles(arena: Allocator, names: []const []const u8) Allocator.Error![]co
     return out.items;
 }
 
+const court_rules_url = "https://www.courts.michigan.gov/siteassets/rules-instructions-administrative-orders/michigan-court-rules/michigan-court-rules.pdf";
+
+/// The rules of a Michigan Court Rules PDF, one section each. Any other PDF is a bad file.
+fn courtRules(arena: Allocator, io: Io, path: []const u8, sink: Sink) ReadError!void {
+    const r = std.process.run(arena, io, .{
+        .argv = &.{ "pdftotext", "-layout", "-enc", "UTF-8", path, "-" },
+        .stdout_limit = .limited(32 * 1024 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(300), .clock = .awake } },
+    }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadFile;
+    const rules = courtrules.parse(arena, r.stdout) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.BadFile;
+    for (rules) |rule| {
+        sink.section(sink.ctx, .{
+            .id = try std.fmt.allocPrint(arena, "mcr/{s}", .{rule.number}),
+            .citation = try std.fmt.allocPrint(arena, "MCR {s}", .{rule.number}),
+            .heading = rule.heading,
+            .code = "michigan-court-rules",
+            .body = rule.body,
+            .within = if (rule.chapter.len == 0) "Michigan Court Rules" else try std.fmt.allocPrint(arena, "Michigan Court Rules, {s} (updated {s})", .{ rule.chapter, rule.updated }),
+            .url = try std.fmt.allocPrint(arena, "{s}#page={d}", .{ court_rules_url, rule.page }),
+        }) catch |e| return sinkError(e);
+    }
+}
+
 pub const StatutesConnector = struct {
     gpa: Allocator,
     io: Io,
@@ -495,7 +521,7 @@ pub const StatutesConnector = struct {
             sub.sink.submit(.{
                 .connector = sub.self.name,
                 .source_id = s.id,
-                .source_dataset = if (std.mem.eql(u8, s.code, "us-code")) "United States Code" else "Michigan Compiled Laws",
+                .source_dataset = if (std.mem.eql(u8, s.code, "us-code")) "United States Code" else if (std.mem.eql(u8, s.code, "michigan-court-rules")) "Michigan Court Rules" else "Michigan Compiled Laws",
                 .canonical_url = s.url,
                 .title = try std.fmt.allocPrint(a, "{s}. {s}{s}", .{ s.citation, s.heading, if (s.repealed) " (repealed)" else "" }),
                 .text = try markdown(a, s),
@@ -520,7 +546,7 @@ pub const StatutesConnector = struct {
         var found: std.ArrayList([]const u8) = .empty;
         var it = root.iterate();
         while (it.next(self.io) catch return error.InvalidSource) |e| {
-            if (e.kind == .file and (std.mem.endsWith(u8, e.name, ".xml") or std.mem.endsWith(u8, e.name, ".zip"))) try found.append(a, try a.dupe(u8, e.name));
+            if (e.kind == .file and (std.mem.endsWith(u8, e.name, ".xml") or std.mem.endsWith(u8, e.name, ".zip") or std.mem.endsWith(u8, e.name, ".pdf"))) try found.append(a, try a.dupe(u8, e.name));
         }
         const files = try chooseFiles(a, found.items);
 
@@ -574,6 +600,15 @@ pub const StatutesConnector = struct {
                         error.BadFile => control.rejectAt(.unreadable, what),
                     };
                 }
+            } else if (std.mem.endsWith(u8, name, ".pdf")) {
+                _ = part_arena.reset(.free_all);
+                const pa = part_arena.allocator();
+                const full = try std.fmt.allocPrint(fa, "{s}/{s}", .{ self.path, name });
+                courtRules(pa, self.io, full, out) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Stopped => return .{ .interrupted = true, .checkpoint = done },
+                    error.BadFile => control.rejectAt(.unreadable, name),
+                };
             } else {
                 _ = part_arena.reset(.free_all);
                 const bytes = root.readFileAlloc(self.io, name, part_arena.allocator(), .limited(max_file_bytes)) catch |e| {

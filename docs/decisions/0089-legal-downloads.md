@@ -22,3 +22,11 @@ Publishers give no checksums for these files, so a file of the right size with w
 GovInfo and CourtListener (dksearch has no readers for them yet), and starting downloads from the administration pages.
 
 The admin panel offers the same collections (`[admin] download_dir`), as a background job: fetched only on a button press, with the publisher and terms beside it.
+
+## Added: the Michigan Court Rules (2026-12-26)
+
+The courts publish every chapter as one PDF at an address that stays, so there is no listing to read. It is read with
+`pdftotext -layout` (already used for PDFs): a rule's heading starts at the left margin after an empty line, its text is
+indented, and each page's footer names the chapter and its date. The first import of the September 2026 file gave 558
+rules, the number of headings in it. A change of the publisher's layout would break the reading, and a PDF in which no
+rule is found is rejected. The Michigan Rules of Evidence are a separate document and are not fetched.
