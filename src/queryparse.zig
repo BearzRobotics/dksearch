@@ -724,6 +724,32 @@ test "a canon is found however it is cited, and a bare c. is not one" {
         try std.testing.expect(try referenceAt(a, text) == null);
 }
 
+test "annotated editions, unpunctuated court rules and lists of sections are read" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "42 U.S.C.A. \u{a7} 1983", "42 U.S.C.S. \u{a7} 1983", "42 USCA 1983" }) |text|
+        try std.testing.expectEqualStrings("\"42 u s c 1983\"", (try statuteAt(a, text)).?[0]);
+    try std.testing.expect(std.mem.startsWith(u8, (try referenceAt(a, "Mich Ct R 2.116")).?.names, "\"mcr 2 116\""));
+    for ([_][]const u8{ "18 USC \u{a7}\u{a7} 241-242", "18 U.S.C. \u{a7}\u{a7} 241, 242", "18 U.S.C. \u{a7}\u{a7} 241 and 242" }) |text| {
+        const got = try quoteStatutes(a, text);
+        try std.testing.expectEqualStrings("(\"18 u s c 241\" OR \"18 u s c 242\")", got);
+    }
+    // One section, and what follows it is left as words.
+    try std.testing.expectEqualStrings("\"18 u s c 241\", 2 counts", try quoteStatutes(a, "18 U.S.C. \u{a7} 241, 2 counts"));
+}
+
+test "the Indigo Book's edition notes are not searched for" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "5 U.S.C.A. \u{a7} 572 (West 2021)", "5 U.S.C. \u{a7} 572 (LexisNexis current through July 22, 2021)", "5 U.S.C. \u{a7} 572 (2012 & Supp. I 2013)", "5 U.S.C. \u{a7} 572 (West)", "5 U.S.C. \u{a7} 572(a) (2021)" }) |text|
+        try std.testing.expectEqualStrings("\"5 u s c 572\"", try quoteStatutes(a, text));
+    try std.testing.expectEqualStrings("(\"21 u s c 301\" OR \"21 u s c 399i\")", try quoteStatutes(a, "21 U.S.C. \u{a7}\u{a7} 301-399i"));
+    // Words in parentheses that are not such a note stay.
+    try std.testing.expectEqualStrings("\"mcl 750 1\" (penalty)", try quoteStatutes(a, "MCL 750.1 (penalty)"));
+}
+
 test "a rule with a letter is not the rule without it" {
     var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer ar.deinit();
@@ -817,7 +843,11 @@ pub fn statuteAt(arena: Allocator, s: []const u8) Allocator.Error!?struct { []co
     const title = c.run(Scan.number);
     if (title.len == 0 or title.len > 2) return null;
     c.spaces();
-    if (!(c.lit("U.S. Code") or c.lit("US Code") or c.lit("U.S.C.") or c.lit("U.S.C") or c.lit("USC"))) return null;
+    // The annotated editions print the same sections under the same numbers. Longer spellings come first.
+    const codes = [_][]const u8{ "U.S. Code Annotated", "U.S. Code Service", "U.S. Code", "US Code", "U.S.C.A.", "U.S.C.S.", "U.S.C.", "U.S.C", "USCA ", "USCS ", "USC" };
+    for (codes) |word| {
+        if (c.lit(word)) break;
+    } else return null;
     c.spaces();
     const appendix = c.lit("App.");
     c.sign();
@@ -864,7 +894,7 @@ pub const Reference = struct {
 const Rules = struct { written: []const []const u8, names: []const []const u8 };
 
 const rule_sets = [_]Rules{
-    .{ .written = &.{ "Michigan Court Rules ", "Michigan Court Rule ", "Mich. Ct. R. ", "M.C.R. ", "MCR " }, .names = &.{ "mcr ", "michigan court rule " } },
+    .{ .written = &.{ "Michigan Court Rules ", "Michigan Court Rule ", "Mich. Ct. R. ", "Mich Ct R ", "M.C.R. ", "MCR " }, .names = &.{ "mcr ", "michigan court rule " } },
     .{ .written = &.{ "Michigan Rules of Evidence ", "Michigan Rule of Evidence ", "Mich. R. Evid. ", "M.R.E. ", "MRE " }, .names = &.{ "mre ", "mich r evid " } },
     .{ .written = &.{ "Federal Rules of Civil Procedure ", "Federal Rule of Civil Procedure ", "Fed. R. Civ. P. ", "F.R.C.P. ", "FRCP " }, .names = &.{ "fed r civ p ", "frcp ", "federal rule of civil procedure " } },
     .{ .written = &.{ "Federal Rules of Criminal Procedure ", "Federal Rule of Criminal Procedure ", "Fed. R. Crim. P. ", "FRCrP " }, .names = &.{ "fed r crim p ", "frcrp ", "federal rule of criminal procedure " } },
@@ -1053,6 +1083,65 @@ fn versusAt(text: []const u8, i: usize) ?usize {
 
 /// `text` with the statute citations outside quotes turned into phrases: their numbers would else be left out as very
 /// common words, and `§` is no word at all.
+/// How much of `s` is the note a citation ends with, saying which edition was read: `(2021)`, `(West 2021)`,
+/// `(LexisNexis current through July 22, 2021)`, `(2012 & Supp. I 2013)`, `(repealed 2015)`. It is no part of what is
+/// looked for. 0 if `s` does not start with one.
+fn editionNote(s: []const u8) usize {
+    var i: usize = 0;
+    while (i < s.len and s[i] == ' ') i += 1;
+    if (i >= s.len or s[i] != '(') return 0;
+    const end = std.mem.indexOfScalarPos(u8, s, i, ')') orelse return 0;
+    const inside = s[i + 1 .. end];
+    if (inside.len > 80) return 0;
+    for ([_][]const u8{ "West", "LexisNexis", "Lexis", "repealed ", "current through " }) |word| {
+        if (std.ascii.startsWithIgnoreCase(inside, word)) return end + 1;
+    }
+    if (inside.len >= 4 and (std.mem.startsWith(u8, inside, "19") or std.mem.startsWith(u8, inside, "20")) and
+        std.ascii.isDigit(inside[2]) and std.ascii.isDigit(inside[3]) and (inside.len == 4 or !std.ascii.isDigit(inside[4]))) return end + 1;
+    return 0;
+}
+
+/// `"18 u s c 241-242"` after `\u{a7}\u{a7}` is its two ends. A hyphen may also be part of a section's number (`2000e-2`,
+/// `1320a-7`): only two plain numbers, the second larger, are read as a range.
+fn rangeEnds(arena: Allocator, phrase: []const u8) Allocator.Error![]const u8 {
+    const inside = std.mem.trim(u8, phrase, "\"");
+    const at = std.mem.lastIndexOfScalar(u8, inside, ' ') orelse return phrase;
+    const number = inside[at + 1 ..];
+    const dash = std.mem.indexOfScalar(u8, number, '-') orelse return phrase;
+    const from = std.fmt.parseInt(u32, number[0..dash], 10) catch return phrase;
+    // The last may have a letter: `301-399i`.
+    const last = number[dash + 1 ..];
+    const digits = if (last.len > 1 and std.ascii.isLower(last[last.len - 1])) last[0 .. last.len - 1] else last;
+    const to = std.fmt.parseInt(u32, digits, 10) catch return phrase;
+    if (to <= from) return phrase;
+    return std.fmt.allocPrint(arena, "\"{s} {d}\" OR \"{s} {s}\"", .{ inside[0..at], from, inside[0..at], last });
+}
+
+/// The other sections of a list or range after `first`'s (`, 242`, `-242`, `and 243`): ` OR "..."` for each, and how
+/// much of `s` they take. A range gives its two ends. Only for the U.S. Code, whose numbers follow the title.
+fn moreSections(arena: Allocator, s: []const u8, first: []const u8) Allocator.Error!?struct { []const u8, usize } {
+    const at = std.mem.lastIndexOfScalar(u8, first, ' ') orelse return null;
+    if (std.mem.indexOf(u8, first, " u s c ") == null) return null;
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    var found: u32 = 0;
+    while (found < 6) : (found += 1) {
+        var j = i;
+        for ([_][]const u8{ ", and ", ", ", " and ", " to ", "-", "\u{2013}" }) |between| {
+            if (!std.mem.startsWith(u8, s[j..], between)) continue;
+            j += between.len;
+            break;
+        } else break;
+        const start = j;
+        while (j < s.len and std.ascii.isDigit(s[j])) j += 1;
+        while (j > start and j < s.len and std.ascii.isLower(s[j])) j += 1;
+        if (j == start or (j < s.len and std.ascii.isAlphanumeric(s[j]))) break;
+        try out.print(arena, " OR {s} {s}\"", .{ first[0..at], s[start..j] });
+        i = j;
+    }
+    return if (found == 0) null else .{ out.items, i };
+}
+
 fn quoteStatutes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var copied: usize = 0;
@@ -1064,8 +1153,16 @@ fn quoteStatutes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 
         var len: usize = 0;
         if (try statuteAt(arena, text[i..])) |f| {
             try out.appendSlice(arena, text[copied..i]);
-            try out.appendSlice(arena, f[0]);
             len = f[1];
+            // After `\u{a7}\u{a7}`, several sections: any of them is wanted.
+            const several = std.mem.indexOf(u8, text[i..][0..f[1]], "\u{a7}\u{a7}") != null;
+            const first = if (several) try rangeEnds(arena, f[0]) else f[0];
+            const more = if (several) try moreSections(arena, text[i + f[1] ..], f[0]) else null;
+            if (more != null or first.len != f[0].len) {
+                try out.print(arena, "({s}{s})", .{ first, if (more) |m| m[0] else "" });
+                if (more) |m| len += m[1];
+            } else try out.appendSlice(arena, f[0]);
+            len += editionNote(text[i + len ..]);
         } else if (try referenceAt(arena, text[i..])) |r| {
             try out.appendSlice(arena, text[copied..i]);
             try out.print(arena, "({s}", .{r.names});

@@ -895,7 +895,7 @@ The administration interface has the same on the *AI models* page: it says wheth
 
 **Search by meaning helps answers most.** Words cannot connect "can my boss fire me" with a law about an employer and a juror; meaning can. Set up `[embeddings]` (see SEMANTIC SEARCH), run `dksearch embed` once over the whole library, and again after imports. Without vectors, answers are found by words alone.
 
-**Citations.** A citation can be written the usual ways: `42 USC 1983`, `42 U.S. Code § 1983`, `MCL 750.1`, `Mich. Comp. Laws § 750.1`, `Michigan Compiled Laws 750.1`. In searches and questions `§`, `sec.` and `section` mean the same, as do `¶` and `paragraph`, `art.` and `article`, `cl.` and `clause`, and `v.`, `vs.` and `versus`.
+**Citations.** A citation can be written the usual ways: `42 USC 1983`, `42 U.S. Code § 1983`, `MCL 750.1`, `Mich. Comp. Laws § 750.1`, `Michigan Compiled Laws 750.1`. In searches and questions `§`, `sec.` and `section` mean the same, as do `¶` and `paragraph`, `art.` and `article`, `cl.` and `clause`, and `v.`, `vs.` and `versus`. The annotated editions (`U.S.C.A.`, `U.S.C.S.`) find the same section, a closing edition note such as `(West 2021)` is not searched for, and after `§§` a list or a range (`§§ 241, 242`, `§§ 301-399i`) finds either section named, without the ones in between.
 
 With `[answers] enabled = true` the search page offers *Also write an answer with the local AI model* and the API has `GET /api/v1/answer?q=QUESTION`.
 
