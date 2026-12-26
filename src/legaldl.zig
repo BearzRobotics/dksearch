@@ -1,0 +1,371 @@
+//! Fetching public legal collections from the people who publish them, when the owner asks (`dksearch download`,
+//! docs/decisions/0089). Nothing is bundled and nothing is fetched otherwise.
+//!
+//! What is here is what dksearch can read: the U.S. Code (`statutes`), the Michigan Compiled Laws (`statutes`) and the
+//! Caselaw Access Project (`caselaw`). A file is written under `NAME.part`, resumed if a run is stopped, checked and
+//! then renamed. A file that is already complete, by the size the server gives, is left alone.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+const build_options = @import("build_options");
+const connector = @import("connector.zig");
+const kiwix = @import("kiwix.zig");
+
+const have_http = build_options.crawler;
+const http = std.http;
+const cabundle = if (have_http) @import("connectors/crawl/cabundle.zig") else struct {};
+
+pub const Error = error{ NotAvailable, BadAddress, Network, Refused, Incomplete, NotTheFile, DiskFull, Io, Cancelled, OutOfMemory };
+
+pub const Collection = struct {
+    name: []const u8,
+    title: []const u8,
+    publisher: []const u8,
+    /// The terms, as the publisher states them. Shown before anything is fetched.
+    licence: []const u8,
+    /// The kind of source that reads what is fetched, and the folder under `--dir` it goes in.
+    kind: []const u8,
+    folder: []const u8,
+    /// The listing that says which files exist.
+    listing: []const u8,
+    /// The shortest time between two requests, where the publisher asks for one.
+    pause_ms: u32 = 250,
+};
+
+pub const collections = [_]Collection{
+    .{
+        .name = "uscode",
+        .title = "United States Code (all titles, USLM XML)",
+        .publisher = "Office of the Law Revision Counsel, U.S. House of Representatives",
+        .licence = "A work of the U.S. government: not subject to copyright in the United States (17 U.S.C. § 105).",
+        .kind = "statutes",
+        .folder = "uscode",
+        .listing = "https://uscode.house.gov/download.html",
+    },
+    .{
+        .name = "michigan-laws",
+        .title = "Michigan Compiled Laws (XML, one file a chapter)",
+        .publisher = "Michigan Legislature",
+        .licence = "Published by the Legislature, which asks automated readers for at most one request a second. Its site carries its own notices; read them before republishing.",
+        .kind = "statutes",
+        .folder = "michigan-laws",
+        .listing = "https://legislature.mi.gov/documents/mcl/",
+        .pause_ms = 1100,
+    },
+    .{
+        .name = "caselaw",
+        .title = "Caselaw Access Project (court decisions, by reporter)",
+        .publisher = "Library Innovation Lab, Harvard Law School",
+        .licence = "Published for free use at static.case.law; see the terms there.",
+        .kind = "caselaw",
+        .folder = "caselaw",
+        .listing = "https://static.case.law/",
+    },
+};
+
+pub fn find(name: []const u8) ?Collection {
+    for (collections) |c| if (std.mem.eql(u8, c.name, name)) return c;
+    return null;
+}
+
+pub const Item = struct {
+    url: []const u8,
+    /// Where it goes, under the collection's folder.
+    path: []const u8,
+};
+
+/// The addresses of the links of an HTML page, as written (`href="..."` or `href='...'`).
+pub fn links(arena: Allocator, html: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var at: usize = 0;
+    while (std.ascii.findIgnoreCasePos(html, at, "href=")) |i| {
+        at = i + "href=".len;
+        if (at >= html.len or (html[at] != '"' and html[at] != '\'')) continue;
+        const end = std.mem.indexOfScalarPos(u8, html, at + 1, html[at]) orelse break;
+        try out.append(arena, html[at + 1 .. end]);
+        at = end + 1;
+    }
+    return out.items;
+}
+
+/// `link` as written on the page at `base`, made absolute.
+fn absolute(arena: Allocator, base: []const u8, link: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOf(u8, link, "://") != null) return link;
+    const scheme = (std.mem.indexOf(u8, base, "://") orelse return link) + 3;
+    const host = std.mem.indexOfScalarPos(u8, base, scheme, '/') orelse base.len;
+    if (std.mem.startsWith(u8, link, "/")) return std.fmt.allocPrint(arena, "{s}{s}", .{ base[0..host], link });
+    const last = std.mem.lastIndexOfScalar(u8, base, '/') orelse base.len;
+    if (last < host) return std.fmt.allocPrint(arena, "{s}/{s}", .{ base, link });
+    return std.fmt.allocPrint(arena, "{s}{s}", .{ base[0 .. last + 1], link });
+}
+
+/// A name from a link that is safe as a file name: percent-decoded, one path part, no hidden or parent names.
+fn fileName(arena: Allocator, url: []const u8) Allocator.Error!?[]const u8 {
+    const slash = std.mem.lastIndexOfScalar(u8, url, '/') orelse return null;
+    const name = std.Uri.percentDecodeInPlace(try arena.dupe(u8, url[slash + 1 ..]));
+    if (name.len == 0 or name.len > 200 or name[0] == '.') return null;
+    for (name) |c| if (c < 0x20 or c == '/' or c == '\\') return null;
+    return name;
+}
+
+/// The one zip of the whole U.S. Code that the download page offers.
+pub fn uscodeItems(arena: Allocator, base: []const u8, html: []const u8) Allocator.Error![]const Item {
+    for (try links(arena, html)) |link| {
+        if (std.mem.indexOf(u8, link, "xml_uscAll@") == null or !std.mem.endsWith(u8, link, ".zip")) continue;
+        const url = try absolute(arena, base, link);
+        const name = (try fileName(arena, url)) orelse continue;
+        const out = try arena.alloc(Item, 1);
+        out[0] = .{ .url = url, .path = name };
+        return out;
+    }
+    return &.{};
+}
+
+/// The chapter files directly in the Michigan directory (not its yearly archive).
+pub fn michiganItems(arena: Allocator, base: []const u8, html: []const u8) Allocator.Error![]const Item {
+    var out: std.ArrayList(Item) = .empty;
+    for (try links(arena, html)) |link| {
+        if (!std.ascii.endsWithIgnoreCase(link, ".xml")) continue;
+        const url = try absolute(arena, base, link);
+        if (!std.mem.startsWith(u8, url, base) or std.mem.indexOfScalar(u8, url[base.len..], '/') != null) continue;
+        const name = (try fileName(arena, url)) orelse continue;
+        try out.append(arena, .{ .url = url, .path = name });
+    }
+    return out.items;
+}
+
+/// The volume zips and metadata of one reporter, from its listing.
+pub fn reporterItems(arena: Allocator, base: []const u8, slug: []const u8, html: []const u8) Allocator.Error![]const Item {
+    var out: std.ArrayList(Item) = .empty;
+    for (try links(arena, html)) |link| {
+        const url = try absolute(arena, base, link);
+        if (!std.mem.startsWith(u8, url, base) or std.mem.indexOfScalar(u8, url[base.len..], '/') != null) continue;
+        const name = (try fileName(arena, url)) orelse continue;
+        // The page scans (.pdf, .tar) are many times larger and are not read.
+        if (!std.mem.endsWith(u8, name, ".zip") and !std.mem.endsWith(u8, name, "Metadata.json")) continue;
+        try out.append(arena, .{ .url = url, .path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ slug, name }) });
+    }
+    return out.items;
+}
+
+pub fn validReporter(slug: []const u8) bool {
+    if (slug.len == 0 or slug.len > 40) return false;
+    for (slug) |c| if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and c != '-') return false;
+    return true;
+}
+
+pub const Options = struct {
+    user_agent: []const u8 = "dksearch-legal-download/0.1",
+    /// Only for tests against a local server.
+    allow_http: bool = false,
+};
+
+fn schemeOk(url: []const u8, options: Options) bool {
+    return std.mem.startsWith(u8, url, "https://") or (options.allow_http and std.mem.startsWith(u8, url, "http://"));
+}
+
+/// The files of `collection` (for case law, those of `reporters`). `listing` replaces the collection's own address in
+/// tests.
+pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, listing: []const u8, reporters: []const []const u8, options: Options) Error![]const Item {
+    const page = struct {
+        fn get(g: Allocator, i: Io, a: Allocator, url: []const u8, o: Options) Error![]const u8 {
+            return kiwix.fetchText(g, i, a, url, 8 * 1024 * 1024, .{ .user_agent = o.user_agent, .allow_http = o.allow_http }) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Refused => error.Refused,
+                else => error.Network,
+            };
+        }
+    }.get;
+    if (std.mem.eql(u8, collection.name, "uscode")) return uscodeItems(arena, listing, try page(gpa, io, arena, listing, options));
+    if (std.mem.eql(u8, collection.name, "michigan-laws")) return michiganItems(arena, listing, try page(gpa, io, arena, listing, options));
+    var out: std.ArrayList(Item) = .empty;
+    for (reporters) |slug| {
+        if (!validReporter(slug)) return error.BadAddress;
+        const url = try std.fmt.allocPrint(arena, "{s}{s}/", .{ listing, slug });
+        const found = try reporterItems(arena, url, slug, try page(gpa, io, arena, url, options));
+        try out.appendSlice(arena, found);
+        io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return error.Cancelled;
+    }
+    return out.items;
+}
+
+pub const Outcome = enum { fetched, resumed, already_here };
+
+/// Fetches one item into `dir`. See the module comment for what "already here" means.
+pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const u8, control: *connector.Control, options: Options) Error!Outcome {
+    if (!have_http) return error.NotAvailable;
+    if (!schemeOk(item.url, options)) return error.BadAddress;
+    const cwd = Io.Dir.cwd();
+    const final = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, item.path });
+    const part = try std.fmt.allocPrint(arena, "{s}.part", .{final});
+    if (std.fs.path.dirname(final)) |parent| cwd.createDirPath(io, parent) catch return error.Io;
+
+    var client: http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    cabundle.load(&client.ca_bundle, gpa, io, .builtin) catch return error.Network;
+    client.now = Io.Clock.real.now(io);
+    const uri = std.Uri.parse(item.url) catch return error.BadAddress;
+
+    if (cwd.statFile(io, final, .{})) |st| {
+        // Complete already, if the size is the server's.
+        var request = client.request(.HEAD, uri, .{ .redirect_behavior = .unhandled, .keep_alive = false, .headers = .{ .user_agent = .{ .override = options.user_agent } } }) catch return error.Network;
+        defer request.deinit();
+        request.sendBodiless() catch return error.Network;
+        var none: [0]u8 = undefined;
+        const response = request.receiveHead(&none) catch return error.Network;
+        if (response.head.status != .ok) return error.Refused;
+        if (response.head.content_length) |n| if (n == st.size) return .already_here;
+    } else |_| {}
+
+    var file = cwd.createFile(io, part, .{ .truncate = false, .read = true }) catch return error.Io;
+    defer file.close(io);
+    var have = file.length(io) catch return error.Io;
+    // A zip is named for its release, so its bytes do not change. Any other file may have been published again under
+    // the same name, and its new end must not be joined to the old beginning.
+    if (have > 0 and !std.mem.endsWith(u8, item.path, ".zip")) {
+        file.setLength(io, 0) catch return error.Io;
+        have = 0;
+    }
+    var range_buf: [48]u8 = undefined;
+    var extra_buf: [1]http.Header = undefined;
+    const extra: []const http.Header = if (have > 0) blk: {
+        extra_buf[0] = .{ .name = "range", .value = std.fmt.bufPrint(&range_buf, "bytes={d}-", .{have}) catch unreachable };
+        break :blk &extra_buf;
+    } else &.{};
+    var request = client.request(.GET, uri, .{
+        .redirect_behavior = .unhandled,
+        .keep_alive = false,
+        .headers = .{ .user_agent = .{ .override = options.user_agent }, .accept_encoding = .{ .override = "identity" } },
+        .extra_headers = extra,
+    }) catch return error.Network;
+    defer request.deinit();
+    request.sendBodiless() catch return error.Network;
+    var none: [0]u8 = undefined;
+    var response = request.receiveHead(&none) catch return error.Network;
+    const status: u16 = @backingInt(response.head.status);
+    if (status == 416) {
+        // The partial file does not fit the file as it is now: the next run starts over.
+        cwd.deleteFile(io, part) catch {};
+        return error.Incomplete;
+    }
+    if (status != 200 and status != 206) return error.Refused;
+    const resumed = status == 206 and have > 0;
+    if (status == 200 and have > 0) {
+        file.setLength(io, 0) catch return error.Io;
+        have = 0;
+    }
+    const total: ?u64 = if (response.head.content_length) |n| have + n else null;
+    if (total) |t| if (kiwix.freeBytes(dir)) |free| if (free < (t - have) + kiwix.free_margin) return error.DiskFull;
+
+    var transfer: [64]u8 = undefined;
+    const body = response.reader(&transfer);
+    var chunk: [64 * 1024]u8 = undefined;
+    var done = have;
+    control.setProgress(done, total orelse 0);
+    while (true) {
+        if (control.isCancelled()) return error.Cancelled;
+        const n = body.readSliceShort(&chunk) catch return error.Network;
+        if (n == 0) break;
+        file.writePositionalAll(io, chunk[0..n], done) catch return error.Io;
+        done += n;
+        control.setProgress(done, total orelse 0);
+    }
+    if (total) |t| if (done != t) return error.Incomplete;
+    if (!looksRight(io, file, done, item.path)) {
+        cwd.deleteFile(io, part) catch {};
+        return error.NotTheFile;
+    }
+    cwd.rename(part, cwd, final, io) catch return error.Io;
+    return if (resumed) .resumed else .fetched;
+}
+
+/// A zip must have its closing record, and nothing may be a web page sent in place of a file.
+fn looksRight(io: Io, file: Io.File, size: u64, path: []const u8) bool {
+    if (size == 0) return false;
+    var head: [64]u8 = undefined;
+    var bufs = [_][]u8{&head};
+    const n = file.readPositional(io, &bufs, 0) catch return false;
+    const start = std.mem.trimStart(u8, head[0..n], " \r\n\t");
+    if (std.ascii.startsWithIgnoreCase(start, "<!doctype html") or std.ascii.startsWithIgnoreCase(start, "<html")) return false;
+    if (!std.mem.endsWith(u8, path, ".zip")) return true;
+    var tail: [66 * 1024]u8 = undefined;
+    const want: usize = @intCast(@min(size, tail.len));
+    var got: usize = 0;
+    while (got < want) {
+        var part = [_][]u8{tail[got..want]};
+        const r = file.readPositional(io, &part, size - want + got) catch return false;
+        if (r == 0) return false;
+        got += r;
+    }
+    return std.mem.indexOf(u8, tail[0..want], "PK\x05\x06") != null;
+}
+
+const testing = std.testing;
+const nettest = @import("connectors/nettest.zig");
+
+test "the listings give the files that are read, and no others" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const us = try uscodeItems(a, "https://uscode.house.gov/download.html",
+        \\<a href="download/releasepoints/us/pl/119/1/xml_usc18@119-1.zip">18</a>
+        \\<a href="download/releasepoints/us/pl/119/1/xml_uscAll@119-1.zip">All</a>
+    );
+    try testing.expectEqual(@as(usize, 1), us.len);
+    try testing.expectEqualStrings("https://uscode.house.gov/download/releasepoints/us/pl/119/1/xml_uscAll@119-1.zip", us[0].url);
+    try testing.expectEqualStrings("xml_uscAll@119-1.zip", us[0].path);
+    const mi = try michiganItems(a, "https://l.example/documents/mcl/",
+        \\<A HREF="/documents/">[To Parent Directory]</A><A HREF="/documents/mcl/archive/">archive</A>
+        \\<A HREF="/documents/mcl/CAUTION.tif">x</A><A HREF="/documents/mcl/Chapter%201.xml">Chapter 1.xml</A>
+        \\<A HREF="/documents/mcl/archive/2020.xml">old</A><A HREF="/documents/mcl/%2e%2e%2fetc.xml">bad</A>
+    );
+    try testing.expectEqual(@as(usize, 1), mi.len);
+    try testing.expectEqualStrings("Chapter 1.xml", mi[0].path);
+    const cap = try reporterItems(a, "https://c.example/mich/", "mich",
+        \\<a href='https://c.example/'>Home</a><a href='https://c.example/mich/1.zip'>1</a><a href='https://c.example/mich/1.pdf'>p</a>
+        \\<a href='https://c.example/mich/CasesMetadata.json'>m</a><a href='https://elsewhere.example/mich/2.zip'>no</a>
+    );
+    try testing.expectEqual(@as(usize, 2), cap.len);
+    try testing.expectEqualStrings("mich/1.zip", cap[0].path);
+    try testing.expect(validReporter("mich-app") and !validReporter("../x") and !validReporter(""));
+    for (collections) |c| try testing.expect(c.licence.len > 0 and std.mem.startsWith(u8, c.listing, "https://"));
+}
+
+test "a file is fetched, left alone when whole, resumed when partly there, and a web page is refused" {
+    if (!have_http) return error.SkipZigTest;
+    var srv: nettest.TestServer = undefined;
+    try srv.start(&.{
+        .{ .path = "/a.xml", .content_type = "text/xml", .body = "<law>0123456789</law>", .ranges = true },
+        .{ .path = "/r.zip", .content_type = "application/zip", .body = "0123456789PK\x05\x06", .ranges = true },
+        .{ .path = "/page.xml", .body = "<!DOCTYPE html><p>Not found</p>" },
+    });
+    defer srv.stop();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var ub: [64]u8 = undefined;
+    const item: Item = .{ .url = try a.dupe(u8, srv.url(&ub, "/a.xml")), .path = "sub/a.xml" };
+    var control: connector.Control = .{};
+    const options: Options = .{ .allow_http = true };
+    try testing.expectEqual(Outcome.fetched, try fetch(testing.allocator, testing.io, a, item, dir, &control, options));
+    try testing.expectEqual(Outcome.already_here, try fetch(testing.allocator, testing.io, a, item, dir, &control, options));
+    // A run that was stopped part of the way.
+    try tmp.dir.deleteFile(testing.io, "sub/a.xml");
+    // An XML file may have been published again since, so it is fetched from the start.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "sub/a.xml.part", .data = "<old>01" });
+    try testing.expectEqual(Outcome.fetched, try fetch(testing.allocator, testing.io, a, item, dir, &control, options));
+    try testing.expectEqualStrings("<law>0123456789</law>", try tmp.dir.readFileAlloc(testing.io, "sub/a.xml", a, .limited(100)));
+    var ub3: [64]u8 = undefined;
+    const zip: Item = .{ .url = try a.dupe(u8, srv.url(&ub3, "/r.zip")), .path = "r.zip" };
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "r.zip.part", .data = "01234" });
+    try testing.expectEqual(Outcome.resumed, try fetch(testing.allocator, testing.io, a, zip, dir, &control, options));
+    try testing.expectEqualStrings("0123456789PK\x05\x06", try tmp.dir.readFileAlloc(testing.io, "r.zip", a, .limited(100)));
+    var ub2: [64]u8 = undefined;
+    const page: Item = .{ .url = srv.url(&ub2, "/page.xml"), .path = "page.xml" };
+    try testing.expectError(error.NotTheFile, fetch(testing.allocator, testing.io, a, page, dir, &control, options));
+    try testing.expectError(error.BadAddress, fetch(testing.allocator, testing.io, a, item, dir, &control, .{}));
+}

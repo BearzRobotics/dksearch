@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Tests of the std.Io.Reader / std.Io.Writer boundary: short reads, readers
 //! that fail part-way, tiny reader buffers, and writers that fail part-way.
 
@@ -208,4 +209,164 @@ test "deeply nested input does not overflow the stack" {
     const got = try doc.toHtmlAlloc(gpa);
     defer gpa.free(got);
     try testing.expect(got.len > depth);
+}
+
+fn countKind(root: *md.Node, kind: md.Kind) usize {
+    var n: usize = 0;
+    var walker = md.Walker.init(root);
+    while (walker.next()) |ev| {
+        if (ev.entering and ev.node.kind == kind) n += 1;
+    }
+    return n;
+}
+
+test "padding short table rows is limited for the whole document" {
+    const gpa = testing.allocator;
+    // Two tables of four columns; each short row is padded with three cells.
+    const table = "|a|b|c|d|\n|-|-|-|-|\n1\n2\n3\n";
+    const src = table ++ "\n" ++ table;
+    for ([_]struct { usize, usize }{ .{ 18, 8 }, .{ 17, 7 }, .{ 9, 5 }, .{ 0, 2 } }) |case| {
+        var doc = try md.Document.parse(gpa, src, .{ .extensions = md.Extensions.gfm, .max_padded_cells = case[0] });
+        defer doc.deinit();
+        try testing.expectEqual(@as(usize, 2), countKind(doc.root, .table));
+        try testing.expectEqual(case[1], countKind(doc.root, .table_row));
+    }
+    // Full rows use none of the budget.
+    var doc = try md.Document.parse(gpa, "|a|b|\n|-|-|\n|1|2|\n|3|4|\n", .{ .extensions = md.Extensions.gfm, .max_padded_cells = 0 });
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 3), countKind(doc.root, .table_row));
+}
+
+test "a wide table with many short rows stays within the default budget" {
+    const gpa = testing.allocator;
+    const n = 4000;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try out.append(gpa, '|');
+    for (0..n) |_| try out.appendSlice(gpa, "a|");
+    try out.appendSlice(gpa, "\n|");
+    for (0..n) |_| try out.appendSlice(gpa, "-|");
+    try out.append(gpa, '\n');
+    for (0..n) |_| try out.appendSlice(gpa, "b\n");
+    const src = out.items;
+    var doc = try md.Document.parse(gpa, src, .{ .extensions = md.Extensions.gfm });
+    defer doc.deinit();
+    try testing.expect(countKind(doc.root, .table_cell) <= (md.Options{}).max_padded_cells + 2 * n + (512 * 1024 / n + 1));
+}
+
+test "reference expansion is limited" {
+    const gpa = testing.allocator;
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(gpa);
+    try src.appendSlice(gpa, "[a]: /");
+    try src.appendNTimes(gpa, 'u', 40_000);
+    try src.appendSlice(gpa, "\n\n");
+    for (0..2000) |_| try src.appendSlice(gpa, "[a] ");
+    var doc = try md.Document.parse(gpa, src.items, .{});
+    defer doc.deinit();
+    // Budget: 100,000 bytes, so two uses of a 40,001 byte destination.
+    try testing.expectEqual(@as(usize, 2), countKind(doc.root, .link));
+}
+
+test "ordinary use of references stays within the budget" {
+    const gpa = testing.allocator;
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(gpa);
+    try src.appendSlice(gpa, "[a]: https://example.com/a/page \"Title\"\n\n");
+    for (0..2000) |_| try src.appendSlice(gpa, "[a] ");
+    var doc = try md.Document.parse(gpa, src.items, .{});
+    defer doc.deinit();
+    try testing.expectEqual(@as(usize, 2000), countKind(doc.root, .link));
+}
+
+test "the number of nodes is limited" {
+    const gpa = testing.allocator;
+    // One node of each way of making them: blocks, inlines, cells, autolinks.
+    const src = "- *a* www.b.com\n\n| c |\n| - |\n| d |\n\nT\n: e\n";
+    var doc = try md.Document.parse(gpa, src, .{ .extensions = md.Extensions.all });
+    var count: usize = 0;
+    var walker = md.Walker.init(doc.root);
+    while (walker.next()) |ev| {
+        if (ev.entering) count += 1;
+    }
+    doc.deinit();
+    // The parser also makes nodes that it removes again, so the exact
+    // threshold lies at or above the size of the finished tree.
+    var needed: usize = 1;
+    while (needed < 10 * count) : (needed += 1) {
+        var d = md.Document.parse(gpa, src, .{ .extensions = md.Extensions.all, .max_nodes = needed }) catch |e| {
+            try testing.expectEqual(error.InputTooLarge, e);
+            continue;
+        };
+        d.deinit();
+        break;
+    }
+    try testing.expect(needed >= count and needed < 10 * count);
+}
+
+fn expectParse(src: []const u8, options: md.Options, want: ?md.ParseError) !void {
+    var doc = md.Document.parse(testing.allocator, src, options) catch |e| {
+        const wanted = want orelse return e;
+        if (wanted != e) return error.WrongError;
+        return;
+    };
+    doc.deinit();
+    try testing.expectEqual(@as(?md.ParseError, null), want);
+}
+
+test "the limits are inclusive and exact" {
+    for ([_][]const u8{ "abc", "abc\n", "abc\r", "abc\r\n", "ab\nc", "\n\n\n" }) |src| {
+        try expectParse(src, .{ .max_bytes = src.len }, null);
+        try expectParse(src, .{ .max_bytes = src.len - 1 }, error.InputTooLarge);
+    }
+    for ([_][]const u8{ "abc", "abc\n", "abc\r\n", "abc\rabc\r", "a\nabc\nab" }) |src| {
+        try expectParse(src, .{ .max_line_bytes = 3 }, null);
+        try expectParse(src, .{ .max_line_bytes = 2 }, error.LineTooLong);
+    }
+    try expectParse("", .{ .max_bytes = 0, .max_line_bytes = 0 }, null);
+}
+
+test "CRLF split across reads is one line ending" {
+    const gpa = testing.allocator;
+    const src = "a\r\nb\r\n\r\nc";
+    for ([_]usize{ 1, 2, 3 }) |chunk| {
+        var tr: TrickleReader = undefined;
+        tr.setup(src, chunk, chunk, null);
+        var doc = try md.Document.parseReader(gpa, &tr.interface, .{});
+        defer doc.deinit();
+        const got = try doc.toHtmlAlloc(gpa);
+        defer gpa.free(got);
+        try testing.expectEqualStrings("<p>a\nb</p>\n<p>c</p>\n", got);
+    }
+}
+
+test "a byte order mark is skipped at the start only" {
+    const gpa = testing.allocator;
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "\u{feff}# Hi\n", "<h1>Hi</h1>\n" },
+        .{ "\u{feff}---\na: 1\n---\n# Hi\n", "<h1>Hi</h1>\n" },
+        .{ "\u{feff}", "" },
+        .{ "a\n\u{feff}b\n", "<p>a\n\u{feff}b</p>\n" },
+    }) |case| {
+        var doc = try md.Document.parse(gpa, case[0], .{ .extensions = md.Extensions.all });
+        defer doc.deinit();
+        const got = try doc.toHtmlAlloc(gpa);
+        defer gpa.free(got);
+        try testing.expectEqualStrings(case[1], got);
+    }
+}
+
+/// Parses and renders everything once, for the allocation failure test.
+fn everything(gpa: std.mem.Allocator) !void {
+    const src = "---\na: 1\n---\n# T *e* [l][r] &amp; <b> www.a.com a@b.com ~~s~~\n\n> - [x] q[^1]\n\n" ++
+        "| a | \\| |\n|:-|-:|\n| `c|` | ![i](u \"t\") |\n\nterm\n: def\n\n```z\ncode\n```\n\n[r]: /u 't'\n[^1]: note[^1]\n";
+    var doc = try md.Document.parse(gpa, src, .{ .extensions = md.Extensions.all });
+    defer doc.deinit();
+    gpa.free(try doc.toHtmlAlloc(gpa));
+    gpa.free(try doc.toTextAlloc(gpa, .{ .width = 30, .color = true }));
+    gpa.free(try doc.toMarkdownAlloc(gpa));
+}
+
+test "every allocation may fail without a leak or a crash" {
+    try testing.checkAllAllocationFailures(testing.allocator, everything, .{});
 }

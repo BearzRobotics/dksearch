@@ -406,6 +406,8 @@ pub fn sanitize(arena: Allocator, html: []const u8, w: *Io.Writer, options: Opti
             if (kept) {
                 try w.writeAll("<img");
                 try w.writeAll(tmp.written());
+                // A converted book can have hundreds of pictures: ours are fetched as the reader reaches them.
+                if (std.mem.indexOf(u8, tmp.written(), " src=\"/doc/") != null) try w.writeAll(" loading=\"lazy\"");
                 try w.writeAll(">");
             } else {
                 const alt = try altOf(arena, tag);

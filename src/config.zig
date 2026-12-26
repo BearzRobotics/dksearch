@@ -125,6 +125,8 @@ pub const AdminOptions = struct {
     backup_dir: ?[]const u8 = null,
     /// A folder the interface may download ZIM files from the Kiwix library into. Null: downloads are off.
     zim_dir: ?[]const u8 = null,
+    /// A folder the interface may fetch legal collections into (`dksearch download` from the browser). Null: off.
+    download_dir: ?[]const u8 = null,
 };
 
 /// An integer setting of a listener: its key, range, and where it lives.
@@ -271,6 +273,8 @@ pub const SearchSettings = struct {
     /// A collection the search page searches when the visitor has not picked any source (the page offers "search
     /// everything"). Null: everything.
     default_collection: ?[]const u8 = null,
+    /// A translation service for web results: its address with `{url}` where the page's address goes. Null: no link.
+    translate_url: ?[]const u8 = null,
     stop_words_file: ?[]const u8 = null,
     synonyms_file: ?[]const u8 = null,
     /// "advanced": the query language (OR, NOT, grouping, prefix*, word~, "a b"~5, +, -);
@@ -309,6 +313,9 @@ pub const Access = struct {
     cookie_secure: bool = false,
     /// How long a login with the owner password lasts (days).
     owner_login_days: u32 = 30,
+    /// How many searches a minute, from visitors without a key, may ask a model server, another node or the web
+    /// (all of them together). 0: no limit.
+    anonymous_costly_per_minute: u32 = 60,
 };
 
 /// Another dksearch node this one may ask (federated search). Configured by the operator, never discovered.
@@ -365,6 +372,11 @@ pub const Answers = struct {
     timeout_s: u32 = 120,
     /// Most answers this server makes a minute, all visitors together.
     max_per_minute: u32 = 10,
+    /// Offer a translation of a document on its page, made by `model`.
+    translate: bool = false,
+    translate_language: []const u8 = "English",
+    /// Keep the signed-in owner's conversations on disk (`data_dir/chats/`).
+    save_chats: bool = false,
 };
 
 /// Domain lists (`[filters]`): domains never shown and domains ranked lower, from the entries and the files named.
@@ -396,6 +408,25 @@ pub const Images = struct {
     thumbnail_px: u32 = 320,
     thumbnail_quality: u32 = 75,
     thumbnail_cache_mb: u32 = 1024,
+};
+
+/// The server's own look (`[branding]`). Empty values keep the built-in one.
+pub const Branding = struct {
+    name: []const u8 = "",
+    footer: []const u8 = "",
+    /// Picture files (PNG, SVG, ICO, JPEG, GIF or WebP, at most 1 MiB), read when the server starts.
+    logo: []const u8 = "",
+    favicon: []const u8 = "",
+    /// `auto` follows the visitor's system (light or dark).
+    theme: Theme = .auto,
+    /// Colours as `#rgb` or `#rrggbb`, replacing the theme's.
+    accent: []const u8 = "",
+    background: []const u8 = "",
+    text: []const u8 = "",
+    /// Extra style rules, added after everything else.
+    css_file: []const u8 = "",
+
+    pub const Theme = enum { auto, light, dark, sepia, contrast };
 };
 
 /// Safe search (`[safe_search]`): when `enabled`, the ban lists are added to the blocklist for everyone.
@@ -484,6 +515,7 @@ pub const Config = struct {
     fallback: Fallback = .{},
     filters: Filters = .{},
     safe_search: SafeSearch = .{},
+    branding: Branding = .{},
     /// `[server] public_mode`: refuse to start with a configuration that gives the public more than intended.
     public_mode: bool = false,
     images: Images = .{},
@@ -503,11 +535,11 @@ const server_keys = [_][]const u8{
     "max_requests_per_connection", "shutdown_grace_ms",
     "access_log",
 };
-const admin_keys = server_keys ++ [_][]const u8{ "secrets_file", "session_idle_minutes", "session_max_hours", "cookie_secure", "actions", "backup_dir", "zim_dir" };
+const admin_keys = server_keys ++ [_][]const u8{ "secrets_file", "session_idle_minutes", "session_max_hours", "cookie_secure", "actions", "backup_dir", "zim_dir", "download_dir" };
 const storage_keys = [_][]const u8{"data_dir"};
 const index_keys = [_][]const u8{"tokenizer"};
-const search_keys = [_][]const u8{ "common_word_percent", "word_forms", "fuzzy", "title_weight", "body_weight", "recency_boost", "tag_boost", "recency_half_life_days", "stop_words_file", "synonyms_file", "chunk_index_min_kb", "retrieve_cache_mb", "per_domain", "trusted_first", "trusted_min_boost", "peer_cache_seconds", "default_collection", "query_syntax", "query_timeout_ms", "regex", "regex_max_pattern", "regex_max_candidates", "regex_budget_ms", "regex_max_steps", "regex_concurrency" };
-const top_keys = [_][]const u8{ "server", "admin", "storage", "index", "search", "source", "collection", "access", "node", "peer", "docserver", "embeddings", "fallback", "ollama", "answers", "filters", "safe_search", "images" };
+const search_keys = [_][]const u8{ "common_word_percent", "word_forms", "fuzzy", "title_weight", "body_weight", "recency_boost", "tag_boost", "recency_half_life_days", "stop_words_file", "synonyms_file", "chunk_index_min_kb", "retrieve_cache_mb", "per_domain", "trusted_first", "trusted_min_boost", "peer_cache_seconds", "default_collection", "translate_url", "query_syntax", "query_timeout_ms", "regex", "regex_max_pattern", "regex_max_candidates", "regex_budget_ms", "regex_max_steps", "regex_concurrency" };
+const top_keys = [_][]const u8{ "server", "admin", "storage", "index", "search", "source", "collection", "access", "node", "peer", "docserver", "embeddings", "fallback", "ollama", "answers", "filters", "safe_search", "images", "branding" };
 
 /// Parses and validates configuration text. `source_name` is only used in
 /// diagnostics (normally the file path).
@@ -577,6 +609,13 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
                 return error.InvalidValue;
             }
             cfg.admin_options.zim_dir = try a.dupe(u8, zd);
+        }
+        if (try str(src, "admin", t, "download_dir", diag)) |dd| {
+            if (dd.len == 0) {
+                diag.set(src, "admin.download_dir", "must not be empty (omit the key to turn these downloads off)", .{});
+                return error.InvalidValue;
+            }
+            cfg.admin_options.download_dir = try a.dupe(u8, dd);
         }
         if (try str(src, "admin", t, "secrets_file", diag)) |s| {
             if (s.len == 0) {
@@ -649,6 +688,13 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
             }
         }
         if (try str(src, "search", t, "default_collection", diag)) |v| cfg.search.default_collection = try a.dupe(u8, v);
+        if (try str(src, "search", t, "translate_url", diag)) |v| {
+            if (!std.mem.startsWith(u8, v, "https://") or std.mem.indexOf(u8, v, "{url}") == null) {
+                diag.set(src, "search.translate_url", "must start with https:// and contain {{url}}", .{});
+                return error.InvalidValue;
+            }
+            cfg.search.translate_url = try a.dupe(u8, v);
+        }
         if (try intIn(src, "search", t, "chunk_index_min_kb", 0, 1024 * 1024, diag)) |n| cfg.search.chunk_index_min_kb = @intCast(n);
         if (try intIn(src, "search", t, "retrieve_cache_mb", 0, 65536, diag)) |n| cfg.search.retrieve_cache_mb = @intCast(n);
         if (try intIn(src, "search", t, "per_domain", 0, 50, diag)) |n| cfg.search.per_domain = @intCast(n);
@@ -696,6 +742,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
     cfg.filters = try readFilters(a, src, root, diag);
     cfg.safe_search = try readSafeSearch(a, src, root, diag);
     cfg.images = try readImages(a, src, root, diag);
+    cfg.branding = try readBranding(a, src, root, diag);
     // A crawl that reaches Tor needs a ban list: crawling onion sites with none is a choice that must be written down.
     {
         // Only the blocklist counts: the safe-search list can be turned off by whoever unlocks it.
@@ -713,7 +760,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
         cfg.ollama = .{ .url = try baseAddress(a, src, "ollama.url", try reqStr(src, "ollama", t, "url", diag), diag) };
     }
     if (try subTable(src, root, "answers", diag)) |t| {
-        try checkKeys(src, "answers", t, &[_][]const u8{ "enabled", "model", "passages", "max_chars", "timeout_seconds", "max_per_minute" }, diag);
+        try checkKeys(src, "answers", t, &[_][]const u8{ "enabled", "model", "passages", "max_chars", "timeout_seconds", "max_per_minute", "translate", "translate_language", "save_chats" }, diag);
         if (try optBool(src, "answers", t, "enabled", diag)) |b| cfg.answers.enabled = b;
         if (try str(src, "answers", t, "model", diag)) |m| {
             if (!ollama_mod.validModelName(m)) {
@@ -721,6 +768,19 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
                 return error.InvalidValue;
             }
             cfg.answers.model = try a.dupe(u8, m);
+        }
+        if (try optBool(src, "answers", t, "translate", diag)) |b| cfg.answers.translate = b;
+        if (try optBool(src, "answers", t, "save_chats", diag)) |b| cfg.answers.save_chats = b;
+        if (try str(src, "answers", t, "translate_language", diag)) |v| {
+            // It goes into the model's instructions: a language's name and nothing else.
+            const plain = v.len >= 2 and v.len <= 40 and for (v) |c| {
+                if (!std.ascii.isAlphabetic(c) and c != ' ' and c != '-') break false;
+            } else true;
+            if (!plain) {
+                diag.set(src, "answers.translate_language", "must be a language's name, such as \"English\"", .{});
+                return error.InvalidValue;
+            }
+            cfg.answers.translate_language = try a.dupe(u8, v);
         }
         if (try intIn(src, "answers", t, "passages", 1, 12, diag)) |n| cfg.answers.passages = @intCast(n);
         if (try intIn(src, "answers", t, "max_chars", 1000, 100000, diag)) |n| cfg.answers.max_chars = @intCast(n);
@@ -737,8 +797,9 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
         return error.InvalidValue;
     }
     if (try subTable(src, root, "access", diag)) |t| {
-        try checkKeys(src, "access", t, &[_][]const u8{ "anonymous_collections", "cookie_secure", "owner_login_days" }, diag);
+        try checkKeys(src, "access", t, &[_][]const u8{ "anonymous_collections", "cookie_secure", "owner_login_days", "anonymous_costly_per_minute" }, diag);
         if (try intIn(src, "access", t, "owner_login_days", 1, 365, diag)) |n| cfg.access.owner_login_days = @intCast(n);
+        if (try intIn(src, "access", t, "anonymous_costly_per_minute", 0, 100000, diag)) |n| cfg.access.anonymous_costly_per_minute = @intCast(n);
         if (try optBool(src, "access", t, "cookie_secure", diag)) |b| cfg.access.cookie_secure = b;
         if (t.get("anonymous_collections")) |v| {
             const list = try stringList(a, src, "access.anonymous_collections", v, diag);
@@ -869,6 +930,35 @@ fn readSafeSearch(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagn
     if (try str(src, "safe_search", t, "tags_file", diag)) |v| s.tags_file = try a.dupe(u8, v);
     s.tags_off = try optStrings(a, src, "safe_search", t, "tags_off", diag);
     return s;
+}
+
+fn readBranding(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) Error!Branding {
+    const t = (try subTable(src, root, "branding", diag)) orelse return .{};
+    try checkKeys(src, "branding", t, &[_][]const u8{ "name", "footer", "logo", "favicon", "theme", "accent", "background", "text", "css_file" }, diag);
+    var b: Branding = .{};
+    inline for (.{ "name", "footer", "logo", "favicon", "css_file" }) |key| {
+        if (try str(src, "branding", t, key, diag)) |v| @field(b, key) = try a.dupe(u8, v);
+    }
+    if (try str(src, "branding", t, "theme", diag)) |v| {
+        b.theme = std.meta.stringToEnum(Branding.Theme, v) orelse {
+            diag.set(src, "branding.theme", "must be \"auto\", \"light\", \"dark\", \"sepia\" or \"contrast\"", .{});
+            return error.InvalidValue;
+        };
+    }
+    // A colour goes into the stylesheet as written, so nothing else is taken for one.
+    inline for (.{ "accent", "background", "text" }) |key| {
+        if (try str(src, "branding", t, key, diag)) |v| {
+            const hex = v.len > 1 and (v.len == 4 or v.len == 7) and v[0] == '#' and for (v[1..]) |ch| {
+                if (!std.ascii.isHex(ch)) break false;
+            } else true;
+            if (!hex) {
+                diag.set(src, "branding." ++ key, "must be a colour as \"#rgb\" or \"#rrggbb\"", .{});
+                return error.InvalidValue;
+            }
+            @field(b, key) = try a.dupe(u8, v);
+        }
+    }
+    return b;
 }
 
 fn readFallback(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) Error!Fallback {
@@ -2119,4 +2209,15 @@ test "embeddings: prefixes and lazy mode are read and checked" {
     try testing.expectError(error.InvalidValue, loadFromSlice(testing.allocator, "t.toml", base ++ "lazy_max = 0\n", &d));
     try testing.expectError(error.InvalidValue, loadFromSlice(testing.allocator, "t.toml", base ++ "lazy_timeout_ms = 10\n", &d));
     try testing.expectError(error.InvalidValue, loadFromSlice(testing.allocator, "t.toml", base ++ "query_prefix = \"a\\nb\"\n", &d));
+}
+
+test "branding: names and colours are read, a bad colour or theme is refused" {
+    var d: Diagnostic = .{};
+    const base = "[storage]\ndata_dir = \"/tmp/x\"\n[branding]\n";
+    var cfg = try loadFromSlice(testing.allocator, "t.toml", base ++ "name = \"Town Library\"\ntheme = \"dark\"\naccent = \"#369\"\n", &d);
+    defer cfg.deinit();
+    try testing.expectEqualStrings("Town Library", cfg.branding.name);
+    try testing.expect(cfg.branding.theme == .dark);
+    try testing.expectError(error.InvalidValue, loadFromSlice(testing.allocator, "t.toml", base ++ "accent = \"red;}body{\"\n", &d));
+    try testing.expectError(error.InvalidValue, loadFromSlice(testing.allocator, "t.toml", base ++ "theme = \"neon\"\n", &d));
 }

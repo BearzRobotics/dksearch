@@ -12,6 +12,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const http = std.http;
 const dk = @import("dksearch");
+const brand = @import("brand.zig");
 const server = @import("server.zig");
 const handler = @import("handler.zig");
 const admin_js = @embedFile("assets/admin.js");
@@ -170,7 +171,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -178,7 +179,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
@@ -205,6 +206,8 @@ pub const App = struct {
             .{ "/actions/collection-edit", .action_collection_edit },
             .{ "/actions/key-remove", .action_key_remove },
             .{ "/zim", .zim_page },
+            .{ "/downloads", .downloads_page },
+            .{ "/actions/legal-download", .action_legal_download },
             .{ "/crawl", .crawl_page },
             .{ "/docs", .docs_page },
             .{ "/actions/embed", .action_embed },
@@ -225,6 +228,9 @@ pub const App = struct {
             .{ "/login", .login },
             .{ "/logout", .logout },
             .{ "/assets/style.css", .style },
+            .{ "/assets/brand.css", .brand_style },
+            .{ "/assets/logo", .brand_logo },
+            .{ "/assets/favicon", .brand_favicon },
             .{ "/assets/admin.js", .script },
             .{ "/api/v1/admin/status", .api_status },
             .{ "/api/v1/admin/sources", .api_sources },
@@ -255,6 +261,9 @@ pub const App = struct {
             else
                 handler.htmlError(arena, .not_found, "Not found", "That page does not exist."),
             .script => if (!head_ok) return methodNotAllowed(arena, is_api, "GET, HEAD") else return .{ .status = .ok, .content_type = "text/javascript; charset=utf-8", .body = admin_js, .headers = handler.headersWith(arena, &.{.{ .name = "cache-control", .value = "public, max-age=3600" }}) },
+            .brand_style => return .{ .status = .ok, .content_type = "text/css; charset=utf-8", .body = brand.current.css, .headers = handler.headersWith(arena, &.{}) },
+            .brand_logo => return try handler.brandAsset(arena, brand.current.logo),
+            .brand_favicon => return try handler.brandAsset(arena, brand.current.favicon),
             .style => {
                 if (!head_ok) return methodNotAllowed(arena, is_api, "GET, HEAD");
                 return .{ .status = .ok, .content_type = "text/css; charset=utf-8", .body = html.style_css, .headers = handler.headersWith(arena, &.{.{ .name = "cache-control", .value = "public, max-age=3600" }}) };
@@ -271,7 +280,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -310,6 +319,8 @@ pub const App = struct {
             .action_thumbs_clear => self.thumbsClearAction(arena, req, auth),
             .action_zim_unqueue => self.zimUnqueueAction(arena, req, auth),
             .zim_page => self.pageZim(arena, csrf, t.params),
+            .downloads_page => self.pageDownloads(arena, csrf),
+            .action_legal_download => self.legalDownloadAction(arena, req, auth),
             .crawl_page => self.pageCrawl(arena, csrf, t.params),
             .models_page => self.pageModels(arena, csrf, null, t.params.get("remove")),
             .action_model_pull => self.modelAction(arena, req, auth, .pull),
@@ -414,18 +425,17 @@ pub const App = struct {
     /// Returns the parsed form on success.
     fn checkAction(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!union(enum) { ok: query.Params, refused: Response } {
         if (self.opts.jobs == null) return .{ .refused = try actionFailure(arena, is_api, .{ .status = .forbidden, .code = "actions_disabled", .message = "actions are disabled (admin.actions is false); use the command line" }) };
-        const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, req.body, "\r\n")});
-        const t = query.parseTarget(arena, form_target) catch return .{ .refused = try actionFailure(arena, is_api, .{ .status = .bad_request, .code = "bad_form", .message = "the form could not be read" }) };
+        const form = query.parseForm(arena, std.mem.trimEnd(u8, req.body, "\r\n")) catch return .{ .refused = try actionFailure(arena, is_api, .{ .status = .bad_request, .code = "bad_form", .message = "the form could not be read" }) };
         switch (auth) {
             .session => |s| {
-                const presented = t.params.get("csrf") orelse "";
+                const presented = form.get("csrf") orelse "";
                 if (presented.len != 32 or !std.crypto.timing_safe.eql([32]u8, s.csrf, presented[0..32].*)) {
                     return .{ .refused = try actionFailure(arena, is_api, .{ .status = .forbidden, .code = "bad_csrf", .message = "the request did not carry a valid form token" }) };
                 }
             },
             else => {}, // a bearer token is not an ambient credential: no form token needed
         }
-        return .{ .ok = t.params };
+        return .{ .ok = form };
     }
 
     fn startImport(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!Response {
@@ -652,11 +662,29 @@ pub const App = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid => return self.renderSettings(arena, try csrfCopy(arena, auth), null, try arena.dupe(u8, problem.message()), params, .bad_request),
         };
+        if (try self.brandProblem(arena, path, new_text)) |why| return self.renderSettings(arena, try csrfCopy(arena, auth), null, why, params, .bad_request);
         dk.sourceedit.writeFile(self.io, arena, path, new_text) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Io => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_not_writable", .message = "the configuration file could not be written (check its permissions); nothing was changed" }),
         };
         return redirect(arena, "/settings?done=saved", null);
+    }
+
+    /// The server refuses to start when a file named by `[branding]` cannot be used, so such a setting is refused
+    /// here too. Returns what is wrong, or null.
+    fn brandProblem(self: *App, arena: Allocator, path: []const u8, text: []const u8) error{OutOfMemory}!?[]const u8 {
+        var d: dk.config.Diagnostic = .{};
+        var cfg = dk.config.loadFromSlice(self.gpa, path, text, &d) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return null, // said by the configuration check
+        };
+        defer cfg.deinit();
+        var bad: []const u8 = "";
+        _ = brand.load(self.io, arena, cfg.branding, &bad) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadBrandingFile => return try std.fmt.allocPrint(arena, "[branding]: cannot use \"{s}\" (a file of at most 1 MiB; pictures: png, svg, ico, jpg, gif, webp)", .{bad}),
+        };
+        return null;
     }
 
     /// `POST /actions/restart`: checks the configuration file as `check-config` would, and only if it is good asks the
@@ -675,11 +703,16 @@ pub const App = struct {
             else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file, so nothing was restarted" }),
         };
         var d: dk.config.Diagnostic = .{};
+        var bad: ?[]const u8 = null;
         if (dk.config.loadFromSlice(self.gpa, path, text, &d)) |checked| {
             var c = checked;
             c.deinit();
+            bad = try self.brandProblem(arena, path, text);
         } else |_| {
-            const why = try std.fmt.allocPrint(arena, "The configuration file has a problem, so dksearch was not restarted: {s}{s}{s}", .{ d.key(), if (d.key().len > 0) ": " else "", d.message() });
+            bad = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ d.key(), if (d.key().len > 0) ": " else "", d.message() });
+        }
+        if (bad) |reason| {
+            const why = try std.fmt.allocPrint(arena, "The configuration file has a problem, so dksearch was not restarted: {s}", .{reason});
             var aw: Io.Writer.Allocating = .init(arena);
             const w = &aw.writer;
             writePage(w, "Restart", csrf, "settings") catch return error.OutOfMemory;
@@ -2506,6 +2539,63 @@ pub const App = struct {
         try w.writeAll(" and <a href=\"/sources/new\">add it as a ZIM source</a>.</p>");
     }
 
+    // ----------------------------------------------------- legal downloads
+
+    fn pageDownloads(self: *App, arena: Allocator, csrf: ?[]const u8) error{OutOfMemory}!Response {
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Legal downloads", csrf, "downloads") catch return error.OutOfMemory;
+        self.writeDownloads(w, csrf) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    fn writeDownloads(self: *App, w: *Io.Writer, csrf: ?[]const u8) !void {
+        try w.writeAll("<p class=\"muted\">Public legal texts, fetched from their publishers only when you press a button. What is here already is not fetched again. Nothing is searchable until you add it as a source and import it.</p>");
+        const dir: ?[]const u8 = if (self.opts.jobs) |m| m.opts.download_dir else null;
+        if (dir) |d| {
+            try w.writeAll("<p>Files go into <code>");
+            try html.writeEscaped(w, d);
+            try w.writeAll("</code>.</p>");
+        } else try w.writeAll("<section class=\"card\"><h2>Not set up</h2><p class=\"muted\">Turn on <code>actions</code> in the <code>[admin]</code> table, set <strong>Legal downloads folder</strong> on the Settings page, and restart the server.</p></section>");
+        for (dk.legaldl.collections) |c| {
+            try w.writeAll("<section class=\"card\"><h2>");
+            try html.writeEscaped(w, c.title);
+            try w.writeAll("</h2><p>From: ");
+            try html.writeEscaped(w, c.publisher);
+            try w.writeAll("<br>Terms: ");
+            try html.writeEscaped(w, c.licence);
+            try w.writeAll("</p>");
+            if (dir != null) if (csrf) |token| {
+                try w.writeAll("<form class=\"stack\" action=\"/actions/legal-download\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+                try html.writeEscaped(w, token);
+                try w.print("\"><input type=\"hidden\" name=\"collection\" value=\"{s}\">", .{c.name});
+                if (std.mem.eql(u8, c.name, "caselaw")) try w.writeAll("<label><span>Reporters (case law is large, so name them; up to eight, such as <code>mich mich-app</code>)</span><input name=\"reporters\" required maxlength=\"200\"></label>");
+                try w.writeAll("<button type=\"submit\" class=\"btn\">Download</button></form>");
+            };
+            try w.writeAll("</section>\n");
+        }
+    }
+
+    fn legalDownloadAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const jobs = self.opts.jobs orelse return actionFailure(arena, false, .{ .status = .conflict, .code = "not_configured", .message = "downloading needs admin.actions = true" });
+        var reporters: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.tokenizeAny(u8, params.get("reporters") orelse "", " ,");
+        while (it.next()) |r| try reporters.append(arena, r);
+        jobs.startLegal(arena, params.get("collection") orelse "", reporters.items) catch |e| return actionFailure(arena, false, switch (e) {
+            error.AlreadyRunning => .{ .status = .conflict, .code = "already_running", .message = "another operation is already running" },
+            error.NotConfigured => .{ .status = .conflict, .code = "not_configured", .message = "set the Legal downloads folder first (Settings), then restart" },
+            error.BadArgument => .{ .status = .bad_request, .code = "bad_argument", .message = "name a collection, and for case law its reporters as they are written at static.case.law (mich, mich-app, us)" },
+            error.OutOfMemory => return error.OutOfMemory,
+            else => .{ .status = .service_unavailable, .code = "unavailable", .message = "cannot start the download" },
+        });
+        return redirect(arena, "/", null);
+    }
+
     // ----------------------------------------------------- AI models (Ollama)
 
     const ModelAction = enum { pull, remove, use };
@@ -2887,8 +2977,10 @@ pub fn cookieValue(header: []const u8, name: []const u8) ?[]const u8 {
 fn renderLogin(arena: Allocator, status: http.Status, notice: ?[]const u8) error{OutOfMemory}!Response {
     var aw: Io.Writer.Allocating = .init(arena);
     const w = &aw.writer;
-    html.writeHead(w, "dksearch administration") catch return error.OutOfMemory;
-    w.writeAll("<body class=\"home admin\"><main><h1 class=\"brand\">dksearch administration</h1>\n" ++
+    html.writeHead(w, brand.current.name) catch return error.OutOfMemory;
+    w.writeAll("<body class=\"home admin\"><main><h1 class=\"brand\">") catch return error.OutOfMemory;
+    html.writeBrandName(w) catch return error.OutOfMemory;
+    w.writeAll(" administration</h1>\n" ++
         "<form class=\"search\" action=\"/login\" method=\"post\" autocomplete=\"off\">" ++
         "<input type=\"password\" name=\"credential\" maxlength=\"1024\" aria-label=\"Password or token\" placeholder=\"Password or token\" autofocus required>" ++
         "<button type=\"submit\">Sign in</button></form>\n") catch return error.OutOfMemory;
@@ -2907,6 +2999,7 @@ const nav_items = [_]struct { []const u8, []const u8, []const u8, []const u8, []
     .{ "jobs", "/jobs", "Jobs", "Overview", "activity" },
     .{ "sources", "/sources", "Sources", "Library", "database" },
     .{ "zim", "/zim", "ZIM files", "Library", "book" },
+    .{ "downloads", "/downloads", "Legal downloads", "Library", "download" },
     .{ "crawl", "/crawl", "Crawl report", "Library", "activity" },
     .{ "settings", "/settings", "Settings", "Search", "sliders" },
     .{ "safesearch", "/safesearch", "Safe search", "Search", "shield" },
@@ -2929,6 +3022,7 @@ fn iconPaths(name: []const u8) []const u8 {
     if (std.mem.eql(u8, name, "key")) return "<path d=\"M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.78 7.78 5.5 5.5 0 0 1 7.78-7.78zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4\"/>";
     if (std.mem.eql(u8, name, "search")) return "<circle cx=\"11\" cy=\"11\" r=\"8\"/><line x1=\"21\" y1=\"21\" x2=\"16.65\" y2=\"16.65\"/>";
     if (std.mem.eql(u8, name, "tool")) return "<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z\"/>";
+    if (std.mem.eql(u8, name, "download")) return "<path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><polyline points=\"7 10 12 15 17 10\"/><line x1=\"12\" y1=\"15\" x2=\"12\" y2=\"3\"/>";
     if (std.mem.eql(u8, name, "cpu")) return "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\" rx=\"2\"/><rect x=\"9\" y=\"9\" width=\"6\" height=\"6\"/><line x1=\"9\" y1=\"1\" x2=\"9\" y2=\"4\"/><line x1=\"15\" y1=\"1\" x2=\"15\" y2=\"4\"/><line x1=\"9\" y1=\"20\" x2=\"9\" y2=\"23\"/><line x1=\"15\" y1=\"20\" x2=\"15\" y2=\"23\"/><line x1=\"20\" y1=\"9\" x2=\"23\" y2=\"9\"/><line x1=\"20\" y1=\"14\" x2=\"23\" y2=\"14\"/><line x1=\"1\" y1=\"9\" x2=\"4\" y2=\"9\"/><line x1=\"1\" y1=\"14\" x2=\"4\" y2=\"14\"/>";
     if (std.mem.eql(u8, name, "image")) return "<rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><polyline points=\"21 15 16 10 5 21\"/>";
     if (std.mem.eql(u8, name, "file")) return "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z\"/><polyline points=\"14 2 14 8 20 8\"/><line x1=\"16\" y1=\"13\" x2=\"8\" y2=\"13\"/><line x1=\"16\" y1=\"17\" x2=\"8\" y2=\"17\"/>";
@@ -2944,7 +3038,9 @@ fn writeIcon(w: *Io.Writer, name: []const u8) Io.Writer.Error!void {
 fn writePage(w: *Io.Writer, title: []const u8, csrf: ?[]const u8, current: []const u8) Io.Writer.Error!void {
     var tbuf: [96]u8 = undefined;
     try html.writeHead(w, std.fmt.bufPrint(&tbuf, "{s} - dksearch administration", .{title}) catch title);
-    try w.writeAll("<body class=\"admin\"><header class=\"adminnav\"><a class=\"logo\" href=\"/\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><line x1=\"21\" y1=\"21\" x2=\"16.5\" y2=\"16.5\"/></svg><span>dksearch<small>administration</small></span></a>");
+    try w.writeAll("<body class=\"admin\"><header class=\"adminnav\"><a class=\"logo\" href=\"/\"><svg width=\"26\" height=\"26\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><line x1=\"21\" y1=\"21\" x2=\"16.5\" y2=\"16.5\"/></svg><span>");
+    try html.writeEscaped(w, brand.current.name);
+    try w.writeAll("<small>administration</small></span></a>");
     try w.writeAll("<input type=\"checkbox\" id=\"navtoggle\" class=\"navtoggle\" aria-label=\"Menu\"><label for=\"navtoggle\" class=\"navburger\">Menu</label><nav aria-label=\"Sections\">");
     var group: []const u8 = "";
     for (nav_items) |n| {
@@ -3135,9 +3231,10 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
         .remove => try w.writeAll("Removing "),
         .download => try w.writeAll("Downloading "),
         .model_pull => try w.writeAll("Pulling the model "),
+        .legal_download => try w.writeAll("Downloading "),
         .embed => try w.writeAll("Making vectors for semantic search"),
     }
-    if (c.op == .import or c.op == .remove or c.op == .download or c.op == .model_pull) {
+    if (c.op == .import or c.op == .remove or c.op == .download or c.op == .model_pull or c.op == .legal_download) {
         try w.writeAll("<strong>");
         try html.writeEscaped(w, c.source);
         try w.writeAll("</strong>");
@@ -3154,7 +3251,7 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
     if (csrf) |token| {
         try w.writeAll("<form action=\"/actions/cancel\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
         try html.writeEscaped(w, token);
-        try w.writeAll(if (c.op == .download) "\"><button type=\"submit\" class=\"btn danger\">Cancel the download (and those waiting)</button></form>" else "\"><button type=\"submit\" class=\"btn danger\">Cancel the import</button></form>");
+        try w.writeAll(if (c.op == .download or c.op == .legal_download) "\"><button type=\"submit\" class=\"btn danger\">Cancel the download (and those waiting)</button></form>" else "\"><button type=\"submit\" class=\"btn danger\">Cancel the import</button></form>");
     }
     try w.writeAll("</section>\n");
 }
@@ -3686,6 +3783,7 @@ fn opTitle(op: dk.jobs.Op) []const u8 {
         .remove => "Removal",
         .download => "Download",
         .model_pull => "Model pull",
+        .legal_download => "Legal download",
         .embed => "Making vectors",
     };
 }
@@ -4910,6 +5008,28 @@ test "settings: shown with their values, saved through the same checks, refused 
     try testing.expect(std.mem.indexOf(u8, again.body, "restart it") != null);
     try testing.expect(std.mem.indexOf(u8, again.body, "value=\"9000\"") != null);
 
+    // A real browser sends every text box of the form, filled or not: many more than 32 fields.
+    var full: std.ArrayList(u8) = .empty;
+    try full.print(a, "csrf={s}", .{csrf});
+    for (dk.settinginfo.groups) |g| for (g.fields) |field| {
+        if (field.type == .flag) continue;
+        const value = if (std.mem.eql(u8, field.key, "name")) "Town+Library" else if (std.mem.eql(u8, field.key, "theme")) "sepia" else "";
+        try full.print(a, "&s_{s}_{s}={s}", .{ field.table, field.key, value });
+    };
+    try testing.expect(std.mem.count(u8, full.items, "&") > 32);
+    const whole = try f.call(a, .POST, "/actions/settings", .{ .cookie = cookie, .body = full.items });
+    try testing.expectEqual(http.Status.see_other, whole.status);
+    const looked = try f.tmp.dir.readFileAlloc(testing.io, "cfg.toml", a, .limited(10_000));
+    try testing.expect(std.mem.indexOf(u8, looked, "name = \"Town Library\"") != null);
+    try testing.expect(std.mem.indexOf(u8, looked, "theme = \"sepia\"") != null);
+
+    // A logo the server could not start with is not saved.
+    const no_logo = try std.fmt.allocPrint(a, "csrf={s}&s_branding_logo=%2Fno%2Fsuch%2Flogo.png", .{csrf});
+    const unusable = try f.call(a, .POST, "/actions/settings", .{ .cookie = cookie, .body = no_logo });
+    try testing.expectEqual(http.Status.bad_request, unusable.status);
+    try testing.expect(std.mem.indexOf(u8, unusable.body, "/no/such/logo.png") != null);
+    try testing.expectEqualStrings(looked, try f.tmp.dir.readFileAlloc(testing.io, "cfg.toml", a, .limited(10_000)));
+
     // A refused save says why, keeps what was typed, and leaves the file alone.
     const before = try f.tmp.dir.readFileAlloc(testing.io, "cfg.toml", a, .limited(10_000));
     const bad = try std.fmt.allocPrint(a, "csrf={s}&s_search_fuzzy=sometimes&s_search_query_timeout_ms=999999", .{csrf});
@@ -5396,4 +5516,52 @@ test "Access: collections are added and removed from the page, written to the co
     _ = try post(&f, a, cookie, csrf, "op=delete&name=mine");
     try testing.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(testing.io, "c.toml", a, .limited(4096)), "collection") == null);
     try testing.expectEqual(http.Status.bad_request, (try post(&f, a, cookie, csrf, "op=delete&name=mine")).status);
+}
+
+test "Legal downloads: off until a folder is set, then fetched in the background into it" {
+    const post = struct {
+        fn go(fx: *Fixture, ar: Allocator, ck: []const u8, token: []const u8, path: []const u8, rest: []const u8) !Response {
+            return fx.call(ar, .POST, path, .{ .cookie = ck, .body = try std.fmt.allocPrint(ar, "csrf={s}&{s}", .{ token, rest }) });
+        }
+    }.go;
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.enableJobs();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const cookie = try f.signIn(a);
+    const off = try f.call(a, .GET, "/downloads", .{ .cookie = cookie });
+    try testing.expect(std.mem.indexOf(u8, off.body, "Not set up") != null and std.mem.indexOf(u8, off.body, "United States Code") != null);
+    const csrf = csrfOf(off.body);
+    try testing.expectEqual(http.Status.conflict, (try post(&f, a, cookie, csrf, "/actions/legal-download", "collection=uscode")).status);
+    f.manager.opts.download_dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/dl", .{f.tmp.sub_path});
+    f.manager.opts.legal_options = .{ .allow_http = true };
+    f.manager.opts.legal_listing = "http://127.0.0.1:1/";
+    defer f.manager.opts.download_dir = null;
+    const on = try f.call(a, .GET, "/downloads", .{ .cookie = cookie });
+    try testing.expect(std.mem.indexOf(u8, on.body, "name=\"reporters\"") != null and std.mem.indexOf(u8, on.body, "Terms: ") != null);
+    for ([_][]const u8{ "collection=nothing", "collection=caselaw", "collection=caselaw&reporters=..%2Fx", "collection=uscode&reporters=us" }) |bad|
+        try testing.expectEqual(http.Status.bad_request, (try post(&f, a, cookie, csrf, "/actions/legal-download", bad)).status);
+    try testing.expectEqual(http.Status.see_other, (try post(&f, a, cookie, csrf, "/actions/legal-download", "collection=uscode")).status);
+    try f.waitIdle();
+    const last = (try f.manager.lastResult(a)).?;
+    try testing.expectEqual(dk.state_sqlite.JobState.failed, last.state);
+    try testing.expect(std.mem.indexOf(u8, last.failure orelse "", "could not be read") != null);
+    var srv: dk.nettest.TestServer = undefined;
+    try srv.start(&.{
+        .{ .path = "/documents/mcl/", .body = "<A HREF=\"/documents/mcl/Chapter%201.xml\">Chapter 1.xml</A>" },
+        .{ .path = "/documents/mcl/Chapter%201.xml", .content_type = "text/xml", .body = "<law>one</law>" },
+    });
+    defer srv.stop();
+    var ub: [96]u8 = undefined;
+    f.manager.opts.legal_listing = try a.dupe(u8, srv.url(&ub, "/documents/mcl/"));
+    try testing.expectEqual(http.Status.see_other, (try post(&f, a, cookie, csrf, "/actions/legal-download", "collection=michigan-laws")).status);
+    try f.waitIdle();
+    const done = (try f.manager.lastResult(a)).?;
+    try testing.expectEqual(dk.state_sqlite.JobState.completed, done.state);
+    try testing.expect(std.mem.indexOf(u8, done.summary.?, "1 file(s)") != null);
+    const got = try std.fmt.allocPrint(a, "{s}/michigan-laws/Chapter 1.xml", .{f.manager.opts.download_dir.?});
+    try testing.expectEqualStrings("<law>one</law>", try Io.Dir.cwd().readFileAlloc(testing.io, got, a, .limited(100)));
 }

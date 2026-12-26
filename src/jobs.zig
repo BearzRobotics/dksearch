@@ -24,6 +24,7 @@ const runner = @import("runner.zig");
 const maintenance = @import("maintenance.zig");
 const sourcestore = @import("sourcestore.zig");
 const kiwix = @import("kiwix.zig");
+const legaldl = @import("legaldl.zig");
 const ollama = @import("ollama.zig");
 const sourceedit = @import("sourceedit.zig");
 const embed = @import("embed.zig");
@@ -54,6 +55,11 @@ pub const Options = struct {
     backup_dir: ?[]const u8 = null,
     /// Where ZIM files downloaded from the Kiwix library go. Null turns downloads off.
     zim_dir: ?[]const u8 = null,
+    /// Where legal collections are fetched into, a folder for each. Null turns those downloads off.
+    download_dir: ?[]const u8 = null,
+    /// Tests only: plain http, and another listing page than the collection's own.
+    legal_options: legaldl.Options = .{},
+    legal_listing: ?[]const u8 = null,
     /// The Ollama server (`[ollama] url`, or the default address) that `model_pull` talks to.
     ollama_url: []const u8 = "http://127.0.0.1:11434",
     /// The configuration file, so that a downloaded ZIM file can be added as a source (null: it is not).
@@ -81,6 +87,8 @@ pub const Op = enum {
     download,
     /// Pull a model into the local Ollama (the model name is the argument).
     model_pull,
+    /// Fetch a collection of legal texts into `download_dir` (the argument: its name, and for case law the reporters).
+    legal_download,
     /// Make the vectors of semantic search for every document that has none yet.
     embed,
 };
@@ -351,6 +359,62 @@ pub const Manager = struct {
         return self.begin(op, arg, null);
     }
 
+    /// Starts fetching a collection of `legaldl` into `download_dir`. `reporters` are for case law, which needs some.
+    pub fn startLegal(self: *Manager, arena: Allocator, name: []const u8, reporters: []const []const u8) StartError!void {
+        const collection = legaldl.find(name) orelse return error.BadArgument;
+        const by_reporter = std.mem.eql(u8, collection.name, "caselaw");
+        if (by_reporter != (reporters.len > 0) or reporters.len > 8) return error.BadArgument;
+        for (reporters) |r| if (!legaldl.validReporter(r)) return error.BadArgument;
+        const tail = std.mem.join(arena, " ", reporters) catch return error.OutOfMemory;
+        const arg = std.mem.concat(arena, u8, &.{ collection.name, if (by_reporter) " " else "", tail }) catch return error.OutOfMemory;
+        return self.begin(.legal_download, arg, null);
+    }
+
+    fn runLegal(self: *Manager, arg: []const u8, control: *connector.Control, out: *Outcome) void {
+        const base = self.opts.download_dir orelse return self.fail(out, "no download folder is configured ([admin] download_dir)");
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var words = std.mem.tokenizeScalar(u8, arg, ' ');
+        const collection = legaldl.find(words.next() orelse "") orelse return self.fail(out, "there is no such collection");
+        var reporters: std.ArrayList([]const u8) = .empty;
+        while (words.next()) |w| reporters.append(arena, w) catch return self.fail(out, "out of memory");
+        const folder = std.fmt.allocPrint(arena, "{s}/{s}", .{ base, collection.folder }) catch return self.fail(out, "out of memory");
+        const items = legaldl.list(self.gpa, self.io, arena, collection, self.opts.legal_listing orelse collection.listing, reporters.items, self.opts.legal_options) catch
+            return self.fail(out, "the publisher's list of files could not be read (is this server online?)");
+        if (items.len == 0) return self.fail(out, "nothing to fetch was listed (check the reporter's name; the publisher may also have changed the page)");
+        control.progress_total.store(items.len, .monotonic);
+        var failed: usize = 0;
+        for (items, 1..) |item, n| {
+            var each = std.heap.ArenaAllocator.init(self.gpa);
+            defer each.deinit();
+            if (legaldl.fetch(self.gpa, self.io, each.allocator(), item, folder, control, self.opts.legal_options)) |_| {
+                out.submitted += 1;
+                control.submitted.store(out.submitted, .monotonic);
+            } else |e| switch (e) {
+                error.Cancelled => break,
+                error.DiskFull => return self.fail(out, "there is not enough room in the download folder"),
+                else => failed += 1,
+            }
+            control.progress_done.store(n, .monotonic);
+            if (control.isCancelled()) break;
+            if (n < items.len) self.io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch break;
+        }
+        if (control.isCancelled()) {
+            out.state = .cancelled;
+            self.summaryPrint(out, "Stopped. {d} of {d} files are in {s}; downloading again continues.", .{ out.submitted, items.len, folder });
+            return;
+        }
+        if (failed > 0) {
+            out.rejected = failed;
+            self.summaryPrint(out, "{d} of {d} files are in {s}; {d} failed. Download again to try those.", .{ out.submitted, items.len, folder, failed });
+            out.state = .failed;
+            return;
+        }
+        out.state = .completed;
+        self.summaryPrint(out, "{d} file(s) are in {s}. To search them, add a source of kind {s} with that folder as its path, and import it.", .{ out.submitted, folder, collection.kind });
+    }
+
     /// Starts downloading a ZIM file in the background. It does not touch the data files, so it takes
     /// no writer lock, but only one background task runs at a time.
     pub fn startDownload(self: *Manager, d: Download) StartError!void {
@@ -405,6 +469,10 @@ pub const Manager = struct {
             .check => {},
             .download => source.name = arg orelse return error.BadArgument,
             .model_pull => source.name = arg orelse return error.BadArgument,
+            .legal_download => {
+                if (self.opts.download_dir == null) return error.NotConfigured;
+                source.name = arg orelse return error.BadArgument;
+            },
             .embed => source.name = arg orelse return error.BadArgument,
         }
 
@@ -415,7 +483,7 @@ pub const Manager = struct {
         // The lock is taken here, so a conflict is reported to the caller,
         // and handed to the task, which releases it when the run ends.
         var lock: ?maintenance.WriterLock = null;
-        if (op != .download and op != .model_pull and op != .embed) {
+        if (op != .download and op != .model_pull and op != .legal_download and op != .embed) {
             var dir = Io.Dir.cwd().openDir(self.io, self.opts.data_dir, .{}) catch return error.DataDirUnavailable;
             defer dir.close(self.io);
             lock = maintenance.WriterLock.acquire(self.io, dir, "write.lock") catch |e| return switch (e) {
@@ -432,6 +500,9 @@ pub const Manager = struct {
         control.* = .{};
         const owned_name = self.gpa.dupe(u8, source.name) catch return error.OutOfMemory;
         errdefer self.gpa.free(owned_name);
+
+        // Except for an import, `source.name` still points at the caller's text, which may be freed before the task runs.
+        if (op != .import) source.name = owned_name;
 
         self.running = .{ .op = op, .source = owned_name, .started_at = now(), .control = control };
         self.group.concurrent(self.io, task, .{ self, op, source, control, lock, owned_dl }) catch {
@@ -695,6 +766,7 @@ pub const Manager = struct {
             .remove => runRemove(self, source.name, control, &outcome),
             .download => runDownload(self, dl.?, control, &outcome),
             .model_pull => runPull(self, source.name, control, &outcome),
+            .legal_download => runLegal(self, source.name, control, &outcome),
             .embed => runEmbed(self, control, &outcome),
         }
         if (dl) |d| d.destroy(self.gpa);

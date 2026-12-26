@@ -210,7 +210,8 @@ pub fn verifyRequest(arena: Allocator, s: Signed, method: []const u8, target: []
     const pk = parseId(s.node) orelse return .malformed;
     const time = std.fmt.parseInt(i64, s.time, 10) catch return .malformed;
     if (s.nonce.len != 22 or s.sig.len != 86) return .malformed;
-    if (@abs(now - time) > @as(u64, @intCast(max_skew_seconds))) return .bad_time;
+    const skew = std.math.sub(i64, now, time) catch return .bad_time;
+    if (@abs(skew) > @as(u64, @intCast(max_skew_seconds))) return .bad_time;
     var sig_bytes: [64]u8 = undefined;
     b64.Decoder.decode(&sig_bytes, s.sig) catch return .malformed;
     const msg = requestMessage(arena, method, target, host, s.time, s.nonce) catch return .malformed;

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Deterministic TOML test data shared by the benchmarks.
 
 const std = @import("std");

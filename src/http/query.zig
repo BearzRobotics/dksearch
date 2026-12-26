@@ -10,6 +10,9 @@ const Allocator = std.mem.Allocator;
 /// real limit; this is a second, independent bound.
 pub const max_target_bytes = 8192;
 pub const max_params = 32;
+/// A posted form has a box for every setting, so it may hold far more than a request target.
+pub const max_form_params = 256;
+pub const max_form_bytes = 1024 * 1024;
 
 pub const Error = error{
     /// Bad percent-escape, invalid UTF-8, a control byte, or an over-long target.
@@ -53,11 +56,22 @@ pub fn parseTarget(arena: Allocator, target: []const u8) Error!Target {
     const path = if (q) |i| target[0..i] else target;
     const qs = if (q) |i| target[i + 1 ..] else "";
 
+    return .{ .path = path, .params = try parsePairs(arena, qs, max_params) };
+}
+
+/// Decodes the body of a posted form, with the larger limits of a form.
+pub fn parseForm(arena: Allocator, body: []const u8) Error!Params {
+    if (body.len > max_form_bytes) return error.BadEncoding;
+    for (body) |b| if (b <= 0x20 or b == 0x7f) return error.BadEncoding;
+    return parsePairs(arena, body, max_form_params);
+}
+
+fn parsePairs(arena: Allocator, qs: []const u8, limit: usize) Error!Params {
     var pairs: std.ArrayList(Pair) = .empty;
     var it = std.mem.splitScalar(u8, qs, '&');
     while (it.next()) |part| {
         if (part.len == 0) continue;
-        if (pairs.items.len == max_params) return error.TooManyParams;
+        if (pairs.items.len == limit) return error.TooManyParams;
         const eq = std.mem.indexOfScalar(u8, part, '=');
         const raw_name = if (eq) |i| part[0..i] else part;
         const raw_value = if (eq) |i| part[i + 1 ..] else "";
@@ -66,7 +80,7 @@ pub fn parseTarget(arena: Allocator, target: []const u8) Error!Target {
             .value = try decode(arena, raw_value),
         });
     }
-    return .{ .path = path, .params = .{ .pairs = pairs.items } };
+    return .{ .pairs = pairs.items };
 }
 
 /// application/x-www-form-urlencoded decoding: '+' is a space, %XX is a byte.
@@ -163,6 +177,22 @@ test "parseTarget caps the number of parameters" {
     try buf.appendSlice(a, "/s?");
     for (0..max_params + 1) |i| try buf.print(a, "k{d}=v&", .{i});
     try testing.expectError(error.TooManyParams, parseTarget(a, buf.items));
+}
+
+test "a posted form may be longer and have more fields than a request target" {
+    var ar = arenaT();
+    defer ar.deinit();
+    const a = ar.allocator();
+    var buf: std.ArrayList(u8) = .empty;
+    for (0..max_params + 8) |i| try buf.print(a, "k{d}=v&", .{i});
+    try buf.appendSlice(a, "long=");
+    try buf.appendNTimes(a, 'a', max_target_bytes);
+    const got = try parseForm(a, buf.items);
+    try testing.expectEqual(@as(usize, max_target_bytes), got.get("long").?.len);
+    buf.clearRetainingCapacity();
+    for (0..max_form_params + 1) |i| try buf.print(a, "k{d}=v&", .{i});
+    try testing.expectError(error.TooManyParams, parseForm(a, buf.items));
+    try testing.expectError(error.BadEncoding, parseForm(a, "a=b c"));
 }
 
 test "percent escapes at the very end of input are handled" {

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Optional C interface (see include/md.h). EXPERIMENTAL: no stability promise.
 //!
 //! This file only adapts the native API (`md`) to C types. The native API does
@@ -7,7 +8,8 @@
 const std = @import("std");
 const md = @import("md");
 
-const gpa = std.heap.smp_allocator;
+// Tests use the allocator that reports leaks.
+const gpa = if (@import("builtin").is_test) std.testing.allocator else std.heap.smp_allocator;
 
 const ok = 0;
 const err_invalid_argument = 1;
@@ -39,7 +41,7 @@ fn extensionsFromFlags(flags: u32) md.Extensions {
 const Handle = struct { doc: md.Document };
 
 export fn md_version() [*:0]const u8 {
-    return "0.3.0";
+    return @import("build_options").version ++ "";
 }
 
 export fn md_parse(src: ?[*]const u8, len: usize, extensions: u32, out: ?*?*Handle) c_int {
@@ -84,6 +86,25 @@ export fn md_to_html(doc: ?*const Handle, out: ?*?[*]u8, out_len: ?*usize) c_int
     return give(s, o, l);
 }
 
+/// HTML for untrusted input (`HtmlOptions.safe`).
+export fn md_to_safe_html(doc: ?*const Handle, out: ?*?[*]u8, out_len: ?*usize) c_int {
+    const o = out orelse return err_invalid_argument;
+    const l = out_len orelse return err_invalid_argument;
+    o.* = null;
+    l.* = 0;
+    const h = doc orelse return err_invalid_argument;
+    var buf: std.Io.Writer.Allocating = .init(gpa);
+    h.doc.writeHtmlOptions(gpa, &buf.writer, .{ .safe = true }) catch {
+        buf.deinit();
+        return err_out_of_memory;
+    };
+    const s = buf.toOwnedSlice() catch {
+        buf.deinit();
+        return err_out_of_memory;
+    };
+    return give(s, o, l);
+}
+
 export fn md_to_text(doc: ?*const Handle, width: usize, color: c_int, out: ?*?[*]u8, out_len: ?*usize) c_int {
     const o = out orelse return err_invalid_argument;
     const l = out_len orelse return err_invalid_argument;
@@ -97,4 +118,29 @@ export fn md_to_text(doc: ?*const Handle, width: usize, color: c_int, out: ?*?[*
 export fn md_free_string(ptr: ?[*]u8, len: usize) void {
     const p = ptr orelse return;
     gpa.free(p[0..len]);
+}
+
+test "the C functions free what they allocate" {
+    const src = "# Hi *x* www.a.com\n";
+    var doc: ?*Handle = null;
+    try std.testing.expectEqual(@as(c_int, ok), md_parse(src, src.len, 0, &doc));
+    defer md_free(doc);
+    var out: ?[*]u8 = null;
+    var len: usize = 0;
+    try std.testing.expectEqual(@as(c_int, ok), md_to_html(doc, &out, &len));
+    md_free_string(out, len);
+    try std.testing.expectEqual(@as(c_int, ok), md_to_safe_html(doc, &out, &len));
+    md_free_string(out, len);
+    try std.testing.expectEqual(@as(c_int, ok), md_to_text(doc, 20, 1, &out, &len));
+    md_free_string(out, len);
+}
+
+test "each extension flag turns on its own extension" {
+    for (ext_bits, 0..) |bit, i| {
+        try std.testing.expectEqual(@as(u32, 1) << @intCast(i), bit[0]);
+        const e = extensionsFromFlags(bit[0]);
+        inline for (ext_bits) |other| {
+            try std.testing.expectEqual(std.mem.eql(u8, other[1], bit[1]), @field(e, other[1]));
+        }
+    }
 }

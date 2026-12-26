@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Renders a tree as HTML, byte for byte like the CommonMark reference
 //! implementation (and cmark-gfm for the extensions), so the specification's
 //! examples can be compared exactly.
@@ -14,13 +15,54 @@ pub const Error = Io.Writer.Error || Allocator.Error;
 
 pub const Footnotes = std.StringHashMapUnmanaged(*Node);
 
+pub const Options = struct {
+    /// For input that is not trusted: raw HTML is left out and link and image
+    /// addresses that can run script or read local files are emptied, as cmark
+    /// does by default. Off by default, which gives CommonMark's output.
+    safe: bool = false,
+};
+
+/// Whether safe mode empties this destination: `javascript:`, `vbscript:`,
+/// `file:`, and `data:` other than PNG, GIF, JPEG and WebP images. White space
+/// and control characters that browsers ignore are skipped over, because a
+/// tree built by another reader need not hold an encoded address.
+pub fn isDangerousUrl(url: []const u8) bool {
+    var buf: [16]u8 = undefined;
+    var n: usize = 0;
+    var started = false;
+    for (url) |c| {
+        if (c == '\t' or c == '\n' or c == '\r' or (!started and c <= ' ')) continue;
+        started = true;
+        buf[n] = std.ascii.toLower(c);
+        n += 1;
+        if (n == buf.len) break;
+    }
+    const head = buf[0..n];
+    for ([_][]const u8{ "javascript:", "vbscript:", "file:" }) |scheme| {
+        if (std.mem.startsWith(u8, head, scheme)) return true;
+    }
+    if (!std.mem.startsWith(u8, head, "data:")) return false;
+    for ([_][]const u8{ "data:image/png", "data:image/gif", "data:image/jpeg", "data:image/webp" }) |image| {
+        if (std.mem.startsWith(u8, head, image)) return false;
+    }
+    return true;
+}
+
 /// A footnote that is referenced, in order of first reference.
-const Used = struct { key: []const u8, def: *Node, refs: usize };
+const Used = struct {
+    key: []const u8,
+    def: *Node,
+    /// References written so far.
+    refs: usize,
+    /// References in the whole output, known before the section is written.
+    total: usize = 0,
+};
 
 const Renderer = struct {
     w: *Io.Writer,
     arena: Allocator,
     ext: opts.Extensions,
+    safe: bool = false,
     defs: *const Footnotes,
     /// Last byte written, to decide whether a line break is needed.
     last: u8 = '\n',
@@ -60,8 +102,23 @@ const Renderer = struct {
         try self.lit(s[start..]);
     }
 
+    /// `s` HTML escaped, in memory.
+    fn escaped(self: *Renderer, s: []const u8) Error![]const u8 {
+        var buf: Io.Writer.Allocating = .init(self.arena);
+        const w = self.w;
+        const last = self.last;
+        self.w = &buf.writer;
+        defer {
+            self.w = w;
+            self.last = last;
+        }
+        try self.esc(s);
+        return buf.written();
+    }
+
     /// Raw HTML, with the tags GFM disallows shown as text when `tagfilter` is on.
     fn raw(self: *Renderer, s: []const u8) Error!void {
+        if (self.safe) return self.lit("<!-- raw HTML omitted -->");
         if (!self.ext.tagfilter) return self.lit(s);
         var start: usize = 0;
         var i: usize = 0;
@@ -72,6 +129,10 @@ const Renderer = struct {
             start = i + 1;
         }
         try self.lit(s[start..]);
+    }
+
+    fn url(self: *Renderer, s: []const u8) Error!void {
+        if (!self.safe or !isDangerousUrl(s)) try self.esc(s);
     }
 
     fn open(self: *Renderer, name: []const u8) Error!void {
@@ -88,6 +149,7 @@ const Renderer = struct {
         try self.lit(">");
     }
 
+    /// Writes the tree below `root`, leaving out the footnote definitions in it.
     fn render(self: *Renderer, root: *Node) Error!void {
         var walker = ast.Walker.init(root);
         // Footnote definitions are written at the end, not where they stand.
@@ -97,6 +159,7 @@ const Renderer = struct {
                 if (ev.node == s and !ev.entering) skip = null;
                 continue;
             }
+            if (ev.node == root and root.kind == .footnote_def) continue;
             if (ev.node.kind == .footnote_def and ev.entering) {
                 skip = ev.node;
                 continue;
@@ -105,30 +168,74 @@ const Renderer = struct {
         }
     }
 
-    fn firstRefSuffix(buf: []u8, n: usize) []const u8 {
+    /// What follows the label in the id of the `n`th reference to footnote
+    /// `key`: nothing for the first, then `-n`. Where that would be the id of a
+    /// footnote labelled `key-n`, `-again` is added, since ids must be unique.
+    fn refSuffix(self: *Renderer, key: []const u8, n: usize) Allocator.Error![]const u8 {
         if (n <= 1) return "";
-        return std.fmt.bufPrint(buf, "-{d}", .{n}) catch "";
+        var suffix = try std.fmt.allocPrint(self.arena, "-{d}", .{n});
+        while (self.defs.contains(try std.mem.concat(self.arena, u8, &.{ key, suffix }))) {
+            suffix = try std.mem.concat(self.arena, u8, &.{ suffix, "-again" });
+        }
+        return suffix;
+    }
+
+    /// The index in `used` of the footnote `key`, which is added on its first
+    /// use. Null when there is no such definition.
+    fn useFootnote(self: *Renderer, key: []const u8) Allocator.Error!?usize {
+        const def = self.defs.get(key) orelse return null;
+        const gop = try self.used_index.getOrPut(self.arena, key);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = self.used.items.len;
+            try self.used.append(self.arena, .{ .key = key, .def = def, .refs = 0 });
+        }
+        return gop.value_ptr.*;
+    }
+
+    /// Counts the references made inside footnotes, in the order they will be
+    /// written, so that every footnote's back-links are known before any of
+    /// them is. References in the body have already been counted in `refs`.
+    fn countFootnoteRefs(self: *Renderer) Allocator.Error!void {
+        for (self.used.items) |*u| u.total = u.refs;
+        var i: usize = 0;
+        while (i < self.used.items.len) : (i += 1) {
+            const def = self.used.items[i].def;
+            var walker = ast.Walker.init(def);
+            var images: usize = 0;
+            var nested: ?*Node = null;
+            while (walker.next()) |ev| {
+                if (nested) |skip| {
+                    if (ev.node == skip and !ev.entering) nested = null;
+                    continue;
+                }
+                if (ev.node.kind == .footnote_def and ev.node != def and ev.entering) {
+                    nested = ev.node;
+                    continue;
+                }
+                if (ev.node.kind == .image) {
+                    if (ev.entering) images += 1 else images -= 1;
+                }
+                // As when writing: none are made inside an image description.
+                if (ev.node.kind != .footnote_ref or images > 0) continue;
+                const at = (try self.useFootnote(ev.node.literal)) orelse continue;
+                self.used.items[at].total += 1;
+            }
+        }
     }
 
     fn footnoteRef(self: *Renderer, n: *Node) Error!void {
-        const def = self.defs.get(n.literal) orelse return;
-        const gop = try self.used_index.getOrPut(self.arena, n.literal);
-        if (!gop.found_existing) {
-            gop.value_ptr.* = self.used.items.len;
-            try self.used.append(self.arena, .{ .key = n.literal, .def = def, .refs = 0 });
-        }
-        const u = &self.used.items[gop.value_ptr.*];
+        const at = (try self.useFootnote(n.literal)) orelse return;
+        const u = &self.used.items[at];
         u.refs += 1;
         const key = try text.encodeUrl(self.arena, n.literal);
-        var nb: [24]u8 = undefined;
-        const suffix = firstRefSuffix(&nb, u.refs);
+        const suffix = try self.refSuffix(n.literal, u.refs);
         var ib: [24]u8 = undefined;
-        const idx = std.fmt.bufPrint(&ib, "{d}", .{gop.value_ptr.* + 1}) catch unreachable;
+        const idx = std.fmt.bufPrint(&ib, "{d}", .{at + 1}) catch unreachable;
         try self.lit("<sup class=\"footnote-ref\"><a href=\"#fn-");
-        try self.lit(key);
+        try self.esc(key);
         try self.lit("\" id=\"fnref-");
-        try self.lit(key);
-        try self.lit(suffix);
+        try self.esc(key);
+        try self.esc(suffix);
         try self.lit("\" data-footnote-ref>");
         try self.lit(idx);
         try self.lit("</a></sup>");
@@ -137,22 +244,22 @@ const Renderer = struct {
     /// The `<section class="footnotes">` with every referenced footnote.
     fn footnotes(self: *Renderer) Error!void {
         if (self.used.items.len == 0) return;
+        try self.countFootnoteRefs();
         try self.cr();
         try self.lit("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
         var i: usize = 0;
         while (i < self.used.items.len) : (i += 1) {
             const u = self.used.items[i];
-            const key = try text.encodeUrl(self.arena, u.key);
+            const key = try self.escaped(try text.encodeUrl(self.arena, u.key));
             try self.lit("<li id=\"fn-");
             try self.lit(key);
             try self.lit("\">\n");
 
             var back: std.ArrayList(u8) = .empty;
             var k: usize = 1;
-            while (k <= u.refs) : (k += 1) {
+            while (k <= u.total) : (k += 1) {
                 if (k > 1) try back.append(self.arena, ' ');
-                var sb: [24]u8 = undefined;
-                const suffix = firstRefSuffix(&sb, k);
+                const suffix = try self.escaped(try self.refSuffix(u.key, k));
                 var ib: [48]u8 = undefined;
                 const idx = if (k == 1)
                     std.fmt.bufPrint(&ib, "{d}", .{i + 1}) catch unreachable
@@ -163,13 +270,13 @@ const Renderer = struct {
                 try back.appendSlice(self.arena, "</a>");
             }
             self.backrefs = back.items;
-            self.backref_para = if (u.def.last_child) |lc| (if (lc.kind == .paragraph) lc else null) else null;
+            // The back-links go in the last paragraph. A definition nested in
+            // this one is not part of its content.
+            var last = u.def.last_child;
+            while (last != null and last.?.kind == .footnote_def) last = last.?.prev;
+            self.backref_para = if (last) |l| (if (l.kind == .paragraph) l else null) else null;
 
-            var walker = ast.Walker.init(u.def);
-            while (walker.next()) |ev| {
-                if (ev.node == u.def) continue;
-                try self.node(ev.node, ev.entering);
-            }
+            try self.render(u.def);
             if (self.backref_para == null) {
                 try self.lit(self.backrefs);
                 try self.cr();
@@ -241,7 +348,7 @@ const Renderer = struct {
                 if (entering) {
                     if (self.no_tags == 0) {
                         try self.lit("<a href=\"");
-                        try self.esc(n.literal);
+                        try self.url(n.literal);
                         try self.lit("\"");
                         if (n.title.len > 0) {
                             try self.lit(" title=\"");
@@ -256,7 +363,7 @@ const Renderer = struct {
                 if (entering) {
                     if (self.no_tags == 0) {
                         try self.lit("<img src=\"");
-                        try self.esc(n.literal);
+                        try self.url(n.literal);
                         try self.lit("\" alt=\"");
                     }
                     self.no_tags += 1;
@@ -403,10 +510,10 @@ fn disallowedTag(after_lt: []const u8) bool {
     return false;
 }
 
-pub fn write(gpa: Allocator, root: *Node, defs: *const Footnotes, ext: opts.Extensions, w: *Io.Writer) Error!void {
+pub fn write(gpa: Allocator, root: *Node, defs: *const Footnotes, ext: opts.Extensions, options: Options, w: *Io.Writer) Error!void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
-    var r: Renderer = .{ .w = w, .arena = arena.allocator(), .ext = ext, .defs = defs };
+    var r: Renderer = .{ .w = w, .arena = arena.allocator(), .ext = ext, .safe = options.safe, .defs = defs };
     try r.render(root);
     try r.footnotes();
 }

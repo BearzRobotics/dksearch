@@ -296,6 +296,8 @@ pub const KeyStore = struct {
     }
 
     pub fn deinit(self: *KeyStore) void {
+        var keys = self.windows.keyIterator();
+        while (keys.next()) |k| self.gpa.free(k.*);
         self.windows.deinit(self.gpa);
         self.arena.deinit();
     }
@@ -312,7 +314,7 @@ pub const KeyStore = struct {
         defer self.mutex.unlock(self.io);
         const gop = self.windows.getOrPut(self.gpa, id) catch return null; // out of memory: do not block anyone
         if (!gop.found_existing) {
-            gop.key_ptr.* = self.arena.allocator().dupe(u8, id) catch {
+            gop.key_ptr.* = self.gpa.dupe(u8, id) catch {
                 _ = self.windows.remove(id);
                 return null;
             };

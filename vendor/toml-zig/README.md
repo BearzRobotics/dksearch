@@ -23,4 +23,16 @@ var doc3 = try toml.Document.parse(gpa, text, .{ .version = .v1_0 }, &diag);
 - `zig build bench` — parse/write timings (ReleaseFast).
 - `zig build cli` — builds `zig-out/bin/toml-parse` (`gen <bytes>`, `slice|reader <file>`) for whole-process comparisons of two builds with [poop](https://github.com/andrewrk/poop): `poop 'old/toml-parse slice f.toml' 'new/toml-parse slice f.toml'`.
 
-`zig build test` runs the tests.
+`zig build test` runs the tests. `zig build conformance -Dsuite=PATH/toml-test/tests` runs the official [toml-test](https://github.com/toml-lang/toml-test) decoder cases from a local checkout.
+
+## License
+
+Copyright (c) 2026 Dakota James Owen Keeler.
+
+toml-zig is free software under the GNU Lesser General Public License, version
+2.1 or (at your option) any later version, with the Simple Library Usage
+Exception (`LGPL-2.1-or-later WITH Simple-Library-Usage-exception`).
+The exception lets you link it, also statically, into a program under terms of
+your choice, if you give prominent notice that the program uses toml-zig, and
+include its copyright notice among any the program displays. It comes with no
+warranty. See `LICENSE`. Releases made before this change were published under the MIT License.

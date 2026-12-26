@@ -6,6 +6,7 @@
 const std = @import("std");
 const Writer = std.Io.Writer;
 const dk = @import("dksearch");
+const brand = @import("brand.zig");
 const query = @import("query.zig");
 
 pub const style_css = @embedFile("assets/style.css");
@@ -136,6 +137,8 @@ pub const Mode = enum {
 
 pub const Form = struct {
     q: []const u8 = "",
+    /// A translation service's address with `{url}` in it: web results get a Translate link.
+    translate_url: ?[]const u8 = null,
     /// The owner is signed in and feedback is kept: the results carry good and bad buttons (added by search.js).
     feedback: bool = false,
     /// Words that recur in the titles of the results (`related.zig`): offered under the results as searches with the word added.
@@ -176,9 +179,6 @@ pub const Form = struct {
     /// Web results this server asked for from the providers, and who answered; shown below the local results.
     external: []const dk.fallback.External = &.{},
     external_notes: []const []const u8 = &.{},
-    /// The AI answer for this search (`answer=1`), its sources, or why there is none; and whether the box is offered.
-    answer: ?AnswerBlock = null,
-    answer_note: ?[]const u8 = null,
     /// A spelling of the query that does find something, offered when it found nothing.
     did_you_mean: ?[]const u8 = null,
     /// Excerpts shown per result (1 to 5); kept by the page links.
@@ -208,38 +208,250 @@ pub const Form = struct {
 
 pub const FallbackLink = struct { label: []const u8, href: []const u8 };
 
-pub const AnswerSource = struct { n: u32, title: []const u8, href: []const u8, source: []const u8 };
-pub const AnswerBlock = struct { text: []const u8, model: []const u8, sources: []const AnswerSource };
+pub const AnswerSource = dk.answer.Cited;
 
-/// The answer above the results: text only (never markup), labelled, with the passages it was made from.
-fn writeAnswer(w: *Writer, f: Form) Writer.Error!void {
-    if (f.answer_note) |n| {
-        try w.writeAll("<p class=\"muted small\">");
+/// The conversation screen (`/chat`): every exchange with its own sources, and the box for the next question.
+pub const Past = struct { id: []const u8, title: []const u8, updated: i64 };
+
+pub const Chat = struct {
+    /// The owner's saved conversations, when they are saved.
+    past: []const Past = &.{},
+    saving: bool = false,
+    turns: []const dk.answer.Turn = &.{},
+    /// A question that got no answer, and why.
+    asked: ?[]const u8 = null,
+    note: ?[]const u8 = null,
+    /// The conversation the next question continues.
+    talk: ?[]const u8 = null,
+    login: LoginNote = .none,
+    /// The source list under the question box: `sources`, `collections` and `picked` are used.
+    picker: Form = .{},
+};
+
+pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
+    try writeHead(w, brand.current.name);
+    try w.writeAll("<body class=\"chat\">");
+    try writeLoginButton(w, c.login);
+    try w.writeAll("<main><header class=\"chat-head\">");
+    try writeBrandHeading(w);
+    try w.writeAll("<a href=\"/chat\">New chat</a></header>\n");
+    if (c.saving) try writePastChats(w, c.past);
+    if (c.turns.len == 0 and c.asked == null) try w.writeAll("<p class=\"muted\">Ask a question about your documents. Every answer comes with its sources, to check.</p>\n");
+    for (c.turns, 1..) |t, i| {
+        const last = i == c.turns.len;
+        try w.writeAll(if (last and c.asked == null) "<section class=\"turn\" id=\"latest\">" else "<section class=\"turn\">");
+        const asked = if (t.asked.len > 0) t.asked else t.question;
+        try w.writeAll("<p class=\"you\">");
+        try writeEscaped(w, asked);
+        try w.writeAll("</p>");
+        if (!std.mem.eql(u8, asked, t.question)) {
+            try w.writeAll("<p class=\"understood muted small\">Understood as: ");
+            try writeEscaped(w, t.question);
+            try w.writeAll("</p>");
+        }
+        try w.writeAll("<div class=\"bot\">");
+        try writeClaims(w, t, i);
+        if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
+        try w.writeAll("</div>");
+        try writeFacts(w, t, i, last);
+        try w.writeAll("</section>\n");
+    }
+    if (c.asked) |q| {
+        try w.writeAll("<section class=\"turn\" id=\"latest\"><p class=\"you\">");
+        try writeEscaped(w, q);
+        try w.writeAll("</p></section>\n");
+    }
+    if (c.note) |n| {
+        try w.writeAll("<p class=\"notice\">");
         try writeEscaped(w, n);
         try w.writeAll("</p>\n");
     }
-    const a = f.answer orelse return;
-    try w.writeAll("<section class=\"answer\" aria-label=\"AI answer\"><h2>Answer</h2><p class=\"muted small\">Written by a language model (");
-    try writeEscaped(w, a.model);
-    try w.writeAll(") on this machine from the passages below. It can be wrong: check the sources.</p><p>");
-    var lines = std.mem.splitScalar(u8, a.text, '\n');
-    var first = true;
-    while (lines.next()) |l| {
-        if (!first) try w.writeAll("<br>");
-        first = false;
-        try writeEscaped(w, l);
-    }
-    try w.writeAll("</p><ol class=\"answer-sources\">");
-    for (a.sources) |s| {
-        try w.print("<li value=\"{d}\"><a href=\"", .{s.n});
-        try writeEscaped(w, s.href);
+    try w.writeAll("<form class=\"ask\" action=\"/chat#latest\" method=\"get\">");
+    if (c.talk) |talk| {
+        try w.writeAll("<input type=\"hidden\" name=\"talk\" value=\"");
+        try writeEscaped(w, talk);
         try w.writeAll("\">");
-        try writeEscaped(w, s.title);
-        try w.writeAll("</a> <span class=\"muted small\">");
-        try writeEscaped(w, s.source);
-        try w.writeAll("</span></li>");
     }
-    try w.writeAll("</ol></section>\n");
+    try w.writeAll("<input type=\"text\" name=\"q\" required minlength=\"3\" maxlength=\"500\" autocomplete=\"off\" placeholder=\"Ask a question\" aria-label=\"Ask a question\"><button type=\"submit\">Send</button>");
+    // Which sources to answer from: inside the form, so that the choice goes with each follow-up.
+    if (c.picker.sources.len > 1 or c.picker.collections.len > 0 or c.picker.picked.len > 0) {
+        if (c.picker.picked.len == 0) try w.writeAll("<details class=\"answer-sources\"><summary>Answer from: all sources</summary>") else try w.print("<details class=\"answer-sources\"><summary>Answer from: {d} chosen</summary>", .{c.picker.picked.len});
+        try writeSourcePicker(w, c.picker);
+        try w.writeAll("</details>");
+    }
+    try w.writeAll("</form>\n");
+    if (c.turns.len > 0) try w.writeAll("<p class=\"muted small\">Written by a language model on this machine. It can be wrong: check the sources.</p>\n");
+    try writeFooter(w);
+    try w.writeAll("</main>" ++ search_script ++ "</body></html>\n");
+}
+
+/// The owner's saved conversations, latest first: each opens, and can be renamed or deleted.
+fn writePastChats(w: *Writer, past: []const Past) Writer.Error!void {
+    try w.print("<details class=\"past-chats\"><summary>Past chats ({d})</summary><ul>", .{past.len});
+    for (past) |p| {
+        const seconds: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(p.updated, 0)) };
+        const day = seconds.getEpochDay().calculateYearDay();
+        const month = day.calculateMonthDay();
+        try w.writeAll("<li><a href=\"/chat?talk=");
+        try writeEscaped(w, p.id);
+        try w.writeAll("#latest\">");
+        try writeEscaped(w, p.title);
+        try w.print("</a> <span class=\"muted small\">{d}-{d:0>2}-{d:0>2}</span><details><summary>Edit</summary>", .{ day.year, month.month.numeric(), month.day_index + 1 });
+        try w.writeAll("<form action=\"/chats\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"");
+        try writeEscaped(w, p.id);
+        try w.writeAll("\"><input type=\"text\" name=\"title\" maxlength=\"80\" aria-label=\"New name\" value=\"");
+        try writeEscaped(w, p.title);
+        try w.writeAll("\"><button type=\"submit\" name=\"action\" value=\"rename\">Rename</button><button type=\"submit\" name=\"action\" value=\"delete\">Delete</button></form></details></li>");
+    }
+    try w.writeAll("</ul></details>\n");
+}
+
+/// The answer's text, escaped, with each `[2]` (or `[1, 3]`) that names a source turned into a link to it.
+fn writeCited(w: *Writer, text: []const u8, sources: usize, turn: usize) Writer.Error!void {
+    var i: usize = 0;
+    var plain: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '\n') {
+            try writeEscaped(w, text[plain..i]);
+            try w.writeAll("<br>");
+            plain = i + 1;
+            continue;
+        }
+        if (text[i] != '[') continue;
+        const end = std.mem.indexOfScalarPos(u8, text, i + 1, ']') orelse continue;
+        const inner = text[i + 1 .. end];
+        var numbers = std.mem.splitScalar(u8, inner, ',');
+        const all_known = while (numbers.next()) |raw| {
+            const n = std.fmt.parseInt(usize, std.mem.trim(u8, raw, " "), 10) catch break false;
+            if (n == 0 or n > sources) break false;
+        } else true;
+        if (!all_known) continue;
+        try writeEscaped(w, text[plain..i]);
+        numbers.reset();
+        var first = true;
+        while (numbers.next()) |raw| {
+            const n = std.mem.trim(u8, raw, " ");
+            if (!first) try w.writeAll(" ");
+            first = false;
+            try w.print("<a class=\"cite\" href=\"#src-{d}-{s}\">[{s}]</a>", .{ turn, n, n });
+        }
+        i = end;
+        plain = end + 1;
+    }
+    try writeEscaped(w, text[plain..]);
+}
+
+const max_answer_sources = 50;
+
+/// The answer sentence by sentence, each tinted by the source it names.
+fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
+    var buf: [64 * 1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    var texts: [max_answer_sources][]const u8 = undefined;
+    var headings: [max_answer_sources][]const u8 = undefined;
+    const n = @min(a.sources.len, texts.len);
+    for (a.sources[0..n], texts[0..n], headings[0..n]) |s, *t, *h| {
+        t.* = s.text;
+        h.* = s.heading;
+    }
+    // An answer too large to take apart is shown without the tints.
+    const list = dk.answer.claims(fixed.allocator(), a.answer, texts[0..n], headings[0..n]) catch return writeCited(w, a.answer, a.sources.len, turn);
+    var at: usize = 0;
+    for (list) |c| {
+        try writeCited(w, a.answer[at..c.start], a.sources.len, turn);
+        try w.writeAll("<span class=\"claim");
+        if (c.cites.len > 0) try w.print(" c{d}", .{(c.cites[0] - 1) % 6});
+        if (!c.supported) try w.writeAll(if (c.cites.len > 0) " weak\" title=\"The passage it cites does not clearly say this: check it" else " weak\" title=\"No source is named for this");
+        try w.writeAll("\">");
+        try writeCited(w, a.answer[c.start..c.end], a.sources.len, turn);
+        try w.writeAll("</span>");
+        if (c.caution) |why| {
+            try w.writeAll(" <strong class=\"caution\">&#9888; ");
+            try writeEscaped(w, why);
+            try w.writeAll("</strong>");
+        }
+        at = c.end;
+    }
+    try writeCited(w, a.answer[at..], a.sources.len, turn);
+}
+
+/// A source's passage with the sentences the answer drew from highlighted.
+fn writePassage(w: *Writer, answer: []const u8, s: AnswerSource) Writer.Error!void {
+    var buf: [64 * 1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    const marks = drawn(fixed.allocator(), answer, s) catch return writeEscaped(w, s.text);
+    var at: usize = 0;
+    for (marks) |r| {
+        try writeEscaped(w, s.text[at..r.start]);
+        try w.print("<mark class=\"c{d}\">", .{(s.n -| 1) % 6});
+        try writeEscaped(w, s.text[r.start..r.end]);
+        try w.writeAll("</mark>");
+        at = r.end;
+    }
+    try writeEscaped(w, s.text[at..]);
+}
+
+fn drawn(a: std.mem.Allocator, answer: []const u8, s: AnswerSource) std.mem.Allocator.Error![]const dk.answer.Range {
+    var statements: std.ArrayList([]const u8) = .empty;
+    for (try dk.answer.sentences(a, answer)) |r| {
+        const sentence = answer[r.start..r.end];
+        var at: usize = 0;
+        const names = while (std.mem.indexOfScalarPos(u8, sentence, at, '[')) |open| {
+            const close = std.mem.indexOfScalarPos(u8, sentence, open, ']') orelse break false;
+            var numbers = std.mem.splitScalar(u8, sentence[open + 1 .. close], ',');
+            while (numbers.next()) |raw| {
+                if ((std.fmt.parseInt(u32, std.mem.trim(u8, raw, " "), 10) catch 0) == s.n) break;
+            } else {
+                at = close + 1;
+                continue;
+            }
+            break true;
+        } else false;
+        if (names) try statements.append(a, sentence);
+    }
+    return dk.answer.drawnFrom(a, s.text, statements.items);
+}
+
+/// The side panel: every source with its passage and page. The stylesheet shows it when a link into it is followed,
+/// without any script; its page pictures are only fetched then.
+fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.Error!void {
+    if (t.sources.len == 0) return;
+    // The button on the right, like the menu button on the left.
+    if (button) try w.print("<a class=\"facts-open\" href=\"#facts-{d}\" title=\"Check your sources\" aria-label=\"Check your sources\">&#128214;</a>", .{turn});
+    try w.print("<aside class=\"facts\" id=\"facts-{d}\" aria-label=\"Sources of the answer\"><a class=\"facts-close\" href=\"#closed\">Close</a><h2>Sources</h2>\n", .{turn});
+    for (t.sources) |s| {
+        try w.print("<article id=\"src-{d}-{d}\"><h3>[{d}] ", .{ turn, s.n, s.n });
+        try writeEscaped(w, s.title);
+        try w.writeAll("</h3><p class=\"muted small\">");
+        if (s.year) |y| try w.print("Published {d}. ", .{y});
+        if (s.page) |p| try w.print("Page {d}. ", .{p});
+        try writeEscaped(w, s.heading);
+        try w.writeAll("</p><blockquote>");
+        try writePassage(w, t.answer, s);
+        try w.writeAll("</blockquote>");
+        if (s.page_image) |u| {
+            try w.writeAll("<img loading=\"lazy\" alt=\"The page in the PDF\" src=\"");
+            try writeEscaped(w, u);
+            try w.writeAll("\">");
+        }
+        try w.writeAll("<p class=\"small\">");
+        if (s.pdf) |u| {
+            try w.writeAll("<a href=\"");
+            try writeEscaped(w, u);
+            try w.writeAll("\" target=\"_blank\" rel=\"noopener\">Open the PDF here</a> &middot; ");
+        }
+        try w.writeAll("<a href=\"");
+        try writeEscaped(w, s.href);
+        try w.writeAll("\">The whole text</a></p></article>\n");
+    }
+    try w.writeAll("</aside>\n");
+}
+
+test "citations in an answer lead into the side panel; other brackets stay text" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeCited(&aw.writer, "Juries may acquit [1, 2]. <b> [9] [sic]", 2, 3);
+    try std.testing.expectEqualStrings("Juries may acquit <a class=\"cite\" href=\"#src-3-1\">[1]</a> <a class=\"cite\" href=\"#src-3-2\">[2]</a>. &lt;b&gt; [9] [sic]", aw.written());
 }
 
 /// `12345` as `12,345`.
@@ -259,7 +471,9 @@ pub fn writeSourcesPage(w: *Writer, rows: []const SourceRow, now: i64) Writer.Er
     try writeHead(w, "Sources");
     try w.writeAll("<body>");
     try writeSidePanel(w, false, .none);
-    try w.writeAll("<main class=\"results-page\"><div class=\"head\"><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1></div><h2>Sources</h2>");
+    try w.writeAll("<main class=\"results-page\"><div class=\"head\">");
+    try writeBrandHeading(w);
+    try w.writeAll("</div><h2>Sources</h2>");
     if (rows.len == 0) {
         try w.writeAll("<p class=\"notice\">No sources are available here.</p>");
     } else {
@@ -292,6 +506,7 @@ pub fn writeSourcesPage(w: *Writer, rows: []const SourceRow, now: i64) Writer.Er
         }
         try w.writeAll("</tbody></table></div>");
     }
+    try writeFooter(w);
     try w.writeAll("</main></body></html>\n");
 }
 
@@ -302,7 +517,32 @@ pub fn writeHead(w: *Writer, title: []const u8) Writer.Error!void {
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" ++
         "<title>");
     try writeEscaped(w, title);
-    try w.writeAll("</title><link rel=\"stylesheet\" href=\"/assets/style.css?v=" ++ style_version ++ "\"></head>\n");
+    try w.writeAll("</title><link rel=\"stylesheet\" href=\"/assets/style.css?v=" ++ style_version ++ "\">");
+    const b = brand.current;
+    if (b.css.len > 0) try w.print("<link rel=\"stylesheet\" href=\"/assets/brand.css?v={x}\">", .{std.hash.Wyhash.hash(0, b.css)});
+    if (b.favicon != null) try w.writeAll("<link rel=\"icon\" href=\"/assets/favicon\">");
+    try w.writeAll("</head>\n");
+}
+
+/// The server's name, or its logo, linking home.
+pub fn writeBrandName(w: *Writer) Writer.Error!void {
+    if (brand.current.logo == null) return writeEscaped(w, brand.current.name);
+    try w.writeAll("<img class=\"brandlogo\" src=\"/assets/logo\" alt=\"");
+    try writeEscaped(w, brand.current.name);
+    try w.writeAll("\">");
+}
+
+fn writeBrandHeading(w: *Writer) Writer.Error!void {
+    try w.writeAll("<h1 class=\"brand\"><a href=\"/\">");
+    try writeBrandName(w);
+    try w.writeAll("</a></h1>");
+}
+
+pub fn writeFooter(w: *Writer) Writer.Error!void {
+    if (brand.current.footer.len == 0) return;
+    try w.writeAll("<footer class=\"brandfoot muted small\">");
+    try writeEscaped(w, brand.current.footer);
+    try w.writeAll("</footer>");
 }
 
 fn isPicked(picked: []const []const u8, value: []const u8) bool {
@@ -408,6 +648,8 @@ fn writeForm(w: *Writer, f: Form) Writer.Error!void {
     for (Mode.list) |m| {
         try w.print("<button type=\"submit\" name=\"type\" value=\"{s}\" class=\"mode{s}\" aria-pressed=\"{s}\" title=\"Search {s}\"><span class=\"ico\" aria-hidden=\"true\">{s}</span><span class=\"lbl\">{s}</span></button>", .{ m.value(), if (m == f.mode) " on" else "", if (m == f.mode) "true" else "false", m.label(), m.icon(), m.label() });
     }
+    // Chat is not a sort of result: it takes what is typed to the conversation screen.
+    if (f.answers_offered) try w.writeAll("<button type=\"submit\" name=\"answer\" value=\"1\" class=\"mode\" title=\"Chat with your documents\"><span class=\"ico\" aria-hidden=\"true\">&#128172;</span><span class=\"lbl\">Chat</span></button>");
     try w.writeAll("</nav>");
     const open = if (f.language.len > 0 or f.picked.len > 0 or f.sort.len > 0 or f.peers_on) " open" else "";
     try w.writeAll("<div class=\"filterrow\">");
@@ -528,11 +770,13 @@ fn writeSafeForms(w: *Writer, note: SafeNote, back: []const u8) Writer.Error!voi
 
 pub fn writeHomeForm(w: *Writer, notice: ?[]const u8, form: Form) Writer.Error!void {
     const regex_enabled = form.regex_enabled;
-    try writeHead(w, "dksearch");
+    try writeHead(w, brand.current.name);
     try w.writeAll("<body class=\"home\">");
     try writeLoginButton(w, form.login);
     try writeSidePanel(w, regex_enabled, form.login);
-    try w.writeAll("<main><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1>\n");
+    try w.writeAll("<main>");
+    try writeBrandHeading(w);
+    try w.writeAll("\n");
     try writeForm(w, form);
     if (notice) |n| {
         try w.writeAll("<p class=\"error\" role=\"alert\">");
@@ -540,17 +784,19 @@ pub fn writeHomeForm(w: *Writer, notice: ?[]const u8, form: Form) Writer.Error!v
         try w.writeAll("</p>");
     }
     try w.writeAll(search_script);
+    try writeFooter(w);
     try w.writeAll("</main></body></html>\n");
 }
 
 pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page_size: u32) Writer.Error!void {
-    try writeHead(w, if (f.q.len > 0) f.q else "dksearch");
+    try writeHead(w, if (f.q.len > 0) f.q else brand.current.name);
     try w.writeAll("<body>");
     try writeLoginButton(w, f.login);
     try writeSidePanel(w, f.regex_enabled, f.login);
     // The gallery uses the width of the window (the text results keep a reading width).
     try w.writeAll(if (f.images) "<main class=\"results-page gallery-page\">" else "<main class=\"results-page\">");
-    try w.writeAll("<div class=\"head\"><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1>");
+    try w.writeAll("<div class=\"head\">");
+    try writeBrandHeading(w);
     try writeForm(w, f);
     try w.writeAll("</div>\n");
     if (f.semantic_text) |t| {
@@ -559,7 +805,6 @@ pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page
         try w.writeAll("</p>\n");
     }
     try writeInterpretation(w, f, page, offset);
-    try writeAnswer(w, f);
     if (f.default_note) |name| {
         try w.writeAll("<p class=\"muted small\">Searching only <strong>");
         try writeEscaped(w, name);
@@ -602,7 +847,7 @@ pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page
             try w.writeAll("\"");
         }
         try w.writeAll(">\n");
-        for (page.hits) |h| try writeHit(w, h);
+        for (page.hits) |h| try writeHit(w, h, f.translate_url);
         try w.writeAll("</ol>\n");
     }
 
@@ -652,6 +897,7 @@ pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page
         try w.writeAll("</span></nav>\n");
     }
     try w.writeAll(search_script);
+    try writeFooter(w);
     try w.writeAll("</main></body></html>\n");
 }
 
@@ -744,7 +990,7 @@ fn writeInterpretation(w: *Writer, f: Form, page: dk.search.Page, offset: u32) W
     _ = offset;
 }
 
-fn writeHit(w: *Writer, h: dk.search.Hit) Writer.Error!void {
+fn writeHit(w: *Writer, h: dk.search.Hit, translate: ?[]const u8) Writer.Error!void {
     try w.writeAll("<li>");
     const label = h.title orelse h.url orelse "(untitled)";
     if (h.url) |u| if (h.remote_view == null and std.mem.startsWith(u8, u, "zim://")) {
@@ -767,6 +1013,7 @@ fn writeHit(w: *Writer, h: dk.search.Hit) Writer.Error!void {
         try w.writeAll("<div class=\"url\">");
         try writeEscaped(w, u);
         try w.writeAll("</div>");
+        if (translate) |service| if (isPublicWeb(u)) try writeTranslateLink(w, service, u);
         return finishHit(w, h);
     };
     // An address a browser cannot open (a file on the server, for instance): the title opens the viewer.
@@ -781,6 +1028,32 @@ fn writeHit(w: *Writer, h: dk.search.Hit) Writer.Error!void {
         try w.writeAll("</div>");
     }
     try finishHit(w, h);
+}
+
+/// Whether an address is one an outside service could fetch. Hidden services, this machine and private networks are
+/// not, and naming them to such a service would tell it they exist.
+fn isPublicWeb(url: []const u8) bool {
+    const rest = if (std.ascii.startsWithIgnoreCase(url, "https://")) url[8..] else if (std.ascii.startsWithIgnoreCase(url, "http://")) url[7..] else return false;
+    const authority = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    if (authority.len == 0 or std.mem.indexOfAny(u8, authority, "@[") != null) return false;
+    const host = std.mem.trimEnd(u8, authority[0 .. std.mem.indexOfScalar(u8, authority, ':') orelse authority.len], ".");
+    const dot = std.mem.lastIndexOfScalar(u8, host, '.') orelse return false;
+    // A name ends in letters; an address in digits.
+    if (dot + 1 >= host.len or std.ascii.isDigit(host[dot + 1])) return false;
+    for ([_][]const u8{ ".onion", ".i2p", ".local", ".localhost", ".lan", ".internal", ".home", ".arpa" }) |private| {
+        if (std.ascii.endsWithIgnoreCase(host, private)) return false;
+    }
+    return true;
+}
+
+/// The configured translation service, with the page's address where `{url}` stands.
+fn writeTranslateLink(w: *Writer, service: []const u8, url: []const u8) Writer.Error!void {
+    const at = std.mem.indexOf(u8, service, "{url}") orelse return;
+    try w.writeAll("<a class=\"translate small\" href=\"");
+    try writeEscaped(w, service[0..at]);
+    try query.writeEncoded(w, url);
+    try writeEscaped(w, service[at + "{url}".len ..]);
+    try w.writeAll("\" rel=\"noopener noreferrer\">Translate this page</a>");
 }
 
 /// Pictures as a grid: the picture itself from this server when its original is served (the browser scales it; nothing is
@@ -976,7 +1249,9 @@ pub const OpenLink = struct { href: []const u8, label: []const u8 };
 
 /// One line at the top of the viewer pages: the name and a search box.
 fn writeTopBar(w: *Writer, mode: Mode) Writer.Error!void {
-    try w.writeAll("<header class=\"topbar\"><a class=\"brand\" href=\"/\">dksearch</a>" ++
+    try w.writeAll("<header class=\"topbar\"><a class=\"brand\" href=\"/\">");
+    try writeBrandName(w);
+    try w.writeAll("</a>" ++
         "<form class=\"search\" action=\"/search\" method=\"get\" role=\"search\">" ++
         "<input type=\"search\" name=\"q\" maxlength=\"1024\" aria-label=\"Search\" placeholder=\"Search\">" ++
         "<button type=\"submit\"");
@@ -998,7 +1273,9 @@ pub fn writeArticle(w: *Writer, title: []const u8, source: []const u8, body: []c
     try writeEscaped(w, source);
     try w.writeAll("</a></p>\n<div class=\"doctext rendered article\">");
     try w.writeAll(body);
-    try w.writeAll("</div>\n<p><a href=\"/\">&larr; New search</a></p></main></body></html>\n");
+    try w.writeAll("</div>\n<p><a href=\"/\">&larr; New search</a></p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 pub fn writeDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, cut: bool, open_links: []const OpenLink, rendered: ?[]const u8, is_markdown: bool, similar: []const dk.search.Hit) Writer.Error!void {
@@ -1083,7 +1360,9 @@ pub fn writeDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, cut: bool,
         }
         try w.writeAll("</ul></section>");
     }
-    try w.writeAll("<p><a href=\"/\">&larr; New search</a></p></main></body></html>\n");
+    try w.writeAll("<p><a href=\"/\">&larr; New search</a></p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 /// The page of a picture: the picture itself first (from the original this server serves, or through the relay), with
@@ -1150,8 +1429,10 @@ pub fn writeImageDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, src: 
         try w.writeAll("</dd>");
     }
     if (page_url) |u| {
-        try w.writeAll("<dt>Found on</dt><dd>");
-        if (isLinkable(u)) {
+        // A picture taken out of a book points back to the book's own page here.
+        const in_book = std.mem.startsWith(u8, u, "/doc/");
+        try w.writeAll(if (in_book) "<dt>In the book</dt><dd>" else "<dt>Found on</dt><dd>");
+        if (in_book or isLinkable(u)) {
             try w.writeAll("<a href=\"");
             try writeEscaped(w, u);
             try w.writeAll("\" rel=\"noopener noreferrer\">");
@@ -1212,7 +1493,9 @@ pub fn writeImageDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, src: 
         }
         try w.writeAll("</ul></section>");
     }
-    try w.writeAll("<p><a href=\"/\">&larr; New search</a></p></main></body></html>\n");
+    try w.writeAll("<p><a href=\"/\">&larr; New search</a></p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 fn hostOf(url: []const u8) ?[]const u8 {
@@ -1289,7 +1572,9 @@ fn writeSearchLink(w: *Writer, f: Form, offset: u32, extra: ?[]const u8, label_h
 /// The search tips page: the query language, typo tolerance, examples.
 pub fn writeHelpSearch(w: *Writer, regex_enabled: bool) Writer.Error!void {
     try writeHead(w, "Search tips - dksearch");
-    try w.writeAll("<body><main><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1><h2>Search tips</h2>\n");
+    try w.writeAll("<body><main>");
+    try writeBrandHeading(w);
+    try w.writeAll("<h2>Search tips</h2>\n");
     try w.writeAll("<p>Just type words: results contain all of them, best matches first, and a title match counts more than a match in the text. Capitalised <code>AND</code>, <code>OR</code> and <code>NOT</code> and a few symbols let you say more.</p>\n");
     try w.writeAll("<div class=\"tablewrap\"><table class=\"data\"><thead><tr><th>You type</th><th>It means</th></tr></thead><tbody>");
     const rows = [_][2][]const u8{
@@ -1330,13 +1615,17 @@ pub fn writeHelpSearch(w: *Writer, regex_enabled: bool) Writer.Error!void {
     try w.writeAll("<h3>You do not have to spell everything right</h3><p>If a search finds fewer than three results, dksearch automatically tries again with words of the index that are a typo away (a letter missing, extra, wrong or swapped; two typos for words of six letters or more) and tells you it did, with a link to search exactly as typed. Short words (three letters or fewer) are never guessed at. To force it for one word, write <code>word~</code>, or <code>word~1</code> or <code>word~2</code> to say how many typos to allow.</p>\n");
     try w.writeAll("<h3>Good to know</h3><ul><li><code>AND</code>, <code>OR</code> and <code>NOT</code> only count as operators in capital letters; <code>and</code> or <code>or</code> in lower case are ordinary words. To search for the word itself, put it in quotes: <code>\"OR\"</code>.</li><li>A search with only excluded words (<code>-android</code>) has nothing to look for: add a word you do want.</li><li>When your query used these features, the results page shows how it was read (&ldquo;Searching for: &hellip;&rdquo;).</li>");
     if (regex_enabled) try w.writeAll("<li>For patterns that words cannot express (codes, dates, phone numbers), see <a href=\"/help/regex\">regular expressions</a>.</li>");
-    try w.writeAll("</ul><p><a href=\"/\">&larr; Back to search</a></p></main></body></html>\n");
+    try w.writeAll("</ul><p><a href=\"/\">&larr; Back to search</a></p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 /// How the regex filter works, with the limits this server applies.
 pub fn writeHelpRegex(w: *Writer, limits: ?dk.regexsearch.Limits) Writer.Error!void {
     try writeHead(w, "Regular expressions - dksearch");
-    try w.writeAll("<body><main><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1><h2>Regular expressions</h2>\n");
+    try w.writeAll("<body><main>");
+    try writeBrandHeading(w);
+    try w.writeAll("<h2>Regular expressions</h2>\n");
     try w.writeAll("<p>A regular expression (&ldquo;regex&rdquo;) describes a pattern of text, such as &ldquo;three digits, a dash, four digits&rdquo;. Use one when words cannot say what you are looking for: part numbers, dates, phone numbers, spellings like <code>colou?r</code>.</p>\n");
     try w.writeAll("<h3>How to write one</h3><p>Type it in the search box between slashes after <code>re:</code>, together with your words and any filters: <code>invoice ext:pdf re:/INV-\\d{6}/</code>. Put <code>i</code> after the closing slash to ignore case (<code>re:/colou?r/i</code>). A minus in front, <code>-re:/draft/</code>, keeps only the documents that do <em>not</em> match. To match a slash, write <code>\\/</code>. One pattern per search.</p>\n");
     try w.writeAll("<h3>How a regex search works</h3><ol><li><strong>Your words choose the documents.</strong> Type at least one word in the search box. dksearch finds the documents that contain your words, best matches first, using its index. This is what keeps it fast.</li><li><strong>Then the regex checks their text.</strong> Each of those documents is read and tested against your pattern. Only the ones that contain a match are kept, and the match is highlighted in the result.</li><li><strong>It stops at a limit.</strong> To keep the server responsive it checks a limited number of documents; if it stopped early, the results may be incomplete, so make the words more specific.</li></ol>\n");
@@ -1368,14 +1657,103 @@ pub fn writeHelpRegex(w: *Writer, limits: ?dk.regexsearch.Limits) Writer.Error!v
         .{ "\\b[A-Z]{2,}\\b", "an ALL-CAPS word of two or more letters" },
     };
     for (ex) |r| try w.print("<tr><td><code>{s}</code></td><td>{s}</td></tr>", .{ r[0], r[1] });
-    try w.writeAll("</tbody></table></div>\n<h3>Limits to know about</h3><ul><li>The pattern is matched on characters: <code>.</code> is one letter such as &eacute;, <code>[&agrave;-&yuml;]</code> is a range of letters and <code>\\w</code> includes letters outside ASCII. Unicode properties such as <code>\\p{L}</code> are not available, and case-insensitive matching only folds ASCII letters.</li><li>A pattern that takes too long on the documents it is tried on is refused with an explanation: make it simpler, for example avoid nesting <code>(a+)+</code>.</li><li>The pattern is part of the query, so the words and filters next to it can still use quotes, OR, NOT and so on (see <a href=\"/help/search\">search tips</a>).</li></ul><p><a href=\"/\">&larr; Back to search</a></p></main></body></html>\n");
+    try w.writeAll("</tbody></table></div>\n<h3>Limits to know about</h3><ul><li>The pattern is matched on characters: <code>.</code> is one letter such as &eacute;, <code>[&agrave;-&yuml;]</code> is a range of letters and <code>\\w</code> includes letters outside ASCII. Unicode properties such as <code>\\p{L}</code> are not available, and case-insensitive matching only folds ASCII letters.</li><li>A pattern that takes too long on the documents it is tried on is refused with an explanation: make it simpler, for example avoid nesting <code>(a+)+</code>.</li><li>The pattern is part of the query, so the words and filters next to it can still use quotes, OR, NOT and so on (see <a href=\"/help/search\">search tips</a>).</li></ul><p><a href=\"/\">&larr; Back to search</a></p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 pub fn writeError(w: *Writer, status_text: []const u8, message: []const u8) Writer.Error!void {
     try writeHead(w, status_text);
-    try w.writeAll("<body><main><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1><p class=\"error\">");
+    try w.writeAll("<body><main>");
+    try writeBrandHeading(w);
+    try w.writeAll("<p class=\"error\">");
     try writeEscaped(w, message);
-    try w.writeAll("</p><p><a href=\"/\">Back to search</a></p></main></body></html>\n");
+    try w.writeAll("</p><p><a href=\"/\">Back to search</a></p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
+}
+
+pub const CitingCase = struct {
+    href: []const u8,
+    title: []const u8,
+    year: []const u8,
+    mentions: []const dk.goodlaw.Mention,
+
+    fn warned(self: CitingCase) bool {
+        return self.mentions.len > 0 and self.mentions[0].warning != null;
+    }
+
+    /// Those with a warning first, then the newest.
+    pub fn before(_: void, a: CitingCase, b: CitingCase) bool {
+        if (a.warned() != b.warned()) return a.warned();
+        return std.mem.order(u8, a.year, b.year) == .gt;
+    }
+};
+
+pub fn writeTranslation(w: *Writer, back: []const u8, title: []const u8, language: []const u8, text: []const u8, part: usize, of: usize) Writer.Error!void {
+    try writeHead(w, "Translation");
+    try w.writeAll("<body>");
+    try writeTopBar(w, .all);
+    try w.writeAll("<main class=\"docpage\"><h2 class=\"doctitle\">Translation of <a href=\"");
+    try writeEscaped(w, back);
+    try w.writeAll("\">");
+    try writeEscaped(w, title);
+    try w.writeAll("</a> into ");
+    try writeEscaped(w, language);
+    try w.print("</h2>\n<p><strong>Made by a machine and may be wrong</strong>, legal and religious terms especially. Check anything that matters against the original. Part {d} of {d}.</p>\n<div style=\"white-space: pre-wrap\">", .{ part, of });
+    try writeEscaped(w, text);
+    try w.writeAll("</div>\n<p>");
+    for ([_]struct { bool, usize, []const u8 }{ .{ part > 1, part -| 1, "Previous part" }, .{ part < of, part + 1, "Next part" } }) |link| {
+        if (!link[0]) continue;
+        try w.writeAll("<a rel=\"nofollow\" href=\"");
+        try writeEscaped(w, back);
+        try w.print("/translate?part={d}\">{s}</a> ", .{ link[1], link[2] });
+    }
+    try w.writeAll("</p>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
+}
+
+pub fn writeCitedBy(w: *Writer, back: []const u8, title: []const u8, cases: []const CitingCase, more: bool) Writer.Error!void {
+    try writeHead(w, "Later cases that cite this");
+    try w.writeAll("<body>");
+    try writeTopBar(w, .all);
+    try w.writeAll("<main class=\"docpage\"><h2 class=\"doctitle\">Later cases that cite <a href=\"");
+    try writeEscaped(w, back);
+    try w.writeAll("\">");
+    try writeEscaped(w, title);
+    try w.writeAll("</a></h2>\n<p><strong>This does not say whether the case is still good law.</strong> It lists the cases on this server that cite it, " ++
+        "and marks those with a word such as \"overruled\" near the citation. The word may be about something else, and a case can be " ++
+        "overturned without being cited this way. Read the cases before you rely on this one.</p>\n");
+    var warned: usize = 0;
+    for (cases) |c| {
+        if (c.warned()) warned += 1;
+    }
+    if (cases.len == 0) {
+        try w.writeAll("<p>No later case on this server cites it. That may only mean that this server does not hold them.</p>\n");
+    } else try w.print("<p>{d} case(s){s}, {d} to read first.</p>\n<ol>", .{ cases.len, if (more) " (more exist than are shown)" else "", warned });
+    for (cases) |c| {
+        try w.writeAll("<li><a href=\"");
+        try writeEscaped(w, c.href);
+        try w.writeAll("\">");
+        try writeEscaped(w, c.title);
+        try w.writeAll("</a>");
+        for (c.mentions) |m| {
+            try w.writeAll("<p class=\"muted\">");
+            if (m.warning) |word| {
+                try w.writeAll("<strong class=\"error\">");
+                try writeEscaped(w, word);
+                try w.writeAll("?</strong> ");
+            }
+            try w.writeAll("&hellip;");
+            try writeEscaped(w, m.excerpt);
+            try w.writeAll("&hellip;</p>");
+        }
+        try w.writeAll("</li>\n");
+    }
+    if (cases.len > 0) try w.writeAll("</ol>\n");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 // ---------------------------------------------------------------- tests
@@ -1504,4 +1882,14 @@ test "a result shows its tags as links, and tags shared by several results are o
     const none = try render(writeResults, .{ Form{ .q = "sky" }, dk.search.Page{ .hits = &bare, .has_more = false }, @as(u32, 0), @as(u32, 10) });
     defer testing.allocator.free(none);
     try testing.expect(std.mem.indexOf(u8, none, "Narrow by tag") == null and std.mem.indexOf(u8, none, "class=\"tags\"") == null);
+}
+
+test "a translate link is offered only for addresses an outside service could reach" {
+    for ([_][]const u8{ "https://example.org/a?b=1", "http://de.wikipedia.org:80/wiki/Recht" }) |u| try std.testing.expect(isPublicWeb(u));
+    for ([_][]const u8{ "file:///a.pdf", "http://localhost/x", "http://192.168.1.4/x", "http://abc.onion/x", "http://wiki.lan/", "http://intranet/", "https://user:pw@example.org/", "http://[::1]/", "http://printer.local./" }) |u|
+        try std.testing.expect(!isPublicWeb(u));
+    var buf: [256]u8 = undefined;
+    var w: Writer = .fixed(&buf);
+    try writeTranslateLink(&w, "https://t.example/tr?tl=en&u={url}", "https://example.org/a b");
+    try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "href=\"https://t.example/tr?tl=en&amp;u=https%3A%2F%2Fexample.org%2Fa") != null);
 }

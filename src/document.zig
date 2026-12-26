@@ -52,6 +52,10 @@ pub const Extra = struct {
     value: []const u8,
 };
 
+/// The first line of the text of a picture taken out of a book's Markdown: such a record is found by its caption and by
+/// likeness, and is not worth a meaning vector.
+pub const book_picture_marker = "Picture in a book\n";
+
 pub const Document = struct {
     // --- Identity and provenance (required) ---
     /// Name of the connector instance that produced this record.

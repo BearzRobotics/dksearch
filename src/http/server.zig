@@ -436,22 +436,93 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
             dreq.body = br.readAlloc(a, @intCast(clen)) catch return;
         }
 
+        // No deadline while the answer is being made: the sweeper would cut off a slow one (a model writing an answer
+        // takes longer than the time allowed for sending). The work has time limits of its own.
+        state.clearDeadline(slot);
         const resp = state.dispatcher.handle(state.dispatcher.ptr, a, dreq);
+        state.setDeadline(slot, lim.write_timeout_ms);
         const headers = a.alloc(http.Header, resp.headers.len + 1) catch return;
         headers[0] = .{ .name = "content-type", .value = resp.content_type };
         @memcpy(headers[1..], resp.headers);
 
         const keep = req.head.keep_alive and served < lim.max_requests_per_connection and
             !state.draining.load(.acquire);
-        req.respond(resp.body, .{ .status = resp.status, .keep_alive = keep, .extra_headers = headers }) catch return;
+        const options: http.Server.Request.RespondOptions = .{ .status = resp.status, .keep_alive = keep, .extra_headers = headers };
+        if (resp.file) |f| {
+            defer f.file.close(f.io);
+            sendFile(&req, f, options) catch return;
+        } else if (resp.live) |live| {
+            sendLive(state, slot, &req, live, options) catch return;
+        } else req.respond(resp.body, options) catch return;
         const elapsed_ms: u64 = @intCast(@divFloor(@max(state.nowNs() - started, 0), std.time.ns_per_ms));
         state.stats.record(@backingInt(resp.status), elapsed_ms);
         if (state.access_log) |log| {
-            const body_len: u64 = if (req.head.method == .HEAD) 0 else resp.body.len;
+            const body_len: u64 = if (req.head.method == .HEAD) 0 else if (resp.file) |f| f.size else resp.body.len;
             log.record(@tagName(dreq.method), state.dispatcher.label(dreq.target), @backingInt(resp.status), elapsed_ms, body_len);
         }
         if (!keep) return;
     }
+}
+
+/// Sends `f` as it is read. A file that has become shorter since its size was taken ends the connection.
+fn sendFile(req: *http.Server.Request, f: handler.FileBody, options: http.Server.Request.RespondOptions) !void {
+    var buf: [4096]u8 = undefined;
+    var body = try req.respondStreaming(&buf, .{ .content_length = f.size, .respond_options = options });
+    var chunk: [64 * 1024]u8 = undefined;
+    var at: u64 = 0;
+    // A HEAD has the headers alone; `end` would insist that the whole length had been written.
+    if (req.head.method == .HEAD) return body.flush();
+    while (at < f.size) {
+        var into = [_][]u8{chunk[0..@intCast(@min(chunk.len, f.size - at))]};
+        const n = try f.file.readPositional(f.io, &into, at);
+        if (n == 0) return error.Truncated;
+        try body.writer.writeAll(chunk[0..n]);
+        at += n;
+    }
+    try body.end();
+}
+
+/// Sends a response that is made while it is sent. The write deadline covers each piece, not the time between them.
+fn sendLive(state: *State, slot: usize, req: *http.Server.Request, live: handler.Live, options: http.Server.Request.RespondOptions) !void {
+    var opts = options;
+    // HTTP/1.0 (some proxies) has no chunks: the end of the connection ends the body.
+    if (req.head.version == .@"HTTP/1.0") {
+        opts.transfer_encoding = .none;
+        opts.keep_alive = false;
+    }
+    var buf: [2048]u8 = undefined;
+    var body = try req.respondStreaming(&buf, .{ .respond_options = opts });
+    try body.flush();
+    if (req.head.method == .HEAD) return;
+    const Out = struct {
+        state: *State,
+        slot: usize,
+        body: *http.BodyWriter,
+        gone: bool = false,
+
+        fn send(ctx: *anyopaque, bytes: []const u8) error{Gone}!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            if (self.gone) return error.Gone;
+            self.state.setDeadline(self.slot, self.state.limits.write_timeout_ms);
+            defer self.state.clearDeadline(self.slot);
+            self.write(bytes) catch {
+                self.gone = true;
+                return error.Gone;
+            };
+        }
+
+        fn write(self: *@This(), bytes: []const u8) !void {
+            try self.body.writer.writeAll(bytes);
+            try self.body.writer.flush();
+            try self.body.flush();
+        }
+    };
+    var out: Out = .{ .state = state, .slot = slot, .body = &body };
+    state.clearDeadline(slot);
+    live.run(live.ctx, .{ .ctx = &out, .send = Out.send });
+    state.setDeadline(slot, state.limits.write_timeout_ms);
+    if (out.gone) return error.Gone;
+    try body.end();
 }
 
 /// Closes politely after an early refusal. If the client still has request
@@ -653,6 +724,15 @@ test "a client that stalls mid-request is cut off by the deadline" {
     try testing.expect(!std.mem.startsWith(u8, got, "HTTP/1.1 200"));
 }
 
+test "an answer that takes longer to make than to send is not cut off" {
+    var h: Harness = undefined;
+    try h.startWith(SlowSearch.searcher(), .{ .write_timeout_ms = 100 });
+    defer h.stop();
+    const out = try h.exchange("GET /api/v1/search?q=x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(out);
+    try testing.expect(std.mem.startsWith(u8, out, "HTTP/1.1 200 OK\r\n"));
+}
+
 test "idle keep-alive connections are closed after the timeout" {
     var h: Harness = undefined;
     try h.start(.{ .request_head_timeout_ms = 250 });
@@ -775,6 +855,56 @@ const EchoApp = struct {
         return .{ .ptr = &dummy, .handle = handle, .label = label };
     }
 };
+
+test "a file is sent from the disk, and a HEAD gets its length alone" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data: []const u8 = &@as([200 * 1024]u8, @splat('x'));
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "big.bin", .data = data });
+    const FileApp = struct {
+        dir: std.Io.Dir,
+        fn handle(ptr: *anyopaque, _: Allocator, _: Request) handler.Response {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            const file = self.dir.openFile(testing.io, "big.bin", .{}) catch return handler.plain(.not_found, "gone");
+            return .{ .status = .ok, .content_type = "application/octet-stream", .body = "", .file = .{ .io = testing.io, .file = file, .size = 200 * 1024 } };
+        }
+    };
+    var app: FileApp = .{ .dir = tmp.dir };
+    var h: Harness = undefined;
+    try h.startDispatch(.{ .ptr = &app, .handle = FileApp.handle, .label = EchoApp.label }, null, .{});
+    defer h.stop();
+    const got = try h.exchange("GET /f HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(got);
+    try testing.expect(std.mem.indexOf(u8, got, "content-length: 204800\r\n") != null);
+    try testing.expect(std.mem.endsWith(u8, got, data));
+    const head = try h.exchange("HEAD /f HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(head);
+    try testing.expect(std.mem.indexOf(u8, head, "content-length: 204800\r\n") != null);
+    try testing.expect(std.mem.endsWith(u8, head, "\r\n\r\n"));
+}
+
+test "a live response arrives in chunks, each as it is made" {
+    const LiveApp = struct {
+        fn handle(_: *anyopaque, _: Allocator, _: Request) handler.Response {
+            return .{ .status = .ok, .content_type = "text/plain", .body = "", .live = .{ .ctx = &EchoApp.dummy, .run = run } };
+        }
+        fn run(_: *anyopaque, out: handler.LiveOut) void {
+            out.send(out.ctx, "first\n") catch return;
+            out.send(out.ctx, "second\n") catch return;
+        }
+    };
+    var h: Harness = undefined;
+    try h.startDispatch(.{ .ptr = &EchoApp.dummy, .handle = LiveApp.handle, .label = EchoApp.label }, null, .{});
+    defer h.stop();
+    const got = try h.exchange("GET /l HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    defer testing.allocator.free(got);
+    try testing.expect(std.mem.indexOf(u8, got, "transfer-encoding: chunked") != null);
+    for ([_][]const u8{ "first\n", "second\n", "0\r\n\r\n" }) |want| try testing.expect(std.mem.indexOf(u8, got, want) != null);
+    // HTTP/1.0 has no chunks: the body ends with the connection.
+    const old = try h.exchange("GET /l HTTP/1.0\r\nHost: x\r\n\r\n");
+    defer testing.allocator.free(old);
+    try testing.expect(std.mem.endsWith(u8, old, "\r\n\r\nfirst\nsecond\n"));
+}
 
 test "a dispatcher sees the method, target, credentials headers and a small body" {
     var h: Harness = undefined;

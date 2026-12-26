@@ -91,14 +91,14 @@ pub const Unlock = struct {
                 self.window_end_ns = t + 60 * std.time.ns_per_s;
             }
             if (self.failures >= 5) return .throttled;
+            // Counted before the slow check, so that requests sent at once cannot all get past the limit.
+            self.failures += 1;
         }
         const ok = self.pin.verifyPassword(self.gpa, self.io, pin);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (!ok) {
-            self.failures += 1;
-            return .wrong;
-        }
+        if (!ok) return .wrong;
+        self.failures -|= 1;
         var raw: [32]u8 = undefined;
         self.io.randomSecure(&raw) catch return .wrong;
         var token: [token_hex_len]u8 = undefined;

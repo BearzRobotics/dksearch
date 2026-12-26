@@ -444,8 +444,8 @@ pub const Zim = struct {
         };
         const mime_pos = std.mem.readInt(u64, h[56..64], .little);
         // The pointer tables must lie inside the file.
-        if (z.url_ptr_pos + 8 * @as(u64, z.entry_count) > size) return error.Damaged;
-        if (z.cluster_ptr_pos + 8 * @as(u64, z.cluster_count) > size) return error.Damaged;
+        if (z.url_ptr_pos > size or 8 * @as(u64, z.entry_count) > size - z.url_ptr_pos) return error.Damaged;
+        if (z.cluster_ptr_pos > size or 8 * @as(u64, z.cluster_count) > size - z.cluster_ptr_pos) return error.Damaged;
         if (mime_pos >= size) return error.Damaged;
 
         // The MIME type list: NUL-terminated names ending with an empty one.
@@ -569,7 +569,7 @@ pub const Zim = struct {
             if (h2 < 8) return error.Damaged;
             end = std.mem.readInt(u64, pb[8..16], .little);
         }
-        if (end > self.size or end <= start + 1 or start >= self.size) return error.Damaged;
+        if (end > self.size or start >= self.size or end <= start + 1) return error.Damaged;
         const len = end - start;
         // A cluster's compressed form is never larger than its limit plus a little.
         if (len > @as(u64, max_bytes) + 1024) return error.TooBig;

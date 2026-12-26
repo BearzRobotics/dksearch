@@ -276,7 +276,11 @@ pub const DumpConnector = struct {
         while (try walker.next(self.io)) |entry| {
             if (entry.basename.len == 0 or entry.basename[0] == '.') continue;
             switch (entry.kind) {
-                .directory => try walker.enter(self.io, entry),
+                .directory => walker.enter(self.io, entry) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Canceled => return error.Canceled,
+                    else => std.debug.print("dump source: cannot open the folder \"{s}\" ({t}); skipped\n", .{ entry.path, e }),
+                },
                 .file => if (self.format.matches(entry.path)) try list.append(arena, try arena.dupe(u8, entry.path)),
                 else => {},
             }
@@ -566,7 +570,7 @@ fn dechunk(a: Allocator, body: []const u8) error{ OutOfMemory, BadChunk }![]cons
         const size = std.fmt.parseInt(usize, size_text[0..semi], 16) catch return error.BadChunk;
         i = eol + 2;
         if (size == 0) return out.items;
-        if (i + size > body.len) return error.BadChunk;
+        if (size > body.len - i) return error.BadChunk;
         try out.appendSlice(a, body[i .. i + size]);
         i += size + 2;
         if (i > body.len) return error.BadChunk;

@@ -61,6 +61,8 @@ pub const Options = struct {
     /// words one typo away. Applies to words only (not phrases, prefixes or
     /// words that are not plain letters and digits).
     fuzzy_words: bool = false,
+    /// The query is for the long documents' chunks, whose table has no title column.
+    chunks: bool = false,
     /// Stop words and synonyms (see `lexicon.zig`); null leaves the query as typed.
     lexicon: ?*const lexicon.Lexicon = null,
     /// Finds the words of the index that are within a number of edits of a word, for typo tolerance. Without it
@@ -92,6 +94,7 @@ pub const max_expansions = 12;
 
 /// What the output stage needs besides the words: the lexicon, and whether stop words are in force.
 const Lx = struct {
+    chunks: bool = false,
     lexicon: ?*const lexicon.Lexicon = null,
     stops: bool = false,
     expander: ?Expander = null,
@@ -423,7 +426,10 @@ fn parseSize(text: []const u8) ?i64 {
     if (t.len == 0) return null;
     const v = std.fmt.parseFloat(f64, t) catch return null;
     if (!(v >= 0) or v > 1e15) return null;
-    return @intFromFloat(v * @as(f64, @floatFromInt(mult)));
+    // The unit can take a number past what an i64 holds ("size:10000000000gb"), and converting that would panic.
+    const bytes = v * @as(f64, @floatFromInt(mult));
+    if (bytes > 9e18) return null;
+    return @intFromFloat(bytes);
 }
 
 const Range = struct { min: ?i64 = null, max: ?i64 = null };
@@ -659,7 +665,7 @@ const Parser = struct {
                 },
                 .word => |w| {
                     _ = self.take();
-                    if (!Lexer.hasWordChar(w.text)) continue;
+                    if (!Lexer.hasWordChar(w.text) or std.mem.eql(u8, w.text, "\u{a7}") or std.mem.eql(u8, w.text, "\u{a7}\u{a7}")) continue;
                     if (self.terms >= max_terms) {
                         self.too_many = true;
                         continue;
@@ -705,6 +711,301 @@ pub fn fuzzyEligible(word: []const u8) bool {
     return true;
 }
 
+test "a statute is found with an en dash, and the chunk query names no title column" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = (try statuteAt(a, "42 U.S.C. 2000e\u{2013}2")).?;
+    try std.testing.expectEqualStrings("\"42 u s c 2000e-2\"", got[0]);
+    const docs = try parseWith(a, "MCL 750.1", .{});
+    try std.testing.expect(std.mem.indexOf(u8, docs.fts, "title :") != null);
+    const chunks = try parseWith(a, "MCL 750.1", .{ .chunks = true });
+    try std.testing.expect(std.mem.indexOf(u8, chunks.fts, "title :") == null);
+}
+
+/// Whether a phrase is one that `quoteStatutes` writes.
+fn isStatutePhrase(text: []const u8) bool {
+    return std.mem.startsWith(u8, text, "mcl ") or std.mem.indexOf(u8, text, " u s c ") != null;
+}
+
+/// A citation of a statute found at the start of `s`: the phrase that finds it, and how much of `s` it takes.
+pub fn statuteAt(arena: Allocator, s: []const u8) Allocator.Error!?struct { []const u8, usize } {
+    const Scan = struct {
+        s: []const u8,
+        i: usize = 0,
+
+        fn lit(self: *@This(), word: []const u8) bool {
+            if (!std.ascii.startsWithIgnoreCase(self.s[self.i..], word)) return false;
+            self.i += word.len;
+            return true;
+        }
+        fn spaces(self: *@This()) void {
+            while (self.i < self.s.len and self.s[self.i] == ' ') self.i += 1;
+        }
+        fn run(self: *@This(), comptime ok: fn (u8) bool) []const u8 {
+            const start = self.i;
+            while (self.i < self.s.len and ok(self.s[self.i])) self.i += 1;
+            return self.s[start..self.i];
+        }
+        /// The section sign or word, if written.
+        fn sign(self: *@This()) void {
+            self.spaces();
+            for (section_words) |word| if (self.lit(word)) break;
+            self.spaces();
+        }
+        /// `(a)(1)` after a section names a part of it: the whole section is what is found.
+        fn parts(self: *@This()) void {
+            while (self.i < self.s.len and self.s[self.i] == '(') {
+                const close = std.mem.indexOfScalarPos(u8, self.s, self.i, ')') orelse return;
+                if (close - self.i > 6) return;
+                self.i = close + 1;
+            }
+        }
+        fn number(c: u8) bool {
+            return std.ascii.isDigit(c);
+        }
+        /// A section number, hyphens and en dashes included.
+        fn sectionNumber(self: *@This()) []const u8 {
+            const start = self.i;
+            while (self.i < self.s.len) {
+                if (std.ascii.isAlphanumeric(self.s[self.i]) or self.s[self.i] == '-') {
+                    self.i += 1;
+                } else if (std.mem.startsWith(u8, self.s[self.i..], "\u{2013}") and self.i + 3 < self.s.len and std.ascii.isAlphanumeric(self.s[self.i + 3])) {
+                    self.i += 3;
+                } else break;
+            }
+            return self.s[start..self.i];
+        }
+    };
+    var c: Scan = .{ .s = s };
+    // Michigan's statutes, as Michigan courts write them (MCL), as the Bluebook does (Mich. Comp. Laws) and spelled
+    // out. Longer spellings come first.
+    const mcl = [_][]const u8{ "Michigan Compiled Laws Annotated", "Michigan Compiled Laws", "Michigan Compiled Law", "Mich. Comp. Laws Ann.", "Mich. Comp. Laws Serv.", "Mich. Comp. Laws", "Mich Comp Laws", "M.C.L.A.", "M.C.L.", "MCLA ", "MCL " };
+    const michigan = for (mcl) |word| {
+        if (c.lit(word)) break true;
+    } else false;
+    if (michigan) {
+        c.sign();
+        const chapter = c.run(Scan.number);
+        if (chapter.len == 0 or !c.lit(".")) return null;
+        const sec = c.run(std.ascii.isAlphanumeric);
+        if (sec.len == 0 or !std.ascii.isDigit(sec[0])) return null;
+        c.parts();
+        return .{ try std.fmt.allocPrint(arena, "\"mcl {s} {s}\"", .{ chapter, sec }), c.i };
+    }
+    const title = c.run(Scan.number);
+    if (title.len == 0 or title.len > 2) return null;
+    c.spaces();
+    if (!(c.lit("U.S. Code") or c.lit("US Code") or c.lit("U.S.C.") or c.lit("U.S.C") or c.lit("USC"))) return null;
+    c.spaces();
+    const appendix = c.lit("App.");
+    c.sign();
+    const written = std.mem.trimEnd(u8, c.sectionNumber(), "-");
+    const sec = try std.mem.replaceOwned(u8, arena, written, "\u{2013}", "-");
+    if (sec.len == 0 or !std.ascii.isDigit(sec[0])) return null;
+    c.parts();
+    return .{ try std.fmt.allocPrint(arena, "\"{s} u s c {s}{s}\"", .{ title, if (appendix) "app " else "", sec }), c.i };
+}
+
+/// How "section" is written. Longer spellings come first. Most keyboards have no section sign, and many by-laws and
+/// constitutions write "Sec.", so they all mean the same thing.
+const section_words = [_][]const u8{ "\u{a7}\u{a7}", "\u{a7}", "sections ", "section ", "secs. ", "secs ", "sec. ", "sec ", "sec." };
+
+/// A numbered part of a document and the ways its name is written.
+const Family = struct {
+    written: []const []const u8,
+    /// What to look for, each followed by the number.
+    names: []const []const u8,
+    /// Whether it has a sign (`\u{a7}`, `\u{b6}`) that the index drops: a document using the sign can then be found by
+    /// the number alone.
+    signed: bool = false,
+    /// Whether its numbers may be Roman (`art. IV`).
+    roman: bool = false,
+};
+
+const families = [_]Family{
+    .{ .written = &section_words, .names = &.{ "sec ", "section " }, .signed = true },
+    .{ .written = &.{ "\u{b6}\u{b6}", "\u{b6}", "paragraphs ", "paragraph ", "paras. ", "para. ", "para ", "par. " }, .names = &.{ "para ", "paragraph ", "par " }, .signed = true },
+    .{ .written = &.{ "articles ", "article ", "arts. ", "art. " }, .names = &.{ "art ", "article " }, .roman = true },
+    .{ .written = &.{ "clause ", "cl. " }, .names = &.{ "cl ", "clause " }, .roman = true },
+};
+
+pub const Reference = struct {
+    /// The phrases for every spelling, joined by OR.
+    names: []const u8,
+    /// What else finds a document that writes the sign, to be joined on where a looser match is wanted.
+    bare: ?[]const u8,
+    /// How much of the text was read.
+    len: usize,
+};
+
+/// A set of court rules: how its citations are written, and what to look for, each followed by the rule's number.
+const Rules = struct { written: []const []const u8, names: []const []const u8 };
+
+const rule_sets = [_]Rules{
+    .{ .written = &.{ "Michigan Court Rules ", "Michigan Court Rule ", "Mich. Ct. R. ", "M.C.R. ", "MCR " }, .names = &.{ "mcr ", "michigan court rule " } },
+    .{ .written = &.{ "Michigan Rules of Evidence ", "Michigan Rule of Evidence ", "Mich. R. Evid. ", "M.R.E. ", "MRE " }, .names = &.{ "mre ", "mich r evid " } },
+    .{ .written = &.{ "Federal Rules of Civil Procedure ", "Federal Rule of Civil Procedure ", "Fed. R. Civ. P. ", "F.R.C.P. ", "FRCP " }, .names = &.{ "fed r civ p ", "frcp ", "federal rule of civil procedure " } },
+    .{ .written = &.{ "Federal Rules of Criminal Procedure ", "Federal Rule of Criminal Procedure ", "Fed. R. Crim. P. ", "FRCrP " }, .names = &.{ "fed r crim p ", "frcrp ", "federal rule of criminal procedure " } },
+    .{ .written = &.{ "Federal Rules of Appellate Procedure ", "Federal Rule of Appellate Procedure ", "Fed. R. App. P. ", "FRAP " }, .names = &.{ "fed r app p ", "frap ", "federal rule of appellate procedure " } },
+    .{ .written = &.{ "Federal Rules of Evidence ", "Federal Rule of Evidence ", "Fed. R. Evid. ", "F.R.E. ", "FRE " }, .names = &.{ "fed r evid ", "fre ", "federal rule of evidence " } },
+};
+
+/// A court rule (`MCR 2.116(C)(10)`, `Fed. R. Civ. P. 12`) at the start of `s`.
+fn ruleAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    for (rule_sets) |set| {
+        var i: usize = for (set.written) |word| {
+            if (std.ascii.startsWithIgnoreCase(s, word)) break word.len;
+        } else continue;
+        while (i < s.len and s[i] == ' ') i += 1;
+        const start = i;
+        while (i < s.len and (std.ascii.isDigit(s[i]) or (s[i] == '.' and i > start and i + 1 < s.len and std.ascii.isDigit(s[i + 1])))) i += 1;
+        if (i == start) return null;
+        const number = try arena.dupe(u8, s[start..i]);
+        std.mem.replaceScalar(u8, number, '.', ' ');
+        // A letter and the parts after it name a part of the rule: the whole rule is what is found.
+        if (i < s.len and std.ascii.isUpper(s[i]) and (i + 1 >= s.len or !std.ascii.isAlphanumeric(s[i + 1]))) i += 1;
+        while (i < s.len and s[i] == '(') {
+            const close = std.mem.indexOfScalarPos(u8, s, i, ')') orelse break;
+            if (close - i > 6) break;
+            i = close + 1;
+        }
+        var names: std.ArrayList(u8) = .empty;
+        for (set.names, 0..) |name, n| try names.print(arena, "{s}\"{s}{s}\"", .{ if (n > 0) " OR " else "", name, number });
+        return .{ .names = names.items, .bare = null, .len = i };
+    }
+    return null;
+}
+
+/// The amendments by their place: the word, the figure and the Roman numeral.
+const amendments = [_][3][]const u8{
+    .{ "first", "1st", "i" },                   .{ "second", "2nd", "ii" },               .{ "third", "3rd", "iii" },
+    .{ "fourth", "4th", "iv" },                 .{ "fifth", "5th", "v" },                 .{ "sixth", "6th", "vi" },
+    .{ "seventh", "7th", "vii" },               .{ "eighth", "8th", "viii" },             .{ "ninth", "9th", "ix" },
+    .{ "tenth", "10th", "x" },                  .{ "eleventh", "11th", "xi" },            .{ "twelfth", "12th", "xii" },
+    .{ "thirteenth", "13th", "xiii" },          .{ "fourteenth", "14th", "xiv" },         .{ "fifteenth", "15th", "xv" },
+    .{ "sixteenth", "16th", "xvi" },            .{ "seventeenth", "17th", "xvii" },       .{ "eighteenth", "18th", "xviii" },
+    .{ "nineteenth", "19th", "xix" },           .{ "twentieth", "20th", "xx" },           .{ "twenty-first", "21st", "xxi" },
+    .{ "twenty-second", "22nd", "xxii" },       .{ "twenty-third", "23rd", "xxiii" },     .{ "twenty-fourth", "24th", "xxiv" },
+    .{ "twenty-fifth", "25th", "xxv" },         .{ "twenty-sixth", "26th", "xxvi" },      .{ "twenty-seventh", "27th", "xxvii" },
+};
+
+/// An amendment of a constitution at the start of `s`, written `14th Amendment`, `Fourteenth Amendment` or
+/// `amend. XIV`.
+fn amendmentAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    var found: ?struct { usize, usize } = null;
+    for ([_][]const u8{ "amendment ", "amend. ", "amdt. " }) |word| {
+        if (!std.ascii.startsWithIgnoreCase(s, word)) continue;
+        var end = word.len;
+        while (end < s.len and std.ascii.isAlphanumeric(s[end])) end += 1;
+        const written = s[word.len..end];
+        for (amendments, 0..) |a, n| {
+            var num: [2]u8 = undefined;
+            const figure = std.fmt.bufPrint(&num, "{d}", .{n + 1}) catch unreachable;
+            if (std.mem.eql(u8, written, figure) or std.ascii.eqlIgnoreCase(written, a[2])) found = .{ n, end };
+        }
+    }
+    if (found == null) for (amendments, 0..) |a, n| for (a[0..2]) |ordinal| {
+        if (!std.ascii.startsWithIgnoreCase(s, ordinal)) continue;
+        const rest = s[ordinal.len..];
+        if (!std.ascii.startsWithIgnoreCase(rest, " amendment")) continue;
+        const end = ordinal.len + " amendment".len;
+        if (end < s.len and std.ascii.isAlphanumeric(s[end])) continue;
+        found = .{ n, end };
+    };
+    const n, const len = found orelse return null;
+    const a = amendments[n];
+    const word = try arena.dupe(u8, a[0]);
+    std.mem.replaceScalar(u8, word, '-', ' ');
+    return .{
+        .names = try std.fmt.allocPrint(arena, "\"{s} amendment\" OR \"{s} amendment\" OR \"amendment {s}\" OR \"amend {s}\"", .{ word, a[1], a[2], a[2] }),
+        .bare = null,
+        .len = len,
+    };
+}
+
+/// A numbered section, paragraph, article or clause named without a code (`\u{a7} 5`, `sec. 5`, `\u{b6} 3`, `Art. IV`)
+/// at the start of `s`.
+pub fn referenceAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    if (try ruleAt(arena, s)) |r| return r;
+    if (try amendmentAt(arena, s)) |r| return r;
+    for (families) |family| {
+        var i: usize = for (family.written) |word| {
+            if (std.ascii.startsWithIgnoreCase(s, word)) break word.len;
+        } else continue;
+        while (i < s.len and s[i] == ' ') i += 1;
+        const start = i;
+        if (i < s.len and std.ascii.isDigit(s[i])) {
+            while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or ((s[i] == '.' or s[i] == '-') and i + 1 < s.len and std.ascii.isDigit(s[i + 1])))) i += 1;
+        } else if (family.roman) {
+            while (i < s.len and std.mem.indexOfScalar(u8, "IVXL", s[i]) != null) i += 1;
+            if (i < s.len and std.ascii.isAlphanumeric(s[i])) return null;
+        }
+        if (i == start) return null;
+        const number = try arena.dupe(u8, s[start..i]);
+        for (number) |*ch| if (ch.* == '.' or ch.* == '-') {
+            ch.* = ' ';
+        };
+        // `(a)(1)` names a part of the section: the whole section is what is found.
+        while (i < s.len and s[i] == '(') {
+            const close = std.mem.indexOfScalarPos(u8, s, i, ')') orelse break;
+            if (close - i > 6) break;
+            i = close + 1;
+        }
+        var names: std.ArrayList(u8) = .empty;
+        for (family.names, 0..) |name, n| try names.print(arena, "{s}\"{s}{s}\"", .{ if (n > 0) " OR " else "", name, number });
+        const bare: ?[]const u8 = if (!family.signed) null else if (std.mem.eql(u8, family.names[0], "sec "))
+            try std.fmt.allocPrint(arena, "\"u s c {s}\" OR \"{s}\"", .{ number, number })
+        else
+            try std.fmt.allocPrint(arena, "\"{s}\"", .{number});
+        return .{ .names = names.items, .bare = bare, .len = i };
+    }
+    return null;
+}
+
+/// The length of "v", "v.", "vs", "vs." or "versus" standing between two words at `i` of `text`, as in a case name.
+fn versusAt(text: []const u8, i: usize) ?usize {
+    if (i < 2) return null;
+    for ([_][]const u8{ "versus ", "vs. ", "vs ", "v. ", "v " }) |word| {
+        if (std.ascii.startsWithIgnoreCase(text[i..], word) and i + word.len < text.len) return word.len - 1;
+    }
+    return null;
+}
+
+/// `text` with the statute citations outside quotes turned into phrases: their numbers would else be left out as very
+/// common words, and `§` is no word at all.
+fn quoteStatutes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var copied: usize = 0;
+    var i: usize = 0;
+    var in_quotes = false;
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '"') in_quotes = !in_quotes;
+        if (in_quotes or (i > 0 and text[i - 1] != ' ')) continue;
+        var len: usize = 0;
+        if (try statuteAt(arena, text[i..])) |f| {
+            try out.appendSlice(arena, text[copied..i]);
+            try out.appendSlice(arena, f[0]);
+            len = f[1];
+        } else if (try referenceAt(arena, text[i..])) |r| {
+            try out.appendSlice(arena, text[copied..i]);
+            try out.print(arena, "({s}", .{r.names});
+            if (r.bare) |bare| try out.print(arena, " OR {s}", .{bare});
+            try out.append(arena, ')');
+            len = r.len;
+        } else if (versusAt(text, i)) |n| {
+            try out.appendSlice(arena, text[copied..i]);
+            try out.appendSlice(arena, "(\"v\" OR \"vs\" OR \"versus\")");
+            len = n;
+        } else continue;
+        copied = i + len;
+        i = copied - 1;
+    }
+    if (copied == 0) return text;
+    try out.appendSlice(arena, text[copied..]);
+    return out.items;
+}
+
 /// Parses `text`. The result's strings are allocated from `arena`.
 pub fn parse(arena: Allocator, text: []const u8) Error!Parsed {
     return parseWith(arena, text, .{});
@@ -714,14 +1015,14 @@ pub fn parseWith(arena: Allocator, text: []const u8, options: Options) Error!Par
     if (text.len > max_query_bytes) return error.InvalidQuery;
     // A NUL would end the string early inside SQLite's C code.
     if (std.mem.indexOfScalar(u8, text, 0) != null) return error.InvalidQuery;
-    var p: Parser = .{ .arena = arena, .lex = .{ .text = text }, .fuzzy_words = options.fuzzy_words, .now = options.now };
+    var p: Parser = .{ .arena = arena, .lex = .{ .text = try quoteStatutes(arena, text) }, .fuzzy_words = options.fuzzy_words, .now = options.now };
     const root = try p.parseOr(0);
     if (p.too_many) return error.InvalidQuery;
 
     var fts: std.ArrayList(u8) = .empty;
     var ignored: std.ArrayList([]const u8) = .empty;
     var terms: std.ArrayList(snippets.Term) = .empty;
-    var lx: Lx = .{ .lexicon = options.lexicon, .stops = options.lexicon != null and options.lexicon.?.stops.count() > 0, .expander = options.expander, .common = options.common, .ignored = &ignored, .terms = &terms, .forms = options.forms };
+    var lx: Lx = .{ .chunks = options.chunks, .lexicon = options.lexicon, .stops = options.lexicon != null and options.lexicon.?.stops.count() > 0, .expander = options.expander, .common = options.common, .ignored = &ignored, .terms = &terms, .forms = options.forms };
     var has_terms = try emitOr(arena, &fts, lx, root);
     var heavy = false;
     if (!has_terms and (lx.stops or lx.common != null)) {
@@ -839,7 +1140,14 @@ fn emitTerm(arena: Allocator, out: *std.ArrayList(u8), lx: Lx, t: Term) Allocato
                 try out.append(arena, ')');
             }
         },
-        .phrase => try quoted(arena, out, t.text),
+        .phrase => if (t.column == null and !lx.chunks and isStatutePhrase(t.text)) {
+            // The section itself has a title that begins with the citation: that counts on top of the mentions of it.
+            try out.append(arena, '(');
+            try quoted(arena, out, t.text);
+            try out.appendSlice(arena, " OR title : ^");
+            try quoted(arena, out, t.text);
+            try out.append(arena, ')');
+        } else try quoted(arena, out, t.text),
         .prefix => {
             try quoted(arena, out, t.text);
             try out.append(arena, '*');
@@ -1499,4 +1807,71 @@ test "word forms: a plain word is also the other forms of it that the index has,
     // Off by default.
     const plain = try parseWith(a, "programming", .{});
     try testing.expectEqualStrings("\"programming\"", plain.fts);
+}
+
+test "a size past what a number holds is not a size, and does not crash" {
+    try std.testing.expect(parseSize("10000000000gb") == null);
+    try std.testing.expectEqual(@as(?i64, 2 << 30), parseSize("2gb"));
+}
+
+test "a statute citation is searched as the citation, not as loose numbers" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const cases = [_][2][]const u8{
+        .{ "18 U.S.C. \u{a7} 4", "\"18 u s c 4\"" },
+        .{ "what is 42 USC 1983(a)(1)?", "what is \"42 u s c 1983\"?" },
+        .{ "5 U.S.C. App. 2", "\"5 u s c app 2\"" },
+        .{ "MCL 750.1", "\"mcl 750 1\"" },
+        .{ "M.C.L. \u{a7} 750.543a and theft", "\"mcl 750 543a\" and theft" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(c[1], try quoteStatutes(a, c[0]));
+    for ([_][]const u8{ "1983 USC trojans", "\"18 U.S.C. 4\"", "MCL tear", "12 angry men" }) |same| try std.testing.expectEqualStrings(same, try quoteStatutes(a, same));
+    try std.testing.expectEqualStrings("\"liberty\"", (try parse(a, "\u{a7} liberty")).fts);
+}
+
+test "a section is found however it is written" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{ "42 usc sec 1983", "42 USC secs. 1983", "42 U.S. Code 1983", "42 U.S.C \u{a7}\u{a7}1983" }) |text|
+        try std.testing.expectEqualStrings("\"42 u s c 1983\"", try quoteStatutes(a, text));
+    try std.testing.expectEqualStrings("(\"para 3\" OR \"paragraph 3\" OR \"par 3\" OR \"3\")", try quoteStatutes(a, "\u{b6} 3"));
+    try std.testing.expectEqualStrings("(\"art IV\" OR \"article IV\")", try quoteStatutes(a, "Art. IV"));
+    try std.testing.expectEqualStrings("Roe (\"v\" OR \"vs\" OR \"versus\") Wade", try quoteStatutes(a, "Roe vs. Wade"));
+    for ([_][]const u8{ "modern art 1920", "article five", "vitamin v" }) |same| try std.testing.expectEqualStrings(same, try quoteStatutes(a, same));
+    const want = "(\"sec 5\" OR \"section 5\" OR \"u s c 5\" OR \"5\")";
+    for ([_][]const u8{ "\u{a7} 5", "\u{a7}5", "sec 5", "Sec. 5", "sec.5", "Section 5(a)" }) |text|
+        try std.testing.expectEqualStrings(want, try quoteStatutes(a, text));
+    for ([_][]const u8{ "second 5", "a section of the park", "sec" }) |same|
+        try std.testing.expectEqualStrings(same, try quoteStatutes(a, same));
+}
+
+test "Michigan statutes are the same however the code is named" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{ "MCL 750.1", "M.C.L.A. 750.1", "Mich. Comp. Laws \u{a7} 750.1", "Mich. Comp. Laws Ann. \u{a7} 750.1", "Michigan Compiled Laws sec 750.1", "michigan compiled law 750.1" }) |text|
+        try std.testing.expectEqualStrings("\"mcl 750 1\"", try quoteStatutes(a, text));
+}
+
+test "court rules and amendments are found however they are written" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "MCR 2.116(C)(10)", "M.C.R. 2.116", "mcr 2.116", "Mich. Ct. R. 2.116(C)" }) |written| {
+        const r = (try referenceAt(a, written)).?;
+        try std.testing.expectEqualStrings("\"mcr 2 116\" OR \"michigan court rule 2 116\"", r.names);
+        try std.testing.expectEqual(written.len, r.len);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, (try referenceAt(a, "Fed. R. Civ. P. 12(b)(1)")).?.names, "\"frcp 12\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, (try referenceAt(a, "FRE 404")).?.names, "\"fed r evid 404\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, (try referenceAt(a, "MRE 404(b)")).?.names, "\"mre 404\"") != null);
+    for ([_][]const u8{ "14th Amendment", "Fourteenth Amendment", "amend. XIV", "Amendment 14" }) |written| {
+        const r = (try referenceAt(a, written)).?;
+        try std.testing.expect(std.mem.startsWith(u8, r.names, "\"fourteenth amendment\""));
+        try std.testing.expectEqual(written.len, r.len);
+    }
+    for ([_][]const u8{ "free 5", "MCR was amended", "amendment to the lease", "amendment 40", "first amendments" }) |plain|
+        try std.testing.expect((try referenceAt(a, plain)) == null);
 }

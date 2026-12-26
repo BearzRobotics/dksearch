@@ -117,3 +117,87 @@
     if (img.complete && img.currentSrc && img.naturalWidth === 0) drop();
   });
 })();
+
+// The chat page: the question appears at once and the answer as it is written. The finished page is then loaded from the
+// server, which shows that exchange without asking again. Without this the form loads the page when the answer is done.
+(function () {
+  var form = document.querySelector("form.ask");
+  if (!form || !window.fetch || !window.ReadableStream || !window.TextDecoder || !window.URLSearchParams) return;
+  // A page brought back with "Back" must not show a half-written answer.
+  window.addEventListener("pageshow", function (e) { if (e.persisted) location.reload(); });
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var params = new URLSearchParams(new FormData(form));
+    var button = form.querySelector("button[type=submit]");
+    function add(parent, tag, cls, text) {
+      var el = document.createElement(tag);
+      el.className = cls;
+      if (text) el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    }
+    var old = document.getElementById("latest");
+    if (old) old.removeAttribute("id");
+    var turn = document.createElement("section");
+    turn.className = "turn";
+    turn.id = "latest";
+    add(turn, "p", "you", params.get("q"));
+    var bot = add(turn, "div", "bot", "");
+    var status = add(bot, "p", "muted small", "Sending\u2026");
+    status.setAttribute("role", "status");
+    var words = add(bot, "div", "writing", "");
+    form.parentNode.insertBefore(turn, form);
+    button.disabled = true;
+    var box = form.querySelector("input[name=q]");
+    box.value = "";
+    var intro = document.querySelector("body.chat main > p.muted:not(.small)");
+    if (intro) intro.hidden = true;
+    turn.scrollIntoView();
+
+    var got = false, ended = false;
+    function stop(why) {
+      ended = true;
+      status.textContent = why;
+      box.value = params.get("q");
+      button.disabled = false;
+    }
+    function read(line) {
+      if (!line) return;
+      var m = JSON.parse(line);
+      got = true;
+      if (m.s) status.textContent = m.s;
+      if (m.t) {
+        var below = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
+        words.textContent += m.t;
+        if (below) window.scrollTo(0, document.body.scrollHeight);
+      }
+      if (m.note) stop(m.note);
+      if (m.talk) {
+        ended = true;
+        params.set("talk", m.talk);
+        location.assign("/chat?" + params.toString() + "#latest");
+      }
+    }
+    fetch("/chat/live?" + params.toString(), { credentials: "same-origin" })
+      .then(function (r) {
+        if (!r.ok || !r.body) throw new Error("no live answer");
+        var reader = r.body.getReader(), decoder = new TextDecoder(), held = "";
+        function next() {
+          return reader.read().then(function (part) {
+            held += decoder.decode(part.value || new Uint8Array(0), { stream: !part.done });
+            var lines = held.split("\n");
+            held = lines.pop();
+            lines.forEach(read);
+            if (!part.done) return next();
+            if (!ended) stop("The connection was lost before the answer was finished.");
+          });
+        }
+        return next();
+      })
+      .catch(function () {
+        // Nothing arrived: send the form the ordinary way.
+        if (!got) { box.value = params.get("q"); form.submit(); return; }
+        stop("The connection was lost before the answer was finished.");
+      });
+  });
+})();

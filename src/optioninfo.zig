@@ -69,6 +69,15 @@ const zim = [_]Option{
     .{ .key = "max_cluster_bytes", .label = "Largest cluster (bytes)", .type = .number, .min = 1, .max = 1073741824, .default = "134217728", .help = "Largest decompressed block accepted." },
 };
 
+const caselaw = [_]Option{
+    .{ .key = "path", .label = "Case law folder", .type = .path, .required = true, .placeholder = "/data/legal-data/cap", .help = "A Caselaw Access Project mirror: folders of reporters, each holding volume zips." },
+    .{ .key = "reporters", .label = "Reporters", .type = .text, .placeholder = "us, mich, mich-app", .help = "The reporter folders to read, separated by commas. Empty means all." },
+};
+
+const statutes = [_]Option{
+    .{ .key = "path", .label = "Statutes folder", .type = .path, .required = true, .placeholder = "/data/legal-data/uscode", .help = "The U.S. Code zip from uscode.house.gov, or the Michigan Compiled Laws XML chapters from legislature.mi.gov." },
+};
+
 const dump = [_]Option{
     .{ .key = "path", .label = "File or folder", .type = .path, .required = true, .placeholder = "/data/dumps", .help = "One file, or a folder searched (with its subfolders) for files of the format." },
     .{ .key = "format", .label = "Format", .type = .text, .required = true, .placeholder = "warc", .help = "zip (text, Markdown and HTML files inside .zip), warc (.warc and .warc.gz web archives), stackexchange (a Stack Exchange dump's Posts.xml) or reddit (JSON lines, .jsonl, .json or .zst)." },
@@ -98,6 +107,9 @@ const crawl = [_]Option{
     .{ .key = "max_hosts", .label = "Most other sites per run", .type = .number, .min = 1, .max = 100000, .default = "100", .help = "Sites found by following links; sites you list are not counted." },
     .{ .key = "max_pages_per_host", .label = "Most pages per site per run", .type = .number, .min = 1, .max = 1000000, .help = "Leave empty for no limit. A site is asked by one worker at a time, so a site with tens of thousands of pages can hold the whole crawl for days; this lets the rest of the crawl go on." },
     .{ .key = "max_page_bytes", .label = "Largest page (bytes)", .type = .number, .min = 1, .max = 33554432, .default = "2097152", .help = "Larger pages are skipped." },
+    .{ .key = "office", .label = "Read office files", .type = .flag, .help = "Also read the Word (.docx), OpenDocument (.odt) and EPUB files a site links to." },
+    .{ .key = "pdf_text", .label = "Read PDFs", .type = .flag, .help = "Also read the PDF files a site links to, with the pdftotext program (poppler-utils). It then runs on files from strangers, so keep it updated." },
+    .{ .key = "max_document_bytes", .label = "Largest PDF or office file (bytes)", .type = .number, .min = 1, .max = 67108864, .default = "16777216", .help = "Larger files are skipped." },
     .{ .key = "workers", .label = "Seeds crawled at once", .type = .number, .min = 1, .max = 64, .default = "8", .help = "How many addresses are crawled at the same time. A site is still asked by one at a time, with the delay above between requests, so this changes how fast the crawl moves across many sites, not how hard any one site is hit." },
     .{ .key = "window", .label = "Seeds crawled together", .type = .number, .min = 0, .max = 10000, .default = "100", .help = "Seeds are crawled in groups, breadth-first inside a group: every address's first page, then every page one link away, and so on. 0 means all seeds in one group. An interrupted crawl repeats at most its current group." },
     .{ .key = "index_images", .label = "Record the pictures of pages", .type = .flag, .help = "For each page stored, record its pictures as small documents (where the picture is, the page, the words the page gives it) so the search page's Images button can find them. The pictures themselves are not downloaded or kept: they are shown through a relay that fetches one when it is looked at (turn it on under [images])." },
@@ -146,6 +158,8 @@ pub fn forKind(kind: []const u8) []const Option {
     if (std.mem.eql(u8, kind, "gutenberg")) return &gutenberg;
     if (std.mem.eql(u8, kind, "wikipedia")) return &wikipedia;
     if (std.mem.eql(u8, kind, "zim")) return &zim;
+    if (std.mem.eql(u8, kind, "caselaw")) return &caselaw;
+    if (std.mem.eql(u8, kind, "statutes")) return &statutes;
     if (std.mem.eql(u8, kind, "dump")) return &dump;
     if (std.mem.eql(u8, kind, "feeds")) return &feeds;
     if (std.mem.eql(u8, kind, "crawl")) return &crawl;
@@ -289,9 +303,9 @@ const FakeParams = struct {
 };
 
 test "every kind has fields, every key appears once, and required ones are marked" {
-    for ([_][]const u8{ "files", "gutenberg", "wikipedia", "zim", "dump", "feeds", "crawl", "archive", "peer" }) |k| {
+    for ([_][]const u8{ "files", "gutenberg", "wikipedia", "zim", "dump", "caselaw", "statutes", "feeds", "crawl", "archive", "peer" }) |k| {
         const opts = forKind(k);
-        try testing.expect(opts.len >= 3);
+        try testing.expect(opts.len >= 1);
         var required: usize = 0;
         for (opts, 0..) |o, i| {
             if (o.required) required += 1;

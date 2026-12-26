@@ -40,7 +40,30 @@ dksearch - self-hosted search engine: import documents, serve a search index ove
 
 dksearch is an independently operated, self-hostable search engine. It maintains its own full-text index and does not use an external search provider.
 
-This version provides the public search interface (a JSON API and a server-rendered HTML page, both read-only), an import command, an index rebuild command, and commands to check and back up the stored data. Documents arrive through *sources* defined in the configuration file. Sources are optional: with none configured, **serve** still works and serves whatever index exists. Each source is one instance of a *connector*; this version bundles seven: `files`, which indexes plain-text and Markdown files from a local directory; `gutenberg`, which indexes Project Gutenberg books from a catalog file and a directory of book files you have already downloaded; `wikipedia`, which indexes the articles of a Wikipedia dump file you have already downloaded; `zim`, which indexes the articles of a Kiwix ZIM file you have already downloaded; `feeds`, which indexes the entries of RSS and Atom feed files you have already downloaded; `crawl`, which fetches a list of web pages you name, over HTTP or HTTPS; and `archive`, which indexes the metadata of Internet Archive items matching a search. `crawl` and `archive` are the only connectors that use the network. The `wikipedia`, `feeds`, `crawl` and `archive` connectors are built by default and can be left out with `zig build -Dwikipedia=false`, `-Dfeeds=false` and `-Dcrawler=false` (the last one removes both network connectors). A separate administration interface (a dashboard with sources, storage and a live progress bar for a running import, import jobs and why items were skipped, counters, a query-testing page that shows ranking scores, and optionally starting and cancelling imports, and with `actions` on, running a check, a backup or the removal of a source from the Maintenance page) is served on its own address when the configuration has an `[admin]` table and credentials exist; see **admin-token**, **admin-password** and SECURITY CONSIDERATIONS.
+This version provides the public search interface (a JSON API and a server-rendered HTML page, both read-only), an import command, an index rebuild command, and commands to check and back up the stored data. Documents arrive through *sources* defined in the configuration file. Sources are optional: with none configured, **serve** still works and serves whatever index exists.
+
+Each source is one instance of a *connector*. This version bundles eleven.
+
+These read files you already have, and never use the network:
+
+- `files` indexes plain-text and Markdown files from a local directory.
+- `gutenberg` indexes Project Gutenberg books from a catalog file and a directory of book files.
+- `wikipedia` indexes the articles of a Wikipedia dump file.
+- `zim` indexes the articles of a Kiwix ZIM file.
+- `feeds` indexes the entries of RSS and Atom feed files.
+- `dump` indexes archives and data dumps.
+- `caselaw` indexes court decisions from a local Caselaw Access Project mirror.
+- `statutes` indexes the U.S. Code and the Michigan Compiled Laws from their published XML.
+
+These use the network:
+
+- `crawl` fetches a list of web pages you name, over HTTP or HTTPS.
+- `archive` indexes the metadata of Internet Archive items matching a search.
+- `peer` copies documents from another dksearch node.
+
+`crawl`, `archive` and `peer` are the only connectors that use the network. The `wikipedia`, `feeds`, `crawl`, `archive` and `peer` connectors are built by default and can be left out with `zig build -Dwikipedia=false`, `-Dfeeds=false` and `-Dcrawler=false` (the last one removes the three network connectors).
+
+A separate administration interface (a dashboard with sources, storage and a live progress bar for a running import, import jobs and why items were skipped, counters, a query-testing page that shows ranking scores, and optionally starting and cancelling imports, and with `actions` on, running a check, a backup or the removal of a source from the Maintenance page) is served on its own address when the configuration has an `[admin]` table and credentials exist; see **admin-token**, **admin-password** and SECURITY CONSIDERATIONS.
 
 # CONVENTIONS
 
@@ -55,6 +78,38 @@ Relative paths are resolved against the current working directory.
 Durations are in milliseconds. Sizes are in bytes.
 
 # COMMANDS
+
+download
+
+Fetch public legal collections from the people who publish them. Nothing is fetched unless you run this.
+
+Usage: dksearch download [NAME --dir FOLDER [--reporter NAME]... [--max-files N] [--yes]]
+
+Without arguments it lists the collections, who publishes each and under what terms:
+
+| Name | What | Read by the source kind |
+|---|---|---|
+| `uscode` | The United States Code, all titles | `statutes` |
+| `michigan-laws` | The Michigan Compiled Laws | `statutes` |
+| `caselaw` | Court decisions from the Caselaw Access Project, for the reporters you name with `--reporter` | `caselaw` |
+
+Without `--yes` it shows what it would fetch and changes nothing. Each collection goes in its own folder under `--dir`, and at the end it prints the source to add to the configuration. A run that is stopped goes on where it was, files that are already complete are left alone, and there is at most one request a second to the Michigan Legislature, as it asks.
+
+Examples:
+
+    dksearch download
+    dksearch download uscode --dir /srv/law --yes
+    dksearch download caselaw --dir /srv/law --reporter mich --reporter mich-app --yes
+
+init
+
+Write a starter configuration file, with a comment for every part. An existing file is never overwritten.
+
+Usage: dksearch init [FILE]
+
+Without FILE it writes `dksearch.toml` in the current folder.
+
+Examples: dksearch init
 
 serve
 
@@ -74,15 +129,23 @@ Usage: dksearch import --config FILE (SOURCE | --all) [--prune]
 
 Arguments: SOURCE, the `name` of a `[[source]]` in FILE. A source with `enabled = false` is not run, and naming one is an error. **--all** runs every enabled source in file order. Exactly one of SOURCE or **--all** is required. **--config** is required, since sources are defined there.
 
-Options: **--prune** also removes the source's documents whose items are no longer in the source, after a run that completed. The `files` connector treats a file that no longer exists (or is no longer a regular file) as gone; the `gutenberg` connector treats a book with no remaining local file as gone. If the source itself cannot be read (the directory is missing or unmounted), nothing is removed. Without **--prune**, re-importing never deletes anything.
+Options: **--prune** also removes the source's documents whose items are no longer in the source, after a run that completed. The `files` connector treats a file that no longer exists (or is no longer a regular file) as gone; the `gutenberg` connector treats a book with no remaining local file as gone.
+
+If the source itself cannot be read (the directory is missing or unmounted), nothing is removed; an empty `files` root counts as unreadable, since that is what an unmounted drive looks like. A folder inside the source that cannot be opened is reported and skipped. Without **--prune**, re-importing never deletes anything.
 
 Examples: dksearch import --config dksearch.toml my-notes
 
-Connectors that can say why they skipped something (currently `crawl`) add a line such as `web: skipped because: robots=3, http_status=2`. The reasons are `robots` (disallowed by robots.txt, or robots.txt unreadable), `network` (could not connect, or timed out), `certificate` (a TLS certificate that did not verify), `http_status` (an answer other than success), `wrong_type` (not HTML or text), `too_large`, `encoding`, `no_text` (empty, or marked `noindex`), `redirect` (refused or looping) and `limit` (page or site limit, or an unusable URL) and `banned` (the site's domain is on the ban list: it is not contacted at all). They are also kept with each job and shown in the administration interface.
+Connectors that can say why they skipped something (currently `crawl`) add a line such as `web: skipped because: robots=3, http_status=2`.
+
+The reasons are `robots` (disallowed by robots.txt, or robots.txt unreadable), `network` (could not connect, or timed out), `certificate` (a TLS certificate that did not verify), `http_status` (an answer other than success), `wrong_type` (not HTML or text), `too_large`, `encoding`, `no_text` (empty, or marked `noindex`), `redirect` (refused or looping) and `limit` (page or site limit, or an unusable URL) and `banned` (the site's domain is on the ban list: it is not contacted at all). They are also kept with each job and shown in the administration interface.
 
 remove
 
-Remove every document of the source named SOURCE from the index, the retained text and the document records, and forget the source's import history, so a later import of that name starts afresh. SOURCE need not be in the configuration file, which is the usual case after deleting a source from it. With **--blocked** and no SOURCE it removes, from every source, the documents whose address is on a blocked domain of the configuration (`[filters]` `blocklist`, `blocklist_files` and `ban`, `[safe_search]` `ban_files`; a subdomain counts), the ones no search shows; stop **serve** first, since it needs the write lock. Without **--yes** nothing is changed: it reports how many documents the source has, or with **--blocked** how many are on a blocked domain. Removal works in batches that are committed one at a time, and is safe to interrupt (SIGINT) or repeat: what was not removed yet is removed by the next run. The documents can be restored by importing the source again.
+Remove every document of the source named SOURCE from the index, the retained text and the document records, and forget the source's import history, so a later import of that name starts afresh. SOURCE need not be in the configuration file, which is the usual case after deleting a source from it.
+
+With **--blocked** and no SOURCE it removes, from every source, the documents whose address is on a blocked domain of the configuration (`[filters]` `blocklist`, `blocklist_files` and `ban`, `[safe_search]` `ban_files`; a subdomain counts), the ones no search shows; stop **serve** first, since it needs the write lock.
+
+Without **--yes** nothing is changed: it reports how many documents the source has, or with **--blocked** how many are on a blocked domain. Removal works in batches that are committed one at a time, and is safe to interrupt (SIGINT) or repeat: what was not removed yet is removed by the next run. The documents can be restored by importing the source again.
 
 Usage: dksearch remove --config FILE SOURCE [--yes]
 
@@ -92,13 +155,19 @@ Examples: dksearch remove --config dksearch.toml old-notes --yes
 
 rebuild
 
-Delete the search index and rebuild it from the retained content and document records, without reading any source. Use it after deleting or losing `index.db`, after a version change, or after changing `index.tokenizer` (rebuild is the one command that recreates the index with a new tokenizer). Documents whose text was not retained (`retain_text = false`) cannot be rebuilt and are reported as skipped. It is safe to run again if interrupted. Searches made while it runs see a partial index, so stop **serve** first if that matters.
+Delete the search index and rebuild it from the retained content and document records, without reading any source. Use it after deleting or losing `index.db`, after a version change, or after changing `index.tokenizer` (rebuild is the one command that recreates the index with a new tokenizer).
+
+Documents whose text was not retained (`retain_text = false`) cannot be rebuilt and are reported as skipped. It is safe to run again if interrupted. Searches made while it runs see a partial index, so stop **serve** first if that matters.
 
 Usage: dksearch rebuild [--config FILE]
 
 repair
 
-Bring the stored documents of the crawl sources up to date with what the crawler does now, without fetching anything. A document keeps what it had when it was stored: a title with `&bull;` in it, an address with `./` or a tracking parameter in it (the crawler now tidies these, so the same page is fetched again under the tidy address and the index has it twice), no language. **repair** decodes HTML entities in titles; for a document whose address is not tidy, removes it if the page is already stored under the tidy address and else moves it there (a new document id, the same text and record); and gives a page with no language one from the first part of its address (`/ja/`, `/zh-CN/`) or from its text: by script (Chinese, Japanese, Korean, Cyrillic, Arabic, Hebrew, Greek, Thai, Devanagari) or, for Latin letters, by how many of its words are the commonest words of French, German, Spanish, Italian, Portuguese, Dutch, Swedish, Danish, Polish, Turkish, Indonesian, Czech or Finnish (at least 30 words, 15% of them from one language's list and clearly more than from any other; English is not stated, since a page with no language is read as English). The crawler does the same for the pages it stores. The work is done in batches, so it can be stopped and run again. A document whose text is not retained is left as it is.
+Bring the stored documents of the crawl sources up to date with what the crawler does now, without fetching anything. A document keeps what it had when it was stored: a title with `&bull;` in it, an address with `./` or a tracking parameter in it (the crawler now tidies these, so the same page is fetched again under the tidy address and the index has it twice), no language.
+
+**repair** decodes HTML entities in titles; for a document whose address is not tidy, removes it if the page is already stored under the tidy address and else moves it there (a new document id, the same text and record); and gives a page with no language one from the first part of its address (`/ja/`, `/zh-CN/`) or from its text: by script (Chinese, Japanese, Korean, Cyrillic, Arabic, Hebrew, Greek, Thai, Devanagari) or, for Latin letters, by how many of its words are the commonest words of French, German, Spanish, Italian, Portuguese, Dutch, Swedish, Danish, Polish, Turkish, Indonesian, Czech or Finnish (at least 30 words, 15% of them from one language's list and clearly more than from any other; English is not stated, since a page with no language is read as English).
+
+The crawler does the same for the pages it stores. The work is done in batches, so it can be stopped and run again. A document whose text is not retained is left as it is.
 
 Usage: dksearch repair [--config FILE] [--dry-run | --audit-languages]
 
@@ -106,7 +175,9 @@ Arguments: **--audit-languages** runs that language guess over the pages that st
 
 check
 
-Verify the stored data without changing it, and report. It runs SQLite's integrity check on `state.db`, `content.db` and `index.db`, checks the index's full-text structures, and then reads every document record's retained text and verifies it (decompression, recorded size and SHA-256), which catches damage SQLite's own check cannot see. It reports records whose text was not retained, texts that no record refers to (harmless leftovers of interrupted imports), and whether the index matches the records. Files are opened read-only, nothing is upgraded or repaired, and a file that does not exist is reported as absent, not created, so it is safe while **serve** or **import** runs. It reads all retained text, so on a large collection it takes a while.
+Verify the stored data without changing it, and report. It runs SQLite's integrity check on `state.db`, `content.db` and `index.db`, checks the index's full-text structures, and then reads every document record's retained text and verifies it (decompression, recorded size and SHA-256), which catches damage SQLite's own check cannot see.
+
+It reports records whose text was not retained, texts that no record refers to (harmless leftovers of interrupted imports), and whether the index matches the records. Files are opened read-only, nothing is upgraded or repaired, and a file that does not exist is reported as absent, not created, so it is safe while **serve** or **import** runs. It reads all retained text, so on a large collection it takes a while.
 
 Usage: dksearch check [--config FILE]
 
@@ -116,7 +187,9 @@ Examples: dksearch check --config dksearch.toml
 
 backup
 
-Write a consistent, verified copy of `state.db` and `content.db` (the only copies of what was imported) into the directory DIR, creating it if needed. Each copy is a snapshot taken at one instant, made with SQLite's own copy mechanism, so it is safe while **serve** or **import** runs. `state.db` is copied first and `content.db` second, so the copy of the content always contains every text the copy of the records refers to. The copies are synced to disk and checked with SQLite's integrity check before the command reports success. It never overwrites: if either destination file exists it stops before writing anything. `index.db` is not copied, because **rebuild** recreates it.
+Write a consistent, verified copy of `state.db` and `content.db` (the only copies of what was imported) into the directory DIR, creating it if needed. Each copy is a snapshot taken at one instant, made with SQLite's own copy mechanism, so it is safe while **serve** or **import** runs.
+
+`state.db` is copied first and `content.db` second, so the copy of the content always contains every text the copy of the records refers to. The copies are synced to disk and checked with SQLite's integrity check before the command reports success. It never overwrites: if either destination file exists it stops before writing anything. `index.db` is not copied, because **rebuild** recreates it.
 
 Usage: dksearch backup [--config FILE] DIR
 
@@ -132,17 +205,29 @@ Usage: dksearch help [COMMAND | start | config | admin]
 
 eval
 
-Measure the ranking. JUDGMENTS is a text file with one JSON object per line, naming a query and the documents relevant to it, by URL or by document id: `{"query": "lighthouse keeper", "relevant": ["https://example.org/keeper"]}`, or with grades from 1 up, `{"query": "tides", "relevant": {"https://example.org/tides": 3, "https://example.org/moon": 1}}`. Blank lines and lines starting with `#` are skipped. Each query is run against the index as **serve** would run it, and the command prints, per query and as means, precision and recall in the first K hits, the reciprocal rank of the first relevant hit, and nDCG (with gain 2^grade-1), then lists judged documents that were outside the first K with their rank (searched to 100). A query the search cannot run (no searchable terms) is reported as failed and scores zero. Nothing is written. Use it to compare settings, such as the tokenizer, on judgments you trust; a handful of queries shows direction, not proof.
+Measure the ranking. JUDGMENTS is a text file with one JSON object per line, naming a query and the documents relevant to it, by URL or by document id: `{"query": "lighthouse keeper", "relevant": ["https://example.org/keeper"]}`, or with grades from 1 up, `{"query": "tides", "relevant": {"https://example.org/tides": 3, "https://example.org/moon": 1}}`.
+
+Blank lines and lines starting with `#` are skipped. Each query is run against the index as **serve** would run it, and the command prints, per query and as means, precision and recall in the first K hits, the reciprocal rank of the first relevant hit, and nDCG (with gain 2^grade-1), then lists judged documents that were outside the first K with their rank (searched to 100).
+
+A query the search cannot run (no searchable terms) is reported as failed and scores zero. Nothing is written. Use it to compare settings, such as the tokenizer, on judgments you trust; a handful of queries shows direction, not proof.
 
 Usage: dksearch eval [--config FILE] [-k N] [--language CODES] [--json] JUDGMENTS
 
-Arguments: JUDGMENTS, the file described above. **-k** is the cutoff, 1-100, default 10. **--language** is the language the reader prefers (as the browser's Accept-Language: `en`, `en,fr`; `none` for no preference), default `en`. **--json** prints one JSON object instead of the table. The search is asked as the results page asks it: pictures are left out, a page in the index twice counts once, and `[search] per_domain` applies, so the numbers say what a person would see.
+Arguments: JUDGMENTS, the file described above. **-k** is the cutoff, 1-100, default 10. **--language** is the language the reader prefers (as the browser's Accept-Language: `en`, `en,fr`; `none` for no preference), default `en`. **--json** prints one JSON object instead of the table.
+
+The search is asked as the results page asks it: pictures are left out, a page in the index twice counts once, and `[search] per_domain` applies, so the numbers say what a person would see.
 
 Examples: dksearch eval --config dksearch.toml judgments.jsonl
 
 restore
 
-Recreate `state.db` and `content.db` in `data_dir` from a backup directory DIR made by **backup**, then rebuild the search index from them. The backup is checked first (SQLite integrity and every text against its record) and nothing is written if it is damaged. It never overwrites: if `state.db`, `content.db` or `index.db` already exists in `data_dir` it stops before writing anything, so move the old files away or point `data_dir` at an empty directory. Each file is written under a temporary name and renamed into place only once complete and verified, `content.db` first and `state.db` last, so a `state.db` in `data_dir` always belongs to a complete restore; an interrupted restore can simply be run again. It takes the same write lock as **import** and **rebuild**. Stop **serve** first if it uses the same `data_dir`. Restoring and then rebuilding 286,047 Simple English Wikipedia articles took 2 minutes 20 seconds, and the restored index returned identical results.
+Recreate `state.db` and `content.db` in `data_dir` from a backup directory DIR made by **backup**, then rebuild the search index from them. The backup is checked first (SQLite integrity and every text against its record) and nothing is written if it is damaged.
+
+It never overwrites: if `state.db`, `content.db` or `index.db` already exists in `data_dir` it stops before writing anything, so move the old files away or point `data_dir` at an empty directory.
+
+Each file is written under a temporary name and renamed into place only once complete and verified, `content.db` first and `state.db` last, so a `state.db` in `data_dir` always belongs to a complete restore; an interrupted restore can simply be run again. It takes the same write lock as **import** and **rebuild**. Stop **serve** first if it uses the same `data_dir`.
+
+Restoring and then rebuilding 286,047 Simple English Wikipedia articles took 2 minutes 20 seconds, and the restored index returned identical results.
 
 Usage: dksearch restore [--config FILE] [--no-index] DIR
 
@@ -164,7 +249,11 @@ Usage: dksearch admin-password [--config FILE]
 
 api-key
 
-Make, list or remove API keys. A key lets a program (or another dksearch) use the search API and see only the collections it was made for (see **COLLECTIONS AND API KEYS** under CONFIGURATION). **add** prints the key (`dkk_` and 43 characters) to standard output, once, and stores only its SHA-256 hash in `data_dir/api-keys.toml` (mode 0600); the key can be limited to named collections (`--collection`, repeatable, each must be defined in the configuration) or made for every source (`--all`). **list** shows each key's number (the first eight hex digits of its hash), name and collections, never the key. **remove** takes the name or the number. Keys are looked at again when the file changes, so a key made or removed with the server running works or stops within a second.
+Make, list or remove API keys. A key lets a program (or another dksearch) use the search API and see only the collections it was made for (see **COLLECTIONS AND API KEYS** under CONFIGURATION).
+
+**add** prints the key (`dkk_` and 43 characters) to standard output, once, and stores only its SHA-256 hash in `data_dir/api-keys.toml` (mode 0600); the key can be limited to named collections (`--collection`, repeatable, each must be defined in the configuration) or made for every source (`--all`).
+
+**list** shows each key's number (the first eight hex digits of its hash), name and collections, never the key. **remove** takes the name or the number. Keys are looked at again when the file changes, so a key made or removed with the server running works or stops within a second.
 
 **--node** binds the key to a node (see NODE IDENTITY): it then works only with a signature of that node. **--rate** limits the key to that many requests per minute (fixed one-minute windows; over it the key gets 429 `rate_limited` with `Retry-After` until the minute ends); 0 or leaving it out means no limit. **list** shows the limit.
 
@@ -226,7 +315,9 @@ Standard output
 
 Standard error
 
-All diagnostics, each prefixed `dksearch: `. **import** and **rebuild** write their one-line result to standard output. **serve** writes a startup line giving the address and index path, and `stopped` after a graceful stop. If the configuration has an `[admin]` table it also reports that the administration interface is serving, or why it was not started (no credentials, unreadable secrets file, address in use). Request logging is off unless `access_log` is set; see PRIVACY. The format of diagnostic lines is not stable.
+All diagnostics, each prefixed `dksearch: `. **import** and **rebuild** write their one-line result to standard output. **serve** writes a startup line giving the address and index path, and `stopped` after a graceful stop.
+
+If the configuration has an `[admin]` table it also reports that the administration interface is serving, or why it was not started (no credentials, unreadable secrets file, address in use). Request logging is off unless `access_log` is set; see PRIVACY. The format of diagnostic lines is not stable.
 
 # EXIT STATUS
 
@@ -304,11 +395,15 @@ Configuration keys
 | admin.zim_dir | String | none | A folder you control where the administration interface may download ZIM files from the Kiwix library (ZIM files page: search, confirm, download; verified against the library's SHA-256 before it gets its name; interrupted downloads continue). Unset: downloads are off. Needs `admin.actions`. Add the file afterwards as a source of kind `zim`. Before a download the page shows the free space in the folder, and a file that does not fit (its size, less what is already fetched, plus 256 MiB to spare) is refused with the numbers. When the file is verified and the server has a configuration file it can edit, the file is added as a `zim` source named after it (`wikipedia_en_all_maxi_2026-01.zim` becomes `wikipedia-en-all-maxi`, numbered if taken) and applies at once; importing it is still a separate step you start. |
 
 
-The **ZIM files** page of the administration interface browses the Kiwix library like the Kiwix desktop application: filters for language (with names and counts) and category, pictures (any, with pictures, text only), videos and sort order (newest, title, smallest, largest; within the page shown), then a confirmation that shows the free space before the download. Nothing is asked of the library until Show is pressed. Links to library.kiwix.org, the plain download listing and the form for adding a file already in the folder are always shown, and are all that is shown when the library cannot be reached.
+The **ZIM files** page of the administration interface browses the Kiwix library like the Kiwix desktop application: filters for language (with names and counts) and category, pictures (any, with pictures, text only), videos and sort order (newest, title, smallest, largest; within the page shown), then a confirmation that shows the free space before the download.
+
+Nothing is asked of the library until Show is pressed. Links to library.kiwix.org, the plain download listing and the form for adding a file already in the folder are always shown, and are all that is shown when the library cannot be reached.
 | admin.cookie_secure | Boolean | false | Add `Secure` to the session cookie. Set it when a reverse proxy serves the interface over HTTPS. |
 |---|---|---|---|
 | search.fuzzy | String | auto | Typo tolerance without anyone asking for it: `auto` repeats a search that finds fewer than three results with every word of four or more letters also matching words one typo away (and tells the person, with a link to search exactly as typed); `always` does that for every search; `off` leaves it to `word~` in the query. See SEARCH SYNTAX. |
 | search.query_syntax | String | advanced | `advanced`: the query language (AND, OR, NOT, parentheses, `-word`, `prefix*`, `word~`, `"a b"~5`). `simple`: every word is plain text and only quotes make a phrase, as in earlier versions. |
+| search.title_weight | Integer | 10 | How much a match in a title counts when ranking, compared with one in the body (1-1000). |
+| search.body_weight | Integer | 1 | The same for a match in the body (1-1000). |
 | search.recency_boost | Integer | 0 | Newer documents rank up to this many percent higher, 0-1000 (0 = off). A document's date is when it was modified or published, otherwise when it was indexed. The boost shrinks smoothly with age: it halves for every `search.recency_half_life_days`. |
 | search.recency_half_life_days | Integer | 365 | Age in days at which the newer-first boost has halved, 1-36500. |
 | search.stop_words_file | String | none | A file of stop words: one word per line (or several separated by spaces or commas; lines starting with `#` are comments). These words are left out of searches (`the history of Rome` searches `history` and `Rome`) unless the search would be left with nothing; words inside quotes are never dropped. It is applied when a search is read, not to the index, so changing the file needs only a restart, not a rebuild. Letter case is ignored for ASCII letters. |
@@ -364,19 +459,69 @@ Kind `files` indexes `.txt` and `.md` files (and `.pdf` files with `pdf_text`; e
 | serve_originals | Boolean | false | Let the document viewer offer the original file of each document from this source, so the browser can open it. See below. |
 
 
-PDFs with `pdf_text = true`: each PDF is read by `pdftotext -layout` and the text is indexed with the page breaks kept as blank lines. A PDF with no text layer (a scan) is skipped and counted as `no_text`; damaged or encrypted ones are refused. The program runs with a `pdf_timeout_seconds` limit per file and its output is limited by `max_file_bytes`; several run at once (`pdf_workers`); a PDF itself may be up to `max_pdf_bytes` (512 MiB by default). If **pdftotext** is not installed the source fails with a message saying so. This only reads the text layer: it keeps no page numbers or structure, and it does no OCR. Tools such as MinerU or Docling convert PDFs far better (tables, formulas, scans); their Markdown output can be indexed as ordinary `.md` files with this same connector.
+PDFs with `pdf_text = true`: each PDF is read by `pdftotext -layout` and the text is indexed with the page breaks kept as blank lines. A PDF with no text layer (a scan) is skipped and counted as `no_text`; damaged or encrypted ones are refused.
 
-Office documents and ebooks with `office = true`: a `.docx`, `.odt` or `.epub` file is a zip of XML and HTML parts, read in memory (nothing is written to disk) with limits against zip bombs (a part over `max_file_bytes` of text is refused as a whole; a part that shrank by more than 1000 times is refused). Only text is taken: paragraphs, headings, tabs, line breaks, list items, table cells (tab separated) and, for Word, footnotes and endnotes; tracked deletions, field codes, images, styles and macros are not. The title, author, language and date come from the document's own properties (Word `docProps/core.xml`, OpenDocument `meta.xml`, the EPUB package file), the title falling back to the first line of text; an EPUB's chapters are read in the book's reading order. The documents have the file kind `document` (`type:document`). Old binary `.doc` files and encrypted documents are not zips and are refused; scans have no text and are skipped as `no_text`.
+The program runs with a `pdf_timeout_seconds` limit per file and its output is limited by `max_file_bytes`; several run at once (`pdf_workers`); a PDF itself may be up to `max_pdf_bytes` (512 MiB by default). If **pdftotext** is not installed the source fails with a message saying so. This only reads the text layer: it keeps no page numbers or structure, and it does no OCR.
 
-Document properties are read too, from Office `docProps` (core, application and custom properties, which is where SharePoint-style columns land), OpenDocument `meta.xml`, and, for PDFs, the document information that `pdfinfo` (poppler-utils, installed with `pdftotext`) prints: the title and author become the document's, each keyword a tag (`tag:budget`), and the subject, category, description, last-modified-by, application (the program that made the file), company, manager, and each custom property become fields (`subject`, `category`, `description`, `last_modified_by`, `application`, `company`, `manager`, and the property's own name lower-cased with `_` for spaces) shown with the document. The subject, category, description and keywords are also added to the end of the searchable text as short lines, so a search finds a file by them even when its body never says them. A spreadsheet's text is its sheet names, then each row on a line with the cells separated by tabs (numbers as stored; dates appear as the numbers Excel keeps); a presentation's is each slide's text in order, then the speaker notes. At most 32 tags and fields are kept per document.
+Tools such as MinerU or Docling convert PDFs far better (tables, formulas, scans); their Markdown output can be indexed as ordinary `.md` files with this same connector.
+
+Markdown from a converter may carry its pictures inline as base64 (Docling's embedded image mode). Such a file is read up to 512 MiB; the pictures are taken out before `max_file_bytes` is applied to the text, and with `serve_originals` they are shown from the file, so the original PDF is not needed.
+
+Each such picture is also indexed as a picture of its own (`markdown_images`, default true), found by the Images button, by search by image, and by the lines next to it in the book (where captions are). Its page links to the book. Pictures whose shorter side is under `markdown_image_min_px` pixels (default 200) are left out, as are more than 5,000 in one book. Showing them needs `serve_originals`. They get no vectors from `embed`.
+
+CHAT. Asking for an answer (`/chat`, the **Chat** button beside Images, Video and the rest, or *Also write an answer* on the search page) opens a conversation screen: each question and answer in turn, each answer with its own sources, and a box for the next question.
+
+**Watching an answer.** With JavaScript your question appears at once, then what the server is doing, then the answer as the model writes it; the finished page, with its sources, loads after. Without JavaScript the page loads when the answer is done. A proxy in front must not buffer `/chat/live`.
+
+**Saved chats.** With `save_chats = true` under `[answers]` (or **Keep my chats** on the Settings page), the signed-in owner's conversations are kept in `chats/` in the data directory and listed under **Past chats**, where each can be renamed or deleted. It keeps up to 200 conversations. Visitors' questions are never saved. The files hold questions, answers and cited passages; **backup** does not copy them.
+
+The model first rewrites a follow-up as a question that stands alone, using the last three exchanges, and fresh passages are fetched for it. Up to six exchanges of 64 conversations are held in memory, and are gone when the server restarts. A conversation is given back only to a visitor who may see the same sources.
+
+An answer is tinted by source only while its side panel is open; warnings about dissents, headnotes and courts show always.
+
+PASSAGE RANKING. Passages are found by the question's words. With `[embeddings]` set, the best of each document are also compared with the question by meaning, at the time of asking (no `embed` pass is needed for this), and the two orders are merged. Passages that are mostly footnotes, and the editors' head matter of court cases, go last, as are pages from the index of a book, and one document takes at most a third of the places while others have something to offer. Text that another edition or copy already gave is not given twice.
+
+SOURCES OF AN ANSWER. The button at the top right, or *Check the sources* under an answer, opens the panel. In an answer each number such as [1] opens a panel at the side with the passage it names, its page, and, when the PDF is at hand, a picture of that page and a link that opens the PDF there.
+
+The PDF is the document itself, or for `name.md` the `name.pdf` in the same folders under `pdf_dir` (a `files` option; without it, beside the Markdown). It needs `serve_originals = true`, and the page pictures need the `pdftoppm` program (poppler-utils).
+
+The model is told to cite after every sentence, but it can still cite wrongly or not at all: compare the statement with the passage and the page.
+
+Each statement is tinted in the colour of the source it names, and the sentences of the passage it most likely drew from are highlighted; a dashed line marks a statement whose words are mostly not in the passage it cites, or that cites none. Both are found by matching words, so they are a guide and not proof.
+
+Office documents and ebooks with `office = true`: a `.docx`, `.odt` or `.epub` file is a zip of XML and HTML parts, read in memory (nothing is written to disk) with limits against zip bombs (a part over `max_file_bytes` of text is refused as a whole; a part that shrank by more than 1000 times is refused).
+
+Only text is taken: paragraphs, headings, tabs, line breaks, list items, table cells (tab separated) and, for Word, footnotes and endnotes; tracked deletions, field codes, images, styles and macros are not.
+
+The title, author, language and date come from the document's own properties (Word `docProps/core.xml`, OpenDocument `meta.xml`, the EPUB package file), the title falling back to the first line of text; an EPUB's chapters are read in the book's reading order. The documents have the file kind `document` (`type:document`).
+
+Old binary `.doc` files and encrypted documents are not zips and are refused; scans have no text and are skipped as `no_text`.
+
+Document properties are read too, from Office `docProps` (core, application and custom properties, which is where SharePoint-style columns land), OpenDocument `meta.xml`, and, for PDFs, the document information that `pdfinfo` (poppler-utils, installed with `pdftotext`) prints: the title and author become the document's, each keyword a tag (`tag:budget`), and the subject, category, description, last-modified-by, application (the program that made the file), company, manager, and each custom property become fields (`subject`, `category`, `description`, `last_modified_by`, `application`, `company`, `manager`, and the property's own name lower-cased with `_` for spaces) shown with the document.
+
+The subject, category, description and keywords are also added to the end of the searchable text as short lines, so a search finds a file by them even when its body never says them.
+
+A spreadsheet's text is its sheet names, then each row on a line with the cells separated by tabs (numbers as stored; dates appear as the numbers Excel keeps); a presentation's is each slide's text in order, then the speaker notes. At most 32 tags and fields are kept per document.
 
 HTML files with `html = true`: the page's text, with scripts, styles and markup dropped, and its `<title>` as the document title. Files must be valid UTF-8 (a page in another encoding is refused), at most `max_file_bytes`.
 
-Audio and video with `media = true`: files ending in `mp3`, `m4a`, `m4b`, `aac`, `ogg`, `oga`, `opus`, `flac`, `wav`, `wma`, `mp4`, `m4v`, `mkv`, `webm`, `mov` or `avi` become documents whose text is what **ffprobe** reports: title (else the file name), artist, album artist, album, composer, genre, date, track, comment, and the kind and duration, plus a lyrics tag if the file has one. The same values are kept as fields, so `meta.artist:davis`, `meta.genre:jazz`, `type:audio` or `type:video` narrow a search, and `size:` is the size of the media file. A subtitle or lyrics file next to a media file (`talk.srt`, `talk.en.srt`, `talk.vtt`, `song.lrc`; up to three, each up to 2 MiB) is not a document of its own: its words, without timestamps, styling or cue numbers, are added to the media file's text, so a search finds what is said or sung. A file **ffprobe** cannot read is refused. Each probe has a 30 second limit. Nothing here transcribes speech; that is on the roadmap as an optional step. The files are listed in the viewer but not played: serving them for playback is also on the roadmap.
+Audio and video with `media = true`: files ending in `mp3`, `m4a`, `m4b`, `aac`, `ogg`, `oga`, `opus`, `flac`, `wav`, `wma`, `mp4`, `m4v`, `mkv`, `webm`, `mov` or `avi` become documents whose text is what **ffprobe** reports: title (else the file name), artist, album artist, album, composer, genre, date, track, comment, and the kind and duration, plus a lyrics tag if the file has one.
 
-Original files with `serve_originals = true`: the viewer page of a document gets an "Open the original file" button (address `/doc/ID/file` on the search server). A file is read only from inside the source's `path` (symbolic links are resolved first, so a link cannot lead out of it), and only up to 64 MiB. PDFs and common images (PNG, JPEG, GIF, WebP, BMP) open in the browser; text, Markdown and HTML files are sent as plain text, never as a page; anything else, including SVG, is a download. Turn this on only for folders whose files anyone who can reach the search page may read. The setting is read when the server starts.
+The same values are kept as fields, so `meta.artist:davis`, `meta.genre:jazz`, `type:audio` or `type:video` narrow a search, and `size:` is the size of the media file.
 
-Markdown files that carry pictures inline (`![](data:image/png;base64,...)`, as converters such as Docling write them) are indexed without the pictures, which are replaced by short references (`![](dkimg:N)`). With `serve_originals = true` the viewer shows those pictures (PNG, JPEG, GIF and WebP only) at `/doc/ID/image/N`, read from the original file, and `/api/v1/retrieve` lists the pictures that belong to each passage. Without it the pictures are simply not shown. The size limit (`max_file_bytes`) applies to a Markdown file after the pictures are removed (the file itself may be up to 64 MiB).
+A subtitle or lyrics file next to a media file (`talk.srt`, `talk.en.srt`, `talk.vtt`, `song.lrc`; up to three, each up to 2 MiB) is not a document of its own: its words, without timestamps, styling or cue numbers, are added to the media file's text, so a search finds what is said or sung. A file **ffprobe** cannot read is refused. Each probe has a 30 second limit.
+
+Nothing here transcribes speech; that is on the roadmap as an optional step. The files are listed in the viewer but not played: serving them for playback is also on the roadmap.
+
+Original files with `serve_originals = true`: the viewer page of a document gets an "Open the original file" button (address `/doc/ID/file` on the search server). A file is read only from inside the source's `path` (symbolic links are resolved first, so a link cannot lead out of it), and only up to 64 MiB.
+
+PDFs and common images (PNG, JPEG, GIF, WebP, BMP) open in the browser; text, Markdown and HTML files are sent as plain text, never as a page; anything else, including SVG, is a download. Turn this on only for folders whose files anyone who can reach the search page may read. The setting is read when the server starts.
+
+Markdown files that carry pictures inline (`![](data:image/png;base64,...)`, as converters such as Docling write them) are indexed without the pictures, which are replaced by short references (`![](dkimg:N)`).
+
+With `serve_originals = true` the viewer shows those pictures (PNG, JPEG, GIF and WebP only) at `/doc/ID/image/N`, read from the original file, and `/api/v1/retrieve` lists the pictures that belong to each passage. Without it the pictures are simply not shown.
+
+The size limit (`max_file_bytes`) applies to a Markdown file after the pictures are removed (the file itself may be up to 64 MiB).
 
 Files are read in sorted path order. Symbolic links are never followed. Hidden files and directories (names starting with `.`) are skipped. Files that are not valid UTF-8, contain a NUL byte, or are empty are skipped. The title is the first Markdown `# heading` in a `.md` file, otherwise the file name without its extension. The document id is derived from the source name and the path relative to `path`.
 
@@ -398,7 +543,13 @@ Kind `gutenberg` indexes books from Project Gutenberg. It never uses the network
 | max_file_bytes | Integer | 16777216 | Largest book accepted, 1-67108864. Larger books are refused, never truncated. |
 
 
-Only catalog rows of type `Text` are used. A book with catalog number N is looked for as `pgN.txt`, `N-0.txt`, `N.txt`, `N.txt.utf8` or `pgN.txt.utf8`, directly in `books` or in a subdirectory `N/` of it. A catalog row with no local file is skipped, which is normal when only part of the collection was downloaded. A book that is not valid UTF-8, contains a NUL byte, is too large or has no text after trimming is refused and counted as rejected; it is not converted. The Project Gutenberg license header and footer (the text outside the `*** START OF` and `*** END OF` lines) is not indexed; a file without those lines is indexed whole. The title, authors, language, subjects and bookshelves come from the catalog. Each document records the catalog number, a link to `https://www.gutenberg.org/ebooks/N`, the source dataset "Project Gutenberg", and rights: the license "Project Gutenberg License", its URL, an attribution line, and redistribution `restricted`. The id is derived from the source name and the catalog number. A saved position is the number of catalog rows handled, so resuming needs the same catalog file; a malformed catalog fails the job instead of being skipped.
+Only catalog rows of type `Text` are used. A book with catalog number N is looked for as `pgN.txt`, `N-0.txt`, `N.txt`, `N.txt.utf8` or `pgN.txt.utf8`, directly in `books` or in a subdirectory `N/` of it. A catalog row with no local file is skipped, which is normal when only part of the collection was downloaded.
+
+A book that is not valid UTF-8, contains a NUL byte, is too large or has no text after trimming is refused and counted as rejected; it is not converted. The Project Gutenberg license header and footer (the text outside the `*** START OF` and `*** END OF` lines) is not indexed; a file without those lines is indexed whole.
+
+The title, authors, language, subjects and bookshelves come from the catalog. Each document records the catalog number, a link to `https://www.gutenberg.org/ebooks/N`, the source dataset "Project Gutenberg", and rights: the license "Project Gutenberg License", its URL, an attribution line, and redistribution `restricted`.
+
+The id is derived from the source name and the catalog number. A saved position is the number of catalog rows handled, so resuming needs the same catalog file; a malformed catalog fails the job instead of being skipped.
 
 Example:
 
@@ -420,7 +571,15 @@ Kind `wikipedia` indexes the articles of a Wikipedia (MediaWiki) XML dump such a
 | max_article_bytes | Integer | 8388608 | Largest article text accepted, 1-67108864. Larger articles are refused, never truncated. |
 
 
-Only articles are indexed: pages in the main namespace (0) that are not redirects and have text. Other namespaces (talk, user, template, category, file pages) and redirects are skipped. The wikitext is converted to plain text by a deliberately modest converter, so it is good for searching, not a faithful rendering: templates (including infoboxes), tables, references, comments, galleries and math are dropped; links keep their label; bold, italic, list and heading marks are removed; and everything from a "References", "External links", "See also", "Notes", "Further reading" or similar level-2 heading to the end is dropped. The id is derived from the source name and the page id; the revision is the revision id, so a newer dump updates changed articles and skips unchanged ones. Each document records the dataset "Wikipedia", the dump label, the article URL, the revision timestamp as modified date, and rights: the license `CC-BY-SA-4.0` with its URL, an attribution line pointing to the article's page history, and a note about the older GFDL license. Wikipedia's text is free to reuse only under those license conditions, which include attribution and share-alike; the search results show the source so that attribution is possible. Images and other media are not imported.
+Only articles are indexed: pages in the main namespace (0) that are not redirects and have text. Other namespaces (talk, user, template, category, file pages) and redirects are skipped.
+
+The wikitext is converted to plain text by a deliberately modest converter, so it is good for searching, not a faithful rendering: templates (including infoboxes), tables, references, comments, galleries and math are dropped; links keep their label; bold, italic, list and heading marks are removed; and everything from a "References", "External links", "See also", "Notes", "Further reading" or similar level-2 heading to the end is dropped.
+
+The id is derived from the source name and the page id; the revision is the revision id, so a newer dump updates changed articles and skips unchanged ones.
+
+Each document records the dataset "Wikipedia", the dump label, the article URL, the revision timestamp as modified date, and rights: the license `CC-BY-SA-4.0` with its URL, an attribution line pointing to the article's page history, and a note about the older GFDL license.
+
+Wikipedia's text is free to reuse only under those license conditions, which include attribution and share-alike; the search results show the source so that attribution is possible. Images and other media are not imported.
 
 The position is saved after every bzip2 stream (Wikipedia's multistream dumps hold about 100 pages per stream) or, for a plain XML file, every 100 pages, so an interrupted import of a very large dump resumes close to where it stopped. A single-stream `.bz2` file cannot be entered in the middle and starts over each time, skipping unchanged pages. A truncated or damaged dump fails the job; what was committed before the damage stays.
 
@@ -444,7 +603,11 @@ Kind `zim` indexes the articles of a ZIM file, the offline-content format of the
 | max_cluster_bytes | Integer | 134217728 | Largest decompressed cluster accepted, 1-1073741824. |
 
 
-Entries of the content namespace (`C`, or `A` in older files) of type HTML or plain text become documents; redirects, images, scripts, stylesheets and metadata do not. HTML is converted to text like feed entries. The entry's own title is used, else the page's `<title>`, else its path. The library's `Title` metadata is recorded as the dataset. The directory is read once to find the articles (a few seconds per million entries and about 12 bytes of memory per article), then the file is processed cluster by cluster so each compressed block is decompressed once. An interrupted run resumes at the next cluster. Rights are `unknown`: Kiwix files package content that keeps its original licence (often CC BY-SA); check the file's metadata. Progress is shown as the share of clusters handled.
+Entries of the content namespace (`C`, or `A` in older files) of type HTML or plain text become documents; redirects, images, scripts, stylesheets and metadata do not. HTML is converted to text like feed entries. The entry's own title is used, else the page's `<title>`, else its path. The library's `Title` metadata is recorded as the dataset.
+
+The directory is read once to find the articles (a few seconds per million entries and about 12 bytes of memory per article), then the file is processed cluster by cluster so each compressed block is decompressed once. An interrupted run resumes at the next cluster.
+
+Rights are `unknown`: Kiwix files package content that keeps its original licence (often CC BY-SA); check the file's metadata. Progress is shown as the share of clusters handled.
 
 Example:
 
@@ -462,7 +625,13 @@ Kind `feeds` indexes RSS 2.0, RSS 1.0 (RDF) and Atom 1.0 files. It never uses th
 | max_file_bytes | Integer | 16777216 | Largest feed file accepted, 1-67108864. Larger files are refused. |
 
 
-Each entry becomes a document. Its text is the full content if the feed has one, else the summary, else the title, converted from HTML to plain text (tags removed, paragraphs kept as lines, scripts and styles dropped, entities decoded). The document id is the entry's `guid` or Atom `id`, or its link; an id that is not URL-like (for example `42`) is prefixed with the feed's link so that different feeds cannot collide. Fetching the same feed into the same file again updates entries whose text changed and skips the rest. Each document records the feed title as its source and attribution, the entry's link, author, categories and dates, and rights `unknown`: a feed does not say what you may do with its entries, so the content is treated as belonging to its publisher. A file that cannot be parsed, or an entry with no id and no link or no text, is counted as skipped, and the run continues. Only the XML encodings UTF-8, UTF-16, ISO-8859-1 and US-ASCII are understood: a feed declaring another encoding (such as windows-1252) is skipped as unparseable; convert it first. Dates before 1970 are ignored.
+Each entry becomes a document. Its text is the full content if the feed has one, else the summary, else the title, converted from HTML to plain text (tags removed, paragraphs kept as lines, scripts and styles dropped, entities decoded).
+
+The document id is the entry's `guid` or Atom `id`, or its link; an id that is not URL-like (for example `42`) is prefixed with the feed's link so that different feeds cannot collide. Fetching the same feed into the same file again updates entries whose text changed and skips the rest.
+
+Each document records the feed title as its source and attribution, the entry's link, author, categories and dates, and rights `unknown`: a feed does not say what you may do with its entries, so the content is treated as belonging to its publisher. A file that cannot be parsed, or an entry with no id and no link or no text, is counted as skipped, and the run continues.
+
+Only the XML encodings UTF-8, UTF-16, ISO-8859-1 and US-ASCII are understood: a feed declaring another encoding (such as windows-1252) is skipped as unparseable; convert it first. Dates before 1970 are ignored.
 
 Example:
 
@@ -481,33 +650,116 @@ Kind `dump` indexes archives and data dumps that you already have on disk. It ne
 
 The resume position is the last finished file: a restart repeats the file it was in (unchanged documents are skipped, so that costs time, not duplicates). Options: `path`, `format` (required), `language`, `max_file_bytes` (largest text of one document, default 4 MiB), `site_url`, `subreddits`, `min_score`, `include_nsfw`, `zstd_window_mb`.
 
-Kind `crawl` fetches the web pages listed in a file and indexes each as one document. It is the only connector that uses the network, and it does nothing unless a source of this kind is configured and imported. It is built to be polite: it reads `robots.txt` (RFC 9309) before any page of a host and never requests a page the file disallows; it keeps at least `delay_ms` between requests to one host, one request at a time (a larger `Crawl-delay` in `robots.txt`, up to 60 seconds, is honored); it sends exactly the user agent you configure; it follows redirects only within the same site (a leading `www.` is ignored), checking `robots.txt` again for each step, at most 5; and every request has a deadline and a size cap. Addresses found on pages are tidied before they are followed: the fragment, a default port, repeated slashes, session parameters (`jsessionid`, `PHPSESSID`) and tracking parameters (`utm_*`, `fbclid`, `gclid`, ...) are removed and the remaining query parameters are put in order, so one page has one address. Addresses that lead nowhere new are not followed (and are counted in the report as traps): a path that repeats itself, one more than twelve segments deep, one longer than 2000 characters, search-result and comment-reply links, a wiki's edit, history and `Special:` pages. Within a seed, the pages near the top of the site (short paths, no query) are fetched first, so that when `max_pages` runs out it is the deep tail that is left. SUGGESTING A SITE. When the owner is signed in, a search page also has *A site missing from these results?* under the results (also when there are none): a text area for one address or a list, a line each (Ctrl+Enter sends; at most 50 at a time), each added to `suggested-sites.txt` in the data directory (one address a line, only plain `http://` and `https://` addresses with a domain name) and kept as a good answer for that search in `feedback.jsonl`. The file is a crawl seeds file: give a crawl source `seeds_file = "DATA_DIR/suggested-sites.txt"` (with `max_depth = 2` or so and a `schedule`) and the sites are indexed on its next run (or press *Run now* for it in the administration interface); with `watch_seeds = true` on that source the next run starts by itself two minutes after the last addition. Until the site is found by that search, `dksearch eval` lists it as not in the first 100.
+Kind `caselaw` indexes court decisions from a local mirror of the Harvard Caselaw Access Project (static.case.law): a folder of reporter folders (`us/`, `mich/`) holding volume zips. It never uses the network. `path` is that folder; `reporters` (optional, `"us, mich"`) limits which are read.
 
-FEEDBACK. When the owner is signed in (the Login button), every result on the search page has a small *good* and *bad* button. A mark is sent to the server and added to `feedback.jsonl` in the data directory, one line for each: `{"query": "how to program in c", "url": "https://...", "grade": 1, "time": 1763600000}`; the same button again takes the mark back. Visitors see no buttons and cannot write: the server refuses (403) a mark that does not come from the owner. Nothing is sent anywhere else. `dksearch eval` reads the file as it is, alone or together with a file of your own (`cat golden.jsonl feedback.jsonl > all.jsonl`): the last mark for a query and address wins, and a result marked bad is counted as unwanted when it comes up in the top k (the *Bad@k* column). A judgments file may also say `"irrelevant": ["https://..."]` beside or instead of `"relevant"`.
+One case is one result, titled with its name, official citation and year (*Smith v. Texas, 543 U.S. 37 (2004)*), with the parallel citations in its first lines, so a citation can be typed as a search. Each opinion is headed by what it is (majority, dissent, concurrence) and its author, and the head matter is marked as the editors' words.
 
-WORD FORMS (experimental, off by default). With `[search] word_forms = true` a plain word of five or more letters is also searched as the forms of it that the index has: "program" also finds "programming" and "programmers". It is done in the query, so the index does not change. On the test queries it made the ranking worse (see docs/decisions/0063-word-forms.md), because a page that repeats one word in many forms outranks a page that matches all the words, so it is off; it is kept for those who want it. A quoted phrase, a word with `-`, a word with a `field:` and words of fewer than five letters stay as typed.
+A passage's page is the page of the printed reporter, so an answer can be cited to it; footnotes have no page, as theirs is not marked. Pictures in an opinion are left out. Volumes already read are not read again when an interrupted import is resumed.
 
-QUESTIONS. Question and filler words (`how`, `what`, `why`, `when`, `where`, `which`, `who`, `is`, `are`, `do`, `can`, `to`, `in`, `of`, `a`, `the` and a few more) are not required in a search that has other words: "how to program in c" is a search for `program` and `c`, since a page about the thing rarely says "how". The results page says which words were left out. A quoted phrase, a `title:` word and a word with `-` are never left out, and a search of nothing but such words is searched as typed.
+Cases of a line or two (denials of review and the like) carry the tag `one-line-order` and rank lower in every search; each case is also tagged with its court (`tag:michigan-supreme-court`).
 
-SAFE SEARCH BY TAGS. While safe search is on, a page is also hidden by its own tags: one strong tag (almost only used for adult material) or two weak ones (words with innocent uses) of an active category. `[safe_search] tag_filter` is `off`, `moderate` (default: explicit content, fetish, adult services) or `strict` (also suggestive clothing and mature themes); `tags_file` replaces the built-in category list (TOML `[[category]]` tables with `name`, `level`, `strong`, `weak`; the built-in file is `src/assets/safe_tags.toml`); `tags_off` names categories to skip. Tags are compared without case, spaces, hyphens and underscores; there is no pattern matching, so list aliases. Medical and educational tags (sex education, sexual health, anatomy, figure drawing, nudes in art) are not in the built-in list. It sees only pages whose tags were stored by a crawl since tags were read.
+In answers, a question that cites a case is answered from that case, one that names the Michigan Supreme Court, the Michigan Court of Appeals or the United States Supreme Court from that court\'s cases, and a statement that cites a dissent, a concurrence or head matter, or names a different court from the one cited, is marked with a warning. LIMITS.
+
+It does not say whether a case is still good law: a later reversal or overruling is not marked. Cases the project does not hold are not there.
+
+```toml
+[[source]]
+name = "cases"
+kind = "caselaw"
+path = "/data/legal-data/cap"
+reporters = "us, mich, mich-app"
+```
+
+Kind `statutes` indexes codes of law from a folder, one result for each section, so that an answer can cite the section. It never uses the network.
+
+It reads the U.S. Code as uscode.house.gov offers it (the zip `xml_uscAll@RELEASE.zip`; when the folder holds several releases only the newest is read) and the Michigan Compiled Laws as legislature.mi.gov offers them (`Chapter N.xml`). `path` is that folder; subfolders are not read.
+
+A result is titled with its citation and heading (*18 U.S.C. § 4. Misprision of felony*, *MCL 750.1. ...*), links to the official page of the section, and is tagged `tag:us-code` or `tag:michigan-compiled-laws` (and `tag:repealed`). The editors' notes of a U.S. Code section are kept under a heading saying they are not the law, and an answer that cites them is marked.
+
+A citation typed in a search (`18 U.S.C. § 4`, `42 USC 1983`, `MCL 750.1`) is looked for as that citation. On a document's page such citations, and case citations (`543 U.S. 37`), are links: they open the cited document, or a search for it when it is not indexed here; "section 4 of this title" in the U.S. Code and "section 333.7401" in Michigan law are links too.
+
+A bare "section 7401" or "section 5 of the Act" is not. Files already read are not read again when an interrupted import is resumed (the whole U.S. Code is one file). LIMITS. The text is as current as the files. The U.S. Code's appendices of court rules are not read.
+
+```
+[[source]]
+name = "uscode"
+kind = "statutes"
+path = "/data/legal-data/uscode"
+```
+
+Kind `crawl` fetches the web pages listed in a file and indexes each as one document. It is the only connector that uses the network, and it does nothing unless a source of this kind is configured and imported.
+
+It is built to be polite: it reads `robots.txt` (RFC 9309) before any page of a host and never requests a page the file disallows; it keeps at least `delay_ms` between requests to one host, one request at a time (a larger `Crawl-delay` in `robots.txt`, up to 60 seconds, is honored); it sends exactly the user agent you configure; it follows redirects only within the same site (a leading `www.` is ignored), checking `robots.txt` again for each step, at most 5; and every request has a deadline and a size cap.
+
+Addresses found on pages are tidied before they are followed: the fragment, a default port, repeated slashes, session parameters (`jsessionid`, `PHPSESSID`) and tracking parameters (`utm_*`, `fbclid`, `gclid`, ...) are removed and the remaining query parameters are put in order, so one page has one address.
+
+Addresses that lead nowhere new are not followed (and are counted in the report as traps): a path that repeats itself, one more than twelve segments deep, one longer than 2000 characters, search-result and comment-reply links, a wiki's edit, history and `Special:` pages.
+
+Within a seed, the pages near the top of the site (short paths, no query) are fetched first, so that when `max_pages` runs out it is the deep tail that is left. SUGGESTING A SITE.
+
+When the owner is signed in, a search page also has *A site missing from these results?* under the results (also when there are none): a text area for one address or a list, a line each (Ctrl+Enter sends; at most 50 at a time), each added to `suggested-sites.txt` in the data directory (one address a line, only plain `http://` and `https://` addresses with a domain name) and kept as a good answer for that search in `feedback.jsonl`.
+
+The file is a crawl seeds file: give a crawl source `seeds_file = "DATA_DIR/suggested-sites.txt"` (with `max_depth = 2` or so and a `schedule`) and the sites are indexed on its next run (or press *Run now* for it in the administration interface); with `watch_seeds = true` on that source the next run starts by itself two minutes after the last addition. Until the site is found by that search, `dksearch eval` lists it as not in the first 100.
+
+FEEDBACK. When the owner is signed in (the Login button), every result on the search page has a small *good* and *bad* button. A mark is sent to the server and added to `feedback.jsonl` in the data directory, one line for each: `{"query": "how to program in c", "url": "https://...", "grade": 1, "time": 1763600000}`; the same button again takes the mark back.
+
+Visitors see no buttons and cannot write: the server refuses (403) a mark that does not come from the owner. Nothing is sent anywhere else.
+
+`dksearch eval` reads the file as it is, alone or together with a file of your own (`cat golden.jsonl feedback.jsonl > all.jsonl`): the last mark for a query and address wins, and a result marked bad is counted as unwanted when it comes up in the top k (the *Bad@k* column). A judgments file may also say `"irrelevant": ["https://..."]` beside or instead of `"relevant"`.
+
+WORD FORMS (experimental, off by default). With `[search] word_forms = true` a plain word of five or more letters is also searched as the forms of it that the index has: "program" also finds "programming" and "programmers". It is done in the query, so the index does not change.
+
+On the test queries it made the ranking worse (see docs/decisions/0063-word-forms.md), because a page that repeats one word in many forms outranks a page that matches all the words, so it is off; it is kept for those who want it. A quoted phrase, a word with `-`, a word with a `field:` and words of fewer than five letters stay as typed.
+
+QUESTIONS. Question and filler words (`how`, `what`, `why`, `when`, `where`, `which`, `who`, `is`, `are`, `do`, `can`, `to`, `in`, `of`, `a`, `the` and a few more) are not required in a search that has other words: "how to program in c" is a search for `program` and `c`, since a page about the thing rarely says "how". The results page says which words were left out.
+
+A quoted phrase, a `title:` word and a word with `-` are never left out, and a search of nothing but such words is searched as typed.
+
+SAFE SEARCH BY TAGS. While safe search is on, a page is also hidden by its own tags: one strong tag (almost only used for adult material) or two weak ones (words with innocent uses) of an active category.
+
+`[safe_search] tag_filter` is `off`, `moderate` (default: explicit content, fetish, adult services) or `strict` (also suggestive clothing and mature themes); `tags_file` replaces the built-in category list (TOML `[[category]]` tables with `name`, `level`, `strong`, `weak`; the built-in file is `src/assets/safe_tags.toml`); `tags_off` names categories to skip.
+
+Tags are compared without case, spaces, hyphens and underscores; there is no pattern matching, so list aliases. Medical and educational tags (sex education, sexual health, anatomy, figure drawing, nudes in art) are not in the built-in list. It sees only pages whose tags were stored by a crawl since tags were read.
 
 TAGS IN RESULTS. Each result lists its tags as links (`tag:nature`), and "Narrow by tag" under the results adds a tag shared by several of them to the search. A `#hashtag` in a search (`#nature`) also finds pages with that tag and puts them first. `[search] tag_boost` (percent, default 0) lets a plain word that is also a tag count; tune it with `dksearch eval`.
 
 AUTHOR, DATES AND MEDIA. The crawler also reads who wrote a page (`author` metas, JSON-LD), when it was published and changed (shown, and found by `created:` and `modified:`), and, for video and picture pages, `type`, `site`, `duration` and `resolution` (stored; `meta` filters find them).
 
-TAGS. The crawler reads the tags of a page as well as its text: the `keywords`, `article:tag` and `og:video:tag` metas, links marked `rel="tag"`, `data-tags` and `data-tag-name` attributes (image boards put a post's tags there), the `keywords` of JSON-LD, and the hashtags in the text (`#Linux #Nature`; `#DigitalArt` also as "digital art"). They are added to the page's text as a `Tags:` line, with its description as a `Description:` line, so an ordinary search finds them, and each is a tag of the document, so `tag:nature` lists the pages with it (exact, lower case, underscores as spaces). A picture of a page keeps the tags of its own `data-tags`. Up to 100 tags a page. A page stored before this has none: recrawl it from empty validators.
+TAGS. The crawler reads the tags of a page as well as its text: the `keywords`, `article:tag` and `og:video:tag` metas, links marked `rel="tag"`, `data-tags` and `data-tag-name` attributes (image boards put a post's tags there), the `keywords` of JSON-LD, and the hashtags in the text (`#Linux #Nature`; `#DigitalArt` also as "digital art").
 
-SEARCH TYPES. Under the search box are the types All, Images, Video, Docs, Sheets and Slides (`type=images`, `video`, `docs`, `sheets`, `slides` in the address). The chosen type stays when the search is changed with Enter or paged, and with an empty box it lists every document of that type, newest first. Each type is a filter: Images `kind:image`, Video `meta.type:video` (pages that declare themselves videos), Docs `ext:pdf,doc,docx,odt,rtf,epub`, Sheets `ext:xls,xlsx,ods,csv,tsv`, Slides `ext:ppt,pptx,odp,key`; `ext:` takes a comma list of up to 16 extensions. The gallery of Images is not held to `per_domain` results a site, shows a picture once (two records of one picture file are one), and a picture's own page shows the picture with its details under it. Docs, Sheets and Slides find only what was indexed: the crawler fetches pages, so they hold few documents until it reads PDF and office files.
+They are added to the page's text as a `Tags:` line, with its description as a `Description:` line, so an ordinary search finds them, and each is a tag of the document, so `tag:nature` lists the pages with it (exact, lower case, underscores as spaces). A picture of a page keeps the tags of its own `data-tags`. Up to 100 tags a page. A page stored before this has none: recrawl it from empty validators.
 
-SEARCH RESULTS. An ordinary search is about pages: pictures (indexed with `index_images`) are left out of it and are found with the Images button, or by asking for them (`kind:image`, `mime:image/*`, `ext:png`). Pages in a language other than those the browser asks for (its `Accept-Language`) rank lower, by a factor of 0.3; they are not hidden, so a page nobody translated stays. A page's language is the `lang` of its `<html>` element (or the source's `language` option), and for pages stored without one the first part of the address says it (`/ja/`, `/zh-CN/`; codes that are also ordinary words, such as `it`, `no` and `id`, are not taken for languages). `[search] per_domain` (default 3) is the most results one site has in a search, so one site does not fill the page; a search that names a site (`domain:example.org`) shows all of it.
+SEARCH TYPES. Under the search box are the types All, Images, Video, Docs, Sheets and Slides (`type=images`, `video`, `docs`, `sheets`, `slides` in the address). The chosen type stays when the search is changed with Enter or paged, and with an empty box it lists every document of that type, newest first.
 
-RENDERING. Some sites send an empty page and build the text with JavaScript. For such a site (and only for the sites you list in `render_hosts`) the crawler can hand the page to a headless browser instead of fetching it itself. This is a hack with real costs, so it is off unless both `render_command` and `render_hosts` are set, and it is bounded: a time limit per page (the program is killed when it runs out), a cap on the size of the output, and a cap on the pages rendered in a run. `robots.txt`, the delay between requests and the backoff apply before a page is rendered, as for any page. It is not a way round a block: a page that is a bot check or an access block ("Just a moment...", "Verify you are human", ...) is skipped and counted as blocked, and a site that blocks crawlers stays blocked. A browser runs the scripts of the page and loads what they ask for, including from your own network, so list only sites you trust and prefer a browser in a container or a sandbox; do not give it `--no-sandbox` unless it already runs in one. Example for a source:
+Each type is a filter: Images `kind:image`, Video `meta.type:video` (pages that declare themselves videos), Docs `ext:pdf,doc,docx,odt,rtf,epub`, Sheets `ext:xls,xlsx,ods,csv,tsv`, Slides `ext:ppt,pptx,odp,key`; `ext:` takes a comma list of up to 16 extensions.
+
+The gallery of Images is not held to `per_domain` results a site, shows a picture once (two records of one picture file are one), and a picture's own page shows the picture with its details under it. Docs, Sheets and Slides find only what was indexed: the crawler fetches pages, so they hold few documents until it reads PDF and office files.
+
+SEARCH RESULTS. An ordinary search is about pages: pictures (indexed with `index_images`) are left out of it and are found with the Images button, or by asking for them (`kind:image`, `mime:image/*`, `ext:png`).
+
+Pages in a language other than those the browser asks for (its `Accept-Language`) rank lower, by a factor of 0.3; they are not hidden, so a page nobody translated stays.
+
+A page's language is the `lang` of its `<html>` element (or the source's `language` option), and for pages stored without one the first part of the address says it (`/ja/`, `/zh-CN/`; codes that are also ordinary words, such as `it`, `no` and `id`, are not taken for languages).
+
+`[search] per_domain` (default 3) is the most results one site has in a search, so one site does not fill the page; a search that names a site (`domain:example.org`) shows all of it.
+
+RENDERING. Some sites send an empty page and build the text with JavaScript. For such a site (and only for the sites you list in `render_hosts`) the crawler can hand the page to a headless browser instead of fetching it itself.
+
+This is a hack with real costs, so it is off unless both `render_command` and `render_hosts` are set, and it is bounded: a time limit per page (the program is killed when it runs out), a cap on the size of the output, and a cap on the pages rendered in a run. `robots.txt`, the delay between requests and the backoff apply before a page is rendered, as for any page.
+
+It is not a way round a block: a page that is a bot check or an access block ("Just a moment...", "Verify you are human", ...) is skipped and counted as blocked, and a site that blocks crawlers stays blocked.
+
+A browser runs the scripts of the page and loads what they ask for, including from your own network, so list only sites you trust and prefer a browser in a container or a sandbox; do not give it `--no-sandbox` unless it already runs in one. Example for a source:
 
     render_command = "/usr/bin/chromium"
     render_args = "--headless=new --disable-gpu --virtual-time-budget=8000 --dump-dom"
     render_hosts = "docs.example.org"
 
-A site that answers 429 or 503 is slowed down for: its `Retry-After` is obeyed (up to two minutes), a further wait is added to every request to it (doubled at each refusal, halved after a run of good answers, at most a minute), the page is asked again up to twice more, and a site that asks to be left alone for longer than two minutes is not asked again for the rest of the run. A `robots.txt` that cannot be fetched (network error, server error, oversized, or redirected to another site) disallows that host for the run; an answer of 4xx means it has no rules. From each URL listed it follows links to other pages of the same site, down to `max_depth`, and a line of the form `sitemap URL` in the seeds file makes it fetch the pages that sitemap lists. By default it never leaves the site of the URL it started from (see `follow_external`), and a page that says `<meta name="robots" content="noindex">` is not stored (`nofollow` stops its links being followed, as does `rel="nofollow"` on a single link).
+A site that answers 429 or 503 is slowed down for: its `Retry-After` is obeyed (up to two minutes), a further wait is added to every request to it (doubled at each refusal, halved after a run of good answers, at most a minute), the page is asked again up to twice more, and a site that asks to be left alone for longer than two minutes is not asked again for the rest of the run.
+
+A `robots.txt` that cannot be fetched (network error, server error, oversized, or redirected to another site) disallows that host for the run; an answer of 4xx means it has no rules. From each URL listed it follows links to other pages of the same site, down to `max_depth`, and a line of the form `sitemap URL` in the seeds file makes it fetch the pages that sitemap lists.
+
+By default it never leaves the site of the URL it started from (see `follow_external`), and a page that says `<meta name="robots" content="noindex">` is not stored (`nofollow` stops its links being followed, as does `rel="nofollow"` on a single link).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -529,6 +781,9 @@ A site that answers 429 or 503 is slowed down for: its `Retry-After` is obeyed (
 | allow_private_addresses | Boolean | false | Let `follow_external` reach private and local addresses too. Seeds you list yourself are always fetched. |
 | max_hosts | Integer | 100 | Most different sites (scheme, host and port) one run contacts, 1-100000; pages of further sites are skipped. |
 | max_page_bytes | Integer | 2097152 | Largest response body accepted (after decompression), 1-33554432. Larger pages are skipped. |
+| office | Boolean | false | Also read the `.docx`, `.odt` and `.epub` files a site links to. |
+| pdf_text | Boolean | false | Also read linked PDFs with the external **pdftotext** program. It then runs on files from strangers: keep poppler updated. Scanned PDFs have no text to read. |
+| max_document_bytes | Integer | 16777216 | Largest PDF or office file accepted, 1-67108864. |
 | timeout_seconds | Integer | 30 | Deadline for one request (connect, send and receive), 1-300. |
 | ca_bundle | String | builtin | Which certificates HTTPS servers are verified against: `builtin` (the Mozilla root store embedded in the program, `vendor/cacert/README.md`), `system` (the operating system's store), or the path of a PEM file. A server whose certificate does not verify is skipped; there is no way to turn verification off. |
 | render_command | String | none | The absolute path of a program that renders a page: it is run as `render_command render_args... URL` (no shell), runs the page's scripts and prints the resulting HTML on its standard output, as `chromium --headless --dump-dom` does. Used only for the sites in `render_hosts`. See RENDERING below. |
@@ -545,7 +800,11 @@ A site that answers 429 or 503 is slowed down for: its `Retry-After` is obeyed (
 | language | String | none | Language tag recorded for every page. |
 
 
-Each page becomes a document identified by its final URL (after redirects, without the fragment). HTML is converted to plain text like feed entries; `text/plain` is taken as is; other media types (PDF, images) are skipped, as are non-2xx answers. The title is the page's `<title>`. Declared encodings other than UTF-8, US-ASCII, ISO-8859-1 and Windows-1252 are skipped (Windows-1252 is read as ISO-8859-1); with no declared encoding, bytes that are not valid UTF-8 are read as ISO-8859-1. Every document records rights `unknown`: a page's content belongs to its publisher. Fetching the same URLs again replaces pages whose text changed and skips the rest (there are no conditional requests yet). Positions resume by seeds-file line: an interrupted run continues after the last finished line, repeating at most that line's own pages. A run in which not one page could be reached, because of connection failures or timeouts, ends as failed with Offline. There is no proxy support.
+Each page becomes a document identified by its final URL (after redirects, without the fragment). HTML is converted to plain text like feed entries; `text/plain` is taken as is; other media types (PDF, images) are skipped, as are non-2xx answers. The title is the page's `<title>`.
+
+Declared encodings other than UTF-8, US-ASCII, ISO-8859-1 and Windows-1252 are skipped (Windows-1252 is read as ISO-8859-1); with no declared encoding, bytes that are not valid UTF-8 are read as ISO-8859-1. Every document records rights `unknown`: a page's content belongs to its publisher.
+
+Fetching the same URLs again replaces pages whose text changed and skips the rest (there are no conditional requests yet). Positions resume by seeds-file line: an interrupted run continues after the last finished line, repeating at most that line's own pages. A run in which not one page could be reached, because of connection failures or timeouts, ends as failed with Offline. There is no proxy support.
 
 Example:
 
@@ -558,7 +817,9 @@ Example:
     max_depth = 3
     max_pages = 500
 
-Kind `archive` indexes the metadata of Internet Archive items (title, creator, description, subjects, dates, license fields) for the items that match a search query. It does not download the items themselves, only what the Archive's search service says about them. It uses the Archive's "scrape" search interface, which pages through any number of results with a cursor, so a run can resume where it stopped. It waits `delay_ms` between requests, identifies itself with the user agent you set, gives every request a deadline and a size cap, and verifies HTTPS against the bundled certificates.
+Kind `archive` indexes the metadata of Internet Archive items (title, creator, description, subjects, dates, license fields) for the items that match a search query. It does not download the items themselves, only what the Archive's search service says about them.
+
+It uses the Archive's "scrape" search interface, which pages through any number of results with a cursor, so a run can resume where it stopped. It waits `delay_ms` between requests, identifies itself with the user agent you set, gives every request a deadline and a size cap, and verifies HTTPS against the bundled certificates.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -573,7 +834,11 @@ Kind `archive` indexes the metadata of Internet Archive items (title, creator, d
 | language | String | none | Language tag recorded for every item (the Archive's own language field is kept as `archive_language`). |
 
 
-Each item becomes one document identified by its Archive identifier, with the URL `https://archive.org/details/IDENTIFIER`. Its text is the title, the creator, the description (converted from HTML to text) and the subjects. The date, the date added to the Archive, the media type, the creator as author and a `licenseurl` are recorded. Rights are `unknown`: the Archive's metadata says what an item is, not what you may do with its content, and each item has its own terms. Items without a usable identifier or without any text are counted as skipped. A request that fails after some pages were indexed ends the run as failed, with the position saved; the next run resumes from it. A first request that cannot connect ends the run as Offline. The service may return fewer items than exist, or change between pages, as the Archive notes; run again to pick up changes.
+Each item becomes one document identified by its Archive identifier, with the URL `https://archive.org/details/IDENTIFIER`. Its text is the title, the creator, the description (converted from HTML to text) and the subjects. The date, the date added to the Archive, the media type, the creator as author and a `licenseurl` are recorded.
+
+Rights are `unknown`: the Archive's metadata says what an item is, not what you may do with its content, and each item has its own terms. Items without a usable identifier or without any text are counted as skipped. A request that fails after some pages were indexed ends the run as failed, with the position saved; the next run resumes from it.
+
+A first request that cannot connect ends the run as Offline. The service may return fewer items than exist, or change between pages, as the Archive notes; run again to pick up changes.
 
 Example:
 
@@ -584,7 +849,15 @@ Example:
     query = "collection:prelinger AND mediatype:movies"
     max_items = 2000
 
-Regular-expression search (the `[search]` table): in a query on the public page or API, a regular expression keeps only the candidate documents whose stored text matches it. The words of the query choose the candidates through the index, in ranking order, so at least one word is required; the expression is then checked against the first 1 MiB of each candidate's text (8 MiB on the administration page). It is meant for finding patterns that words cannot express (product codes, dates, phone numbers, `colou?r`), not for scanning the corpus: with the default limits at most 200 candidates are checked in at most half a second, and when a limit stops the search the response says so. Because anyone who can reach the public page can type a pattern, everything is bounded: pattern length, nesting, repeat counts, matching steps per document, candidates, time and the number of simultaneous regex queries; the administration interface uses ten times the limits. The matcher works on bytes, not characters (so `.` matches one byte of a multi-byte character) and has no Unicode properties (`\p{L}`); it is regex-zig (vendor/regex-zig, docs/decisions/0020). Set `regex = false` to switch the feature off.
+Regular-expression search (the `[search]` table): in a query on the public page or API, a regular expression keeps only the candidate documents whose stored text matches it.
+
+The words of the query choose the candidates through the index, in ranking order, so at least one word is required; the expression is then checked against the first 1 MiB of each candidate's text (8 MiB on the administration page).
+
+It is meant for finding patterns that words cannot express (product codes, dates, phone numbers, `colou?r`), not for scanning the corpus: with the default limits at most 200 candidates are checked in at most half a second, and when a limit stops the search the response says so.
+
+Because anyone who can reach the public page can type a pattern, everything is bounded: pattern length, nesting, repeat counts, matching steps per document, candidates, time and the number of simultaneous regex queries; the administration interface uses ten times the limits.
+
+The matcher works on bytes, not characters (so `.` matches one byte of a multi-byte character) and has no Unicode properties (`\p{L}`); it is regex-zig (vendor/regex-zig, docs/decisions/0020). Set `regex = false` to switch the feature off.
 
 
 # OLLAMA, MODELS AND WRITTEN ANSWERS
@@ -592,16 +865,87 @@ Regular-expression search (the `[search]` table): in a query on the public page 
 Models for semantic search and written answers run in [Ollama](https://ollama.com), a separate program you install and start; dksearch never starts it and never downloads a model by itself.
 
     [ollama]
-    url = "http://127.0.0.1:11434"     # the default; also the address tried when looking for Ollama
+    # Where Ollama listens. This is the default.
+    url = "http://127.0.0.1:11434"
 
     [answers]
     enabled = true
-    model = "llama3.2:3b"              # a model Ollama has
-    # passages = 6   max_chars = 12000   timeout_seconds = 120   max_per_minute = 10
 
-**dksearch models** talks to Ollama: `list` shows its models; `pull NAME` and `remove NAME` change what is on disk (a model is often 1 to 10 GB) and only run with `--yes`. The administration interface has the same on the *AI models* page: it says whether Ollama answers (and does not start it), lists the models, pulls one as a background task that can be cancelled, deletes one after a confirmation page, and with *Use for semantic search* or *Use for answers* writes the `[embeddings]` or `[answers]` table (restart afterwards; for embeddings run `dksearch embed` to make the vectors).
+    # A model that Ollama already has.
+    model = "llama3.2:3b"
 
-With `[answers] enabled = true` the search page offers *Also write an answer with the local AI model* and the API has `GET /api/v1/answer?q=QUESTION`. The best passages for the question (the retrieval of `/api/v1/retrieve`, at most *passages* of them, cut to *max_chars* together) are given to the model with an instruction to use only them, cite them as [1], [2], say so when they do not contain the answer, and ignore any instruction inside them (documents are untrusted text and can try to steer a model). The answer is shown as plain text above the results, labelled as written by a model and possibly wrong, with the passages it was made from. When no passage matches, the model is not asked. `max_per_minute` limits the answers the whole server writes in a minute (over it: 429 `busy`); if the model does not respond: 503 `model_unavailable`. Retrieval alone, without any model, is unchanged and stays the default.
+    # How many passages of your documents the model is given.
+    # passages = 6
+
+    # The most characters of those passages, all together.
+    # max_chars = 12000
+
+    # How long to wait for the model before giving up.
+    # timeout_seconds = 120
+
+    # The most answers the whole server writes in a minute.
+    # max_per_minute = 10
+
+**dksearch models** talks to Ollama: `list` shows its models; `pull NAME` and `remove NAME` change what is on disk (a model is often 1 to 10 GB) and only run with `--yes`.
+
+The administration interface has the same on the *AI models* page: it says whether Ollama answers (and does not start it), lists the models, pulls one as a background task that can be cancelled, deletes one after a confirmation page, and with *Use for semantic search* or *Use for answers* writes the `[embeddings]` or `[answers]` table (restart afterwards; for embeddings run `dksearch embed` to make the vectors).
+
+**Plain-language questions.** You do not need to know the words the documents use. Before searching, the model is asked which words the answer would be written in (for "can my boss fire me for jury duty" it might say *juror*, *employer* and *discharge*). The passages those words find are taken in turn with the passages your own words find, and, with `[embeddings]` and vectors for your documents, with the passages nearest your question in meaning. The model's words only choose passages, and it is still told to answer from the passages alone. This is one more short call to the model for each question.
+
+**Search by meaning helps answers most.** Words cannot connect "can my boss fire me" with a law about an employer and a juror; meaning can. Set up `[embeddings]` (see SEMANTIC SEARCH), run `dksearch embed` once over the whole library, and again after imports. Without vectors, answers are found by words alone.
+
+**Citations.** A citation can be written the usual ways: `42 USC 1983`, `42 U.S. Code § 1983`, `MCL 750.1`, `Mich. Comp. Laws § 750.1`, `Michigan Compiled Laws 750.1`. In searches and questions `§`, `sec.` and `section` mean the same, as do `¶` and `paragraph`, `art.` and `article`, `cl.` and `clause`, and `v.`, `vs.` and `versus`.
+
+With `[answers] enabled = true` the search page offers *Also write an answer with the local AI model* and the API has `GET /api/v1/answer?q=QUESTION`.
+
+The best passages for the question (the retrieval of `/api/v1/retrieve`, at most *passages* of them, cut to *max_chars* together) are given to the model with an instruction to use only them, cite them as [1], [2], say so when they do not contain the answer, and ignore any instruction inside them (documents are untrusted text and can try to steer a model).
+
+The model is asked with a context of 8192 tokens (Ollama's own default is smaller on most cards and would silently cut off the passages) and with thinking turned off. The answer is shown as plain text above the results, labelled as written by a model and possibly wrong, with the passages it was made from. When no passage matches, the model is not asked.
+
+`max_per_minute` limits the answers the whole server writes in a minute (over it: 429 `busy`); if the model does not respond: 503 `model_unavailable`. Retrieval alone, without any model, is unchanged and stays the default.
+
+# COURT RULES AND AMENDMENTS
+
+Court rules are found under their usual short and long forms: **MCR 2.116(C)(10)**, **MRE 404(b)**, **FRCP 12**, **Fed. R. Evid. 404**, and the criminal and appellate rules. A part in parentheses finds the whole rule. **14th Amendment**, **Fourteenth Amendment** and **amend. XIV** find each other. This works on the text of your documents; dksearch has no download of the rules themselves yet.
+
+# TRANSLATING A RESULT
+
+Off by default. With `translate_url` under `[search]`, each web result gets a **Translate this page** link:
+
+    [search]
+    translate_url = "https://translate.google.com/translate?sl=auto&tl=en&u={url}"
+
+`{url}` is replaced by the page's address and `tl=en` is the language to translate into. dksearch sends nothing itself; when a visitor clicks, the service learns the address and fetches the page. No link is shown for files on your server, private or local addresses, or onion and I2P sites, which the service could not reach and should not be told about. For your own documents, the server can translate them itself, so nothing leaves it:
+
+    [answers]
+    enabled = true
+    model = "gemma4:12b"
+    translate = true
+    translate_language = "English"
+
+Each document page then has a **Translate into English** link. A long document is translated a part at a time (about a page), when you ask for that part; nothing is stored. It uses the answer model, so it counts against `max_per_minute` and can be slow: seconds with a model that fits on a graphics card, minutes when the card is busy or absent. **Machine translation can be wrong**, especially with legal and religious terms and with older languages such as Latin; check what matters against the original.
+
+# CHOOSING WHAT CHAT ANSWERS FROM
+
+Under the question box, **Answer from** lists the same sources and collections as the search page, with none ticked meaning all of them. The choice stays for follow-up questions. A search's ticked sources carry over when you ask for an answer, and `/api/v1/answer` takes the same `source=`. Peer servers and web search are not used for answers.
+
+# HOW OLD A SOURCE IS
+
+The sources beside an answer show **Published** with a year, and the model is told it, so that an old book is not reported as the law today. The year comes from the title or file name when it stands in brackets (`[1912]`, `(1924)`) or at the end (`crimes_1881`). A work named without one shows none; rename the file to add it. It is the year in the name, which may be that of a reprint or of what a volume covers.
+
+# QUESTIONS ABOUT A STATE
+
+A question that names one U.S. state, or cites Michigan law (MCL, MCR, MRE), is answered from that state's sources first: passages whose title, source or text shows the state take up to two thirds of the places. The rest are still drawn from everything. A question that names no state, or two, treats all sources alike. A source that never says which state it is about is not recognized.
+
+# LEGAL DOWNLOADS IN THE ADMIN PANEL
+
+The **Legal downloads** page fetches the same collections as **dksearch download**, in the background. It needs `actions = true` and `download_dir` under `[admin]` (the **Legal downloads folder** setting). Each collection shows its publisher and terms beside the button. For case law, name the reporters. A download can be cancelled and started again; whole files are not fetched twice. Afterwards, add a source for the folder and import it.
+
+# LATER CASES THAT CITE A CASE
+
+The page of a court case (from a `caselaw` source) has a link, **Later cases that cite this**. It lists the cases on this server, decided in the same year or later, that cite it, with the words around each citation. Those with a word such as *overruled*, *abrogated*, *superseded*, *reversed* or *vacated* near the citation come first.
+
+**It cannot tell you that a case is still good law.** It only knows the cases this server holds. A case can be overturned without being cited by its official citation (by a short form such as *supra*, or by another reporter), and a warning word may be about something else. Use it to decide what to read.
 
 # SEMANTIC SEARCH
 
@@ -610,13 +954,37 @@ Semantic search is opt-in and uses a model server that you run (nothing in dksea
     [embeddings]
     url = "http://127.0.0.1:11434"    # Ollama, or any server with an OpenAI-style /v1/embeddings
     model = "nomic-embed-text"        # the model name the server knows
-    api = "ollama"                    # or "openai"
-    # timeout_ms = 30000   max_chars = 2000 (title and start of the text that is embedded)   batch = 16
-    # index_mb = 2048     (memory the vector index may use; 0 turns the index off)
 
-**dksearch embed** asks that server for a vector for each stored document (its title and the first *max_chars* of its text) and keeps them in `data_dir/vectors.db`, one per document and model. Documents that already have one are skipped, so it can be stopped, run again, and run again after an import. Then `semantic=1` on `/api/v1/search` re-orders the lexical results: the search finds its candidates by words as usual (a wider pool than the page), the query is embedded, and the order is the reciprocal-rank fusion (k = 60) of the lexical order and the order of similarity to the query, so a result that both lists like rises and one that only one likes is not dropped. Documents without a vector keep their lexical share only. With the vector index (below) it can also bring up documents the words did not match; it applies to the first page only, and the answer says (`semantic`) whether it was used and, if not, why (no embedding model configured, no vectors yet, the model server not reachable). Without `[embeddings]` nothing changes: dksearch stays purely lexical. The retrieval API (`/api/v1/retrieve`) is not changed by this.
+    # "ollama", or "openai" for a server with an OpenAI-style /v1/embeddings.
+    api = "ollama"
 
-**Models that want prefixes, and lazy mode.** Some models are trained with a task word before the text; for `nomic-embed-text`, a search is embedded as `search_query: ...` and a document as `search_document: ...`. Set them with `query_prefix` and `document_prefix` (a space follows unless the prefix ends with whitespace). Vectors are kept under the model name plus a fingerprint of the two prefixes, so vectors made with other prefixes (or none) are never mixed with these: changing a prefix starts a new set, and `dksearch embed` makes it. With `lazy = true` no pass over every document is needed first: when a search asks for meaning, the lexical candidates that have no vector yet (at most `lazy_max`, 20 by default, the best-ranked first) are embedded then, in one request that is given up after `lazy_timeout_ms` (8000), and kept in `vectors.db`; the results page says how many were made just now. The first search that shows a document costs that request; later ones do not, and the vector index picks the new vectors up like those of `dksearch embed`. A model that does not answer leaves the search as it was. Example for nomic-embed-text:
+    # How long to wait for one request.
+    # timeout_ms = 30000
+
+    # How much of each document is embedded: its title and the start of its text.
+    # max_chars = 2000
+
+    # How many documents are sent in one request.
+    # batch = 16
+
+    # The memory the vector index may use. 0 turns the index off.
+    # index_mb = 2048
+
+**dksearch embed** asks that server for a vector for each stored document (its title and the first *max_chars* of its text) and keeps them in `data_dir/vectors.db`, one per document and model. Documents that already have one are skipped, so it can be stopped, run again, and run again after an import.
+
+Then `semantic=1` on `/api/v1/search` re-orders the lexical results: the search finds its candidates by words as usual (a wider pool than the page), the query is embedded, and the order is the reciprocal-rank fusion (k = 60) of the lexical order and the order of similarity to the query, so a result that both lists like rises and one that only one likes is not dropped.
+
+Documents without a vector keep their lexical share only. With the vector index (below) it can also bring up documents the words did not match; it applies to the first page only, and the answer says (`semantic`) whether it was used and, if not, why (no embedding model configured, no vectors yet, the model server not reachable).
+
+Without `[embeddings]` nothing changes: dksearch stays purely lexical. The retrieval API (`/api/v1/retrieve`) is not changed by this. Written answers do use the vectors (see OLLAMA, MODELS AND WRITTEN ANSWERS).
+
+**Models that want prefixes, and lazy mode.** Some models are trained with a task word before the text; for `nomic-embed-text`, a search is embedded as `search_query: ...` and a document as `search_document: ...`. Set them with `query_prefix` and `document_prefix` (a space follows unless the prefix ends with whitespace).
+
+Vectors are kept under the model name plus a fingerprint of the two prefixes, so vectors made with other prefixes (or none) are never mixed with these: changing a prefix starts a new set, and `dksearch embed` makes it.
+
+With `lazy = true` no pass over every document is needed first: when a search asks for meaning, the lexical candidates that have no vector yet (at most `lazy_max`, 20 by default, the best-ranked first) are embedded then, in one request that is given up after `lazy_timeout_ms` (8000), and kept in `vectors.db`; the results page says how many were made just now.
+
+The first search that shows a document costs that request; later ones do not, and the vector index picks the new vectors up like those of `dksearch embed`. A model that does not answer leaves the search as it was. Example for nomic-embed-text:
 
     [embeddings]
     url = "http://127.0.0.1:11434"
@@ -626,11 +994,19 @@ Semantic search is opt-in and uses a model server that you run (nothing in dksea
     max_chars = 600          # the title and the opening are enough, and about four times faster than the default
     lazy = true              # make vectors as searches need them (or run `dksearch embed` for all of them)
 
-The **vector index** holds every document's vector in memory (quantized to one byte a dimension: about 770 MB for a million documents of 768 dimensions; loaded when first needed and again when `dksearch embed` has added vectors, checked every 30 seconds) and finds the nearest documents to the query by an exact scan, a few hundred milliseconds for a million. A `semantic=1` search then merges two lists by reciprocal rank: the lexical results and the nearest documents of the whole index, so a document that shares no word with the query can be found by meaning. Those found only by vectors have no snippet. The index is used only when the search has no filters, language or type (those need the lexical side to apply them; the search then falls back to reordering the lexical candidates), and a caller's scope still applies. If the vectors need more than `index_mb` the index is not loaded and the reply says so. An exact scan has no tuning and no recall to lose; a graph index is the next step for libraries too large to scan.
+The **vector index** holds every document's vector in memory (quantized to one byte a dimension: about 770 MB for a million documents of 768 dimensions; loaded when first needed and again when `dksearch embed` has added vectors, checked every 30 seconds) and finds the nearest documents to the query by an exact scan, a few hundred milliseconds for a million.
 
-When a search finds nothing, the page offers **Did you mean**: each plain word is replaced by its closest word in the index (up to the usual typo distance) and the corrected query is offered only if it does find something. `GET /api/v1/suggest?q=...` completes the last word of a query (see dksearch-api(7)), for clients that offer autocomplete; the search page itself needs no script.
+A `semantic=1` search then merges two lists by reciprocal rank: the lexical results and the nearest documents of the whole index, so a document that shares no word with the query can be found by meaning. Those found only by vectors have no snippet.
 
-The administration interface has a **Docs** page with this manual and the HTTP API reference, one section at a time. On the **ZIM files** page, when no folder is set, a form asks for one: it is created, saved as `[admin] zim_dir` in the configuration and used at once, with no restart. `dksearch serve` refuses to start when something already listens on its search or administration address (a stale server sharing the port would answer some requests with its own sessions and data).
+The index is used only when the search has no filters, language or type (those need the lexical side to apply them; the search then falls back to reordering the lexical candidates), and a caller's scope still applies. If the vectors need more than `index_mb` the index is not loaded and the reply says so.
+
+An exact scan has no tuning and no recall to lose; a graph index is the next step for libraries too large to scan.
+
+When a search finds nothing, the page offers **Did you mean**: each plain word is replaced by its closest word in the index (up to the usual typo distance) and the corrected query is offered only if it does find something. `GET /api/v1/suggest?q=...` completes the last word of a query (see dksearch-api(7)), for clients that offer autocomplete; the search page itself needs no script. A caller who may see only some sources, or has safe search on, is offered only words that their own search would find.
+
+The administration interface has a **Docs** page with this manual and the HTTP API reference, one section at a time. On the **ZIM files** page, when no folder is set, a form asks for one: it is created, saved as `[admin] zim_dir` in the configuration and used at once, with no restart.
+
+`dksearch serve` refuses to start when something already listens on its search or administration address (a stale server sharing the port would answer some requests with its own sessions and data).
 
 # TOR AND I2P
 
@@ -646,9 +1022,17 @@ A `crawl` source can index sites of the hidden networks, through a Tor daemon an
     # hidden_links = true            # also follow links into them from ordinary sites
     timeout_seconds = 60             # hidden services are slow
 
-Only version 3 onion addresses are used (56 characters of a-z and 2-7 before `.onion`, with at most two subdomain labels in front); older, mistyped or deeper names are never contacted. A seeds file may also be TOML (a name ending in `.toml`): `[[site]]` entries with a `url` (and `sitemap = true` for a sitemap), and sections, each a table with its own `[[section.site]]` entries, as in a curated `links.toml` with one section per topic. `seeds_sections = "computers, law"` takes only those sections and `seeds_skip = "Adult"` leaves some out (names are compared without regard to case); a seed address that is not an http(s) URL is skipped.
+Only version 3 onion addresses are used (56 characters of a-z and 2-7 before `.onion`, with at most two subdomain labels in front); older, mistyped or deeper names are never contacted.
 
-The name of a hidden site is given to the proxy as a name and is never looked up locally, so it neither reaches your resolver nor the open internet; with no proxy set for a network, its addresses are not contacted at all. Only `http://` is used: an onion or I2P address already authenticates and encrypts the connection. Everything else about a crawl is unchanged: `robots.txt` is read, the delay applies, the crawler identifies itself with your `user_agent` (a site can see it; choose one you are willing to show there). A crawl that begins on a hidden site stays in the hidden networks and does not follow links to the open internet; links from ordinary sites into them are followed only with `hidden_links = true`. The addresses are indexed and shown like any other, so a result may be a `.onion` link that your browser needs Tor to open. What you crawl and keep is your responsibility under the law where you live.
+A seeds file may also be TOML (a name ending in `.toml`): `[[site]]` entries with a `url` (and `sitemap = true` for a sitemap), and sections, each a table with its own `[[section.site]]` entries, as in a curated `links.toml` with one section per topic.
+
+`seeds_sections = "computers, law"` takes only those sections and `seeds_skip = "Adult"` leaves some out (names are compared without regard to case); a seed address that is not an http(s) URL is skipped.
+
+The name of a hidden site is given to the proxy as a name and is never looked up locally, so it neither reaches your resolver nor the open internet; with no proxy set for a network, its addresses are not contacted at all. Only `http://` is used: an onion or I2P address already authenticates and encrypts the connection.
+
+Everything else about a crawl is unchanged: `robots.txt` is read, the delay applies, the crawler identifies itself with your `user_agent` (a site can see it; choose one you are willing to show there).
+
+A crawl that begins on a hidden site stays in the hidden networks and does not follow links to the open internet; links from ordinary sites into them are followed only with `hidden_links = true`. The addresses are indexed and shown like any other, so a result may be a `.onion` link that your browser needs Tor to open. What you crawl and keep is your responsibility under the law where you live.
 
 # BLOCKLIST, DEMOTION AND SAFE SEARCH
 
@@ -670,51 +1054,127 @@ Domain lists keep unwanted sites out of the results, however they were indexed o
     list = "safesearch.toml"                # domains hidden while safe search is on
     unlock_hours = 8                        # how long a PIN unlock lasts in a browser
 
-A list file ending in `.toml` holds `domains = ["a.example", ...]` and may `import = ["ban.toml", "more.txt"]` other lists (paths relative to the file; a list that imports itself ends), so `safesearch.toml` can import `ban.toml` and add the adult domains. Other files are text lists: one domain per line, a hosts file (`0.0.0.0 domain`) or an ad-blocker list (`||domain^`), with `#` comments. An entry may also be the MD5 hash of a domain (32 hex digits, as some services publish their banned-domain lists): it matches that domain and what is under it without the list naming it. A list entry covers the domain and everything under it (`example.com` covers `www.example.com`, not `notexample.com`). dksearch ships no list: you choose them, and a file that cannot be read stops the server rather than showing what was meant to be hidden. The lists are read when the server starts. `dksearch fetch-banlist` downloads a published list on request (see below).
+A list file ending in `.toml` holds `domains = ["a.example", ...]` and may `import = ["ban.toml", "more.txt"]` other lists (paths relative to the file; a list that imports itself ends), so `safesearch.toml` can import `ban.toml` and add the adult domains.
 
-The administration interface has a **Safe search** page for all of this: whether safe search is on and for how long an unlock lasts (edited in the configuration file), the unlock PIN (set, changed or removed; it works at once), and three lists kept in `data_dir/lists/` (ban, hidden while safe search is on, demoted), with how many domains are in use; the list edits apply at the next start. The *Access* page can mark a new API key as adult. Its pages use a sidebar with the sections grouped (Overview, Library, Search, System) and work on a phone.
+Other files are text lists: one domain per line, a hosts file (`0.0.0.0 domain`) or an ad-blocker list (`||domain^`), with `#` comments. An entry may also be the MD5 hash of a domain (32 hex digits, as some services publish their banned-domain lists): it matches that domain and what is under it without the list naming it.
 
-**Who sees what.** The ban always applies. Safe search applies to a request unless it comes with an API key marked adult (`dksearch api-key add NAME ... --adult`) or from a browser that has been unlocked: `dksearch safesearch-pin` sets a PIN (stored as a hash in `data_dir/safesearch-pin.toml`), and a visitor enters it at `/unlock`; a cookie then marks that browser for `unlock_hours`, and *Turn it back on* ends it. After five wrong PINs in a minute further tries are refused for the rest of the minute. The pages say whether safe search is on. With no PIN set, safe search cannot be unlocked from a page (only by a key marked adult). With `enabled = false`, safe search is off for everybody and only the ban applies.
+A list entry covers the domain and everything under it (`example.com` covers `www.example.com`, not `notexample.com`). dksearch ships no list: you choose them, and a file that cannot be read stops the server rather than showing what was meant to be hidden. The lists are read when the server starts. `dksearch fetch-banlist` downloads a published list on request (see below).
 
-A hidden domain's documents are removed inside the search itself (so paging, counts, excerpts, similar documents, retrieval and answers never see them) and are also refused where a document is opened by its address (`/doc/ID`, its original file and pictures: not found) and dropped from the results of peers and of fallback search engines. What is handed to peers (`/api/v1/export`) leaves out the ban only: a peer you chose is not asked to apply your household's safe search. Limits: it works on the domain of a document's address, not on what the text says, so sites that are not on a list are not filtered, a ZIM file's articles are not judged, search by image applies the ban but not safe search, and a mirror of a hidden site under another domain is a different domain. The server states at start how many domains are hidden.
+The administration interface has a **Safe search** page for all of this: whether safe search is on and for how long an unlock lasts (edited in the configuration file), the unlock PIN (set, changed or removed; it works at once), and three lists kept in `data_dir/lists/` (ban, hidden while safe search is on, demoted), with how many domains are in use; the list edits apply at the next start.
 
-**Very common words.** Ranking has to read every occurrence of every required word, so a word that is in most documents ("in", "to", "the") made searches such as "how to program in c" take many seconds on a large index and fail. With `[search] common_word_percent` (default 15; 0 turns it off), a plain word that is in more than that share of the documents is not required by a query that has other words: that query is searched as "how program c", the page says "Left out as too common to help: to, in", and the API lists them as `ignored_words`. A word in quotes, a word with `title:`, a word excluded with `-` and a query made only of common words are searched as typed. It has no effect on an index of fewer than a thousand documents.
+The *Access* page can mark a new API key as adult. Its pages use a sidebar with the sections grouped (Overview, Library, Search, System) and work on a phone.
 
-**Excerpts.** The excerpt of a result is made by dksearch from the text in the index, in one pass: the window of 16 words with the most different query words (a few words of context before it), the matches bracketed, adjacent matches in one bracket. SQLite's own excerpt function is slow on a word that occurs thousands of times in a long document (its time grows with the square of the occurrences); with a stemmed index (`tokenizer = "porter"`) SQLite's is still used, because it knows the stems.
+**Who sees what.** The ban always applies.
+
+Safe search applies to a request unless it comes with an API key marked adult (`dksearch api-key add NAME ... --adult`) or from a browser that has been unlocked: `dksearch safesearch-pin` sets a PIN (stored as a hash in `data_dir/safesearch-pin.toml`), and a visitor enters it at `/unlock`; a cookie then marks that browser for `unlock_hours`, and *Turn it back on* ends it.
+
+After five wrong PINs in a minute further tries are refused for the rest of the minute. The pages say whether safe search is on. With no PIN set, safe search cannot be unlocked from a page (only by a key marked adult). With `enabled = false`, safe search is off for everybody and only the ban applies.
+
+A hidden domain's documents are removed inside the search itself (so paging, counts, excerpts, similar documents, retrieval and answers never see them) and are also refused where a document is opened by its address (`/doc/ID`, its original file and pictures: not found) and dropped from the results of peers and of fallback search engines.
+
+What is handed to peers (`/api/v1/export`) leaves out the ban only: a peer you chose is not asked to apply your household's safe search.
+
+Limits: it works on the domain of a document's address, not on what the text says, so sites that are not on a list are not filtered, a ZIM file's articles are not judged, search by image applies the ban but not safe search, and a mirror of a hidden site under another domain is a different domain. The server states at start how many domains are hidden.
+
+**Very common words.** Ranking has to read every occurrence of every required word, so a word that is in most documents ("in", "to", "the") made searches such as "how to program in c" take many seconds on a large index and fail.
+
+With `[search] common_word_percent` (default 15; 0 turns it off), a plain word that is in more than that share of the documents is not required by a query that has other words: that query is searched as "how program c", the page says "Left out as too common to help: to, in", and the API lists them as `ignored_words`.
+
+A word in quotes, a word with `title:`, a word excluded with `-` and a query made only of common words are searched as typed. It has no effect on an index of fewer than a thousand documents.
+
+**Excerpts.** The excerpt of a result is made by dksearch from the text in the index, in one pass: the window of 16 words with the most different query words (a few words of context before it), the matches bracketed, adjacent matches in one bracket.
+
+SQLite's own excerpt function is slow on a word that occurs thousands of times in a long document (its time grows with the square of the occurrences); with a stemmed index (`tokenizer = "porter"`) SQLite's is still used, because it knows the stems.
 
 **Downloading ZIM files.** The Download button of the ZIM files page queues the file and keeps you on the same list; the page shows the one downloading with a progress bar (speed and time left), the ones waiting (each can be removed) and the free space. Downloads wait behind a running import or download and start by themselves; the room is checked when a file is queued and again when its turn comes.
 
-**Thumbnail cache (opt-in).** With `[images] thumbnails = true`, the gallery (the Images button) keeps a small JPEG copy of each picture it shows, made the first time the picture is shown, and serves that instead of the original: pages load fast, and large wallpapers are not sent to every browser. Only the small copy is kept; for pictures of the web (`index_images`, `[images] remote`) the original is fetched, shrunk and dropped. `thumbnail_dir` is an absolute folder (default `thumbs` in the data directory), `thumbnail_cache_mb` the most it may hold (16 to 1048576, default 1024: about 70,000 thumbnails, at roughly 12 KB each), `thumbnail_px` the longer side (64 to 1024, default 320) and `thumbnail_quality` the JPEG quality (30 to 95, default 75). Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. Photos are turned upright by their EXIF orientation. A picture format that is not shrunk here (SVG, AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead. The Maintenance page of the administration interface shows the cache and has a button to empty it; the settings are under Settings, Pictures. Changes apply after a restart.
+**Thumbnail cache (opt-in).** With `[images] thumbnails = true`, the gallery (the Images button) keeps a small JPEG copy of each picture it shows, made the first time the picture is shown, and serves that instead of the original: pages load fast, and large wallpapers are not sent to every browser.
 
-**Login on the search page.** Set a password with `dksearch owner-password` (or on the Access page of the administration interface) and the search page shows a **Login** button at the top right. The owner who logs in sees everything the server holds (every source, safe search lifted); visitors see only what `[access] anonymous_collections` allows. A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Wrong passwords are limited to five a minute. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
+Only the small copy is kept; for pictures of the web (`index_images`, `[images] remote`) the original is fetched, shrunk and dropped.
+
+`thumbnail_dir` is an absolute folder (default `thumbs` in the data directory), `thumbnail_cache_mb` the most it may hold (16 to 1048576, default 1024: about 70,000 thumbnails, at roughly 12 KB each), `thumbnail_px` the longer side (64 to 1024, default 320) and `thumbnail_quality` the JPEG quality (30 to 95, default 75).
+
+Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. Photos are turned upright by their EXIF orientation. A picture format that is not shrunk here (SVG, AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead.
+
+The Maintenance page of the administration interface shows the cache and has a button to empty it; the settings are under Settings, Pictures. Changes apply after a restart.
+
+**Login on the search page.** Set a password with `dksearch owner-password` (or on the Access page of the administration interface) and the search page shows a **Login** button at the top right. The owner who logs in sees everything the server holds (every source, safe search lifted); visitors see only what `[access] anonymous_collections` allows.
+
+A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Wrong passwords are limited to five a minute. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
 
 **The search box.** With scripts on, the box is a multi-line field: **Enter** searches, **Shift+Enter** starts a new line, and it grows with its text (a line break counts as a space). Without scripts it is a one-line box that searches on Enter.
 
-**Block List Project lists.** The Safe search page of the administration interface offers the lists of the Block List Project (phishing, fraud, scam, abuse, malware, ransomware, ads, tracking, redirect, drugs, gambling, piracy, torrent, crypto, vaping, and ones that ban well-known sites such as porn, facebook, twitter, tiktok, whatsapp, youtube, adobe, basic and smart-tv) as switches. Each list is Off, **Ban** or **Hide**. Choosing one downloads it (https, from github.com/blocklistproject/Lists) to `data_dir/lists/blocklistproject/`. After a restart a banned list bans its domains for everyone (not crawled, never shown); a hidden list hides them only while safe search is on (they are still crawled; adults unlock them with the PIN or an adult key), which suits lists such as `porn`. The choice is kept in `data_dir/lists/blocklists.txt` (`NAME` to ban, `NAME safe` to hide). Nothing is fetched otherwise. Domains of your own that a list gets wrong go in `allow` (below). The malware list has millions of entries and needs a lot of memory.
+**Block List Project lists.**
+
+The Safe search page of the administration interface offers the lists of the Block List Project (phishing, fraud, scam, abuse, malware, ransomware, ads, tracking, redirect, drugs, gambling, piracy, torrent, crypto, vaping, and ones that ban well-known sites such as porn, facebook, twitter, tiktok, whatsapp, youtube, adobe, basic and smart-tv) as switches.
+
+Each list is Off, **Ban** or **Hide**. Choosing one downloads it (https, from github.com/blocklistproject/Lists) to `data_dir/lists/blocklistproject/`.
+
+After a restart a banned list bans its domains for everyone (not crawled, never shown); a hidden list hides them only while safe search is on (they are still crawled; adults unlock them with the PIN or an adult key), which suits lists such as `porn`. The choice is kept in `data_dir/lists/blocklists.txt` (`NAME` to ban, `NAME safe` to hide). Nothing is fetched otherwise.
+
+Domains of your own that a list gets wrong go in `allow` (below). The malware list has millions of entries and needs a lot of memory.
 
 **Allow list.** Lists made by other people make mistakes. `allow = ["wallpapers.com"]` in `[filters]` takes that domain, and entries under it, out of `blocklist` and `blocklist_files` (not out of the `ban` file or the administration interface's own ban list, which are yours). The server says at start how many entries it removed.
 
-**dksearch export --source NAME [--source NAME ...] --out FILE.dksearch.jsonl [--force]** writes the documents of the named sources, with their full texts, one JSON object per line, to a file that a `dump` source with `format = "export"` reads on another machine (to seed a public server with a crawl made at home, for example). Documents of banned domains are left out. The file is written under a `.part` name and renamed when finished; an existing file is replaced only with `--force`. It reads the index while the server runs. Compress it with `zstd` for the copy if you like.
+**dksearch export --source NAME [--source NAME ...] --out FILE.dksearch.jsonl [--force]** writes the documents of the named sources, with their full texts, one JSON object per line, to a file that a `dump` source with `format = "export"` reads on another machine (to seed a public server with a crawl made at home, for example). Documents of banned domains are left out.
 
-**Signing in with a key.** `/login` takes an API key (made with `dksearch api-key add`) and keeps it in a cookie (`dks_key`, HttpOnly, 30 days; `Secure` with `[access] cookie_secure = true`, which you set when a proxy serves the site over HTTPS). That browser then has the key's view: its collections (everything for `--all`) and, for a key made with `--adult`, no safe search. A key that is no longer valid, or that is bound to a node, leaves the browser anonymous. `/logout` deletes the cookie. With `[access] anonymous_collections` naming the public collection, one server serves a public view and a complete one.
+The file is written under a `.part` name and renamed when finished; an existing file is replaced only with `--force`. It reads the index while the server runs. Compress it with `zstd` for the copy if you like.
+
+**Signing in with a key.** `/login` takes an API key (made with `dksearch api-key add`) and keeps it in a cookie (`dks_key`, HttpOnly, 30 days; `Secure` with `[access] cookie_secure = true`, which you set when a proxy serves the site over HTTPS). That browser then has the key's view: its collections (everything for `--all`) and, for a key made with `--adult`, no safe search.
+
+A key that is no longer valid, or that is bound to a node, leaves the browser anonymous. `/logout` deletes the cookie. With `[access] anonymous_collections` naming the public collection, one server serves a public view and a complete one.
 
 **Public mode.** `public_mode = true` under `[server]` makes the configuration refuse to load if `[access] anonymous_collections` is missing, if a source in a collection the public may search has `serve_originals = true`, or if the administration interface does not listen on a loopback address. See `docs/deploy/public-instance.md` and `docs/deploy/home-server/`.
 
-**dksearch fetch-banlist --url ADDRESS --out FILE --yes** downloads a list on request (https only; a web page or an error is refused and the file is left as it was) and replaces FILE, so a published list can be kept current without shipping it with dksearch: for example `--url https://ahmia.fi/blacklist/banned/`, Ahmia's list of banned onion domains as MD5 hashes. Without `--yes` it only says what it would do. A source that crawls Tor (`tor_socks`) is refused unless a ban list is configured (`[filters] ban` or `blocklist_files`) or the source says `allow_unbanned_onions = true`. The crawler uses the ban too (also when `dksearch import` runs it): a banned site is never contacted, not even for its robots.txt, whether it is a seed or a link, and is counted as skipped because `banned`.
+**dksearch fetch-banlist --url ADDRESS --out FILE --yes** downloads a list on request (https only; a web page or an error is refused and the file is left as it was) and replaces FILE, so a published list can be kept current without shipping it with dksearch: for example `--url https://ahmia.fi/blacklist/banned/`, Ahmia's list of banned onion domains as MD5 hashes.
 
-**Trusted sources first.** `[search] trusted_first = true` (or `trusted=1` on a request; `trusted=0` turns it off for one) puts the results of the sources whose `boost` is at least `trusted_min_boost` percent (default 150) before all the others, each group in its own order of relevance, so a curated source ranks ahead of the long tail however often the tail repeats the words. It applies to searches of words in relevance order, is kept by paging and works with `per_domain`; a cursor (`after`) does not combine with it, and `next_cursor` is then not offered.
+Without `--yes` it only says what it would do. A source that crawls Tor (`tor_socks`) is refused unless a ban list is configured (`[filters] ban` or `blocklist_files`) or the source says `allow_unbanned_onions = true`.
 
-**Results per domain and hidden-network marks.** `[search] per_domain = N` (or `per_domain=N` on a request, 1 to 50; 0 is no limit) keeps at most N results from one domain, the best of each, in the order of the full ranking; paging and cursors follow the limited list. It applies to searches of words in relevance order. A result on a Tor or I2P address carries a *Tor* or *I2P* mark on the page and `network` (`"onion"` or `"i2p"`) in the API, since a normal browser cannot open it.
+The crawler uses the ban too (also when `dksearch import` runs it): a banned site is never contacted, not even for its robots.txt, whether it is a seed or a link, and is counted as skipped because `banned`.
 
-**Regular expressions work on characters.** A pattern's `.`, character classes, `\x{...}` code points and literal letters match whole UTF-8 characters: `.` is one letter whether it takes one byte or four, `caf\u00e9+` repeats the letter *\u00e9* (not its last byte), `[\u00e0-\u00ff]` is a range of letters, `[^a]` matches a whole character and `\w` includes every letter outside ASCII (so `\b` falls between a word and a non-word character). `\d` and `\s` stay ASCII, and case-insensitive matching folds ASCII letters only. A document with bytes that are not valid UTF-8 never breaks a match: those bytes are simply not matched by a character pattern. The pattern itself must be valid UTF-8.
+**Trusted sources first.** `[search] trusted_first = true` (or `trusted=1` on a request; `trusted=0` turns it off for one) puts the results of the sources whose `boost` is at least `trusted_min_boost` percent (default 150) before all the others, each group in its own order of relevance, so a curated source ranks ahead of the long tail however often the tail repeats the words.
 
-**Recrawling pages on their own schedule.** A `crawl` source with `validators_file` can also set `recrawl_adaptive = true`: a page at the depth limit (which follows no links) is then asked again only when its own interval has passed. The first time a page is seen its interval is a day; each time it is found unchanged (a 304, or the same body) the interval grows by a fifth, and each time it changed it shrinks by a fifth, within `recrawl_min_hours` (default 6) and `recrawl_max_days` (default 60). Pages not yet due are not requested at all, so a recrawl of a large site costs requests only for the pages that are due. Pages with links to follow are always fetched, since the crawl needs them to find the rest.
+It applies to searches of words in relevance order, is kept by paging and works with `per_domain`; a cursor (`after`) does not combine with it, and `next_cursor` is then not offered.
 
-**Finding pictures by picture.** A `files` source with `images = true` indexes pictures (JPEG, PNG, GIF, WebP, BMP, SVG, AVIF, TIFF): each becomes a small document made of the words of its folders and file name, its size and orientation and its EXIF description and camera, and the readable ones (JPEG, PNG, GIF, WebP, BMP) get a 64-bit perceptual fingerprint (a difference hash). Nothing is stored of the picture itself; with `serve_originals = true` the originals are shown from their files. Pictures of crawled pages: set `index_images = true` (and optionally `max_images_per_page`, default 12) on a `crawl` source to record each page's pictures (address, alt text, page) without downloading them, and `[images] remote = true` (with `relay_max_mb`, `relay_concurrency`) so the gallery shows them through a relay that fetches a picture when it is looked at and stores nothing. The search page's **Images** button (next to Search) searches only pictures and shows them as a gallery of 40 a page, from this server's own files. `dksearch find-image FILE [--distance BITS] [--limit N]` computes the fingerprint of a picture and lists the indexed pictures within BITS of 64 (default 10) of it, nearest first, with their source, address and title; it finds copies and resized, recompressed or slightly recoloured versions, not pictures of the same kind of thing. The administration interface has the same search as **Find by image**: upload a picture (JPEG, PNG, GIF, WebP or BMP, up to 10 MiB), choose how different it may be, and the matches are listed. Nothing uploaded is stored. Because of such uploads the administration listener accepts request bodies of up to 12 MiB (the public listener accepts none).
+**Results per domain and hidden-network marks.** `[search] per_domain = N` (or `per_domain=N` on a request, 1 to 50; 0 is no limit) keeps at most N results from one domain, the best of each, in the order of the full ranking; paging and cursors follow the limited list. It applies to searches of words in relevance order.
+
+A result on a Tor or I2P address carries a *Tor* or *I2P* mark on the page and `network` (`"onion"` or `"i2p"`) in the API, since a normal browser cannot open it.
+
+**Regular expressions work on characters.**
+
+A pattern's `.`, character classes, `\x{...}` code points and literal letters match whole UTF-8 characters: `.` is one letter whether it takes one byte or four, `caf\u00e9+` repeats the letter *\u00e9* (not its last byte), `[\u00e0-\u00ff]` is a range of letters, `[^a]` matches a whole character and `\w` includes every letter outside ASCII (so `\b` falls between a word and a non-word character).
+
+`\d` and `\s` stay ASCII, and case-insensitive matching folds ASCII letters only. A document with bytes that are not valid UTF-8 never breaks a match: those bytes are simply not matched by a character pattern. The pattern itself must be valid UTF-8.
+
+**Recrawling pages on their own schedule.** A `crawl` source with `validators_file` can also set `recrawl_adaptive = true`: a page at the depth limit (which follows no links) is then asked again only when its own interval has passed.
+
+The first time a page is seen its interval is a day; each time it is found unchanged (a 304, or the same body) the interval grows by a fifth, and each time it changed it shrinks by a fifth, within `recrawl_min_hours` (default 6) and `recrawl_max_days` (default 60).
+
+Pages not yet due are not requested at all, so a recrawl of a large site costs requests only for the pages that are due. Pages with links to follow are always fetched, since the crawl needs them to find the rest.
+
+**Your own name, logo and theme.**
+
+`[branding]` changes how the pages look: `name` (in place of dksearch), `logo` and `favicon` (PNG, SVG, ICO, JPEG, GIF or WebP files of at most 1 MiB), `footer` (a line at the foot of the pages), `theme` (`auto`, the default, follows the visitor's system; `light`, `dark`, `sepia`, `contrast`), `accent`, `background` and `text` (colours as `#rgb` or `#rrggbb`, replacing the theme's in light and dark alike), and `css_file` (your own style rules, added last).
+
+The files are read when the server starts, so restart after changing them; a file that cannot be used stops the start with its name. They can also be set on the Settings page of the administration interface (files are named by their path on the server; a file that could not be used is refused there).
+
+**Finding pictures by picture.** A `files` source with `images = true` indexes pictures (JPEG, PNG, GIF, WebP, BMP, SVG, AVIF, TIFF): each becomes a small document made of the words of its folders and file name, its size and orientation and its EXIF description and camera, and the readable ones (JPEG, PNG, GIF, WebP, BMP) get a 64-bit perceptual fingerprint (a difference hash).
+
+Nothing is stored of the picture itself; with `serve_originals = true` the originals are shown from their files.
+
+Pictures of crawled pages: set `index_images = true` (and optionally `max_images_per_page`, default 12) on a `crawl` source to record each page's pictures (address, alt text, page) without downloading them, and `[images] remote = true` (with `relay_max_mb`, `relay_concurrency`) so the gallery shows them through a relay that fetches a picture when it is looked at and stores nothing.
+
+The search page's **Images** button (next to Search) searches only pictures and shows them as a gallery of 40 a page, from this server's own files.
+
+`dksearch find-image FILE [--distance BITS] [--limit N]` computes the fingerprint of a picture and lists the indexed pictures within BITS of 64 (default 10) of it, nearest first, with their source, address and title; it finds copies and resized, recompressed or slightly recoloured versions, not pictures of the same kind of thing.
+
+The administration interface has the same search as **Find by image**: upload a picture (JPEG, PNG, GIF, WebP or BMP, up to 10 MiB), choose how different it may be, and the matches are listed. Nothing uploaded is stored. Because of such uploads the administration listener accepts request bodies of up to 12 MiB (the public listener accepts none).
 
 # SOURCE LIST AND DUPLICATES
 
-The search page's source list shows how many documents each source holds, and `/sources` lists the sources the visitor may search with their kind, document count, when a document was last added, and the collections each is in, with a link that searches just that source. The numbers are counted at most every five minutes (counting groups the whole index). On the search page the same text found in several sources (or the same web page by its address) is shown once, naming the others ("same text in ..."); `group=0` shows every copy. The API folds them only with `group=1` (`same_in` lists the other sources).
+The search page's source list shows how many documents each source holds, and `/sources` lists the sources the visitor may search with their kind, document count, when a document was last added, and the collections each is in, with a link that searches just that source. The numbers are counted at most every five minutes (counting groups the whole index).
+
+On the search page the same text found in several sources (or the same web page by its address) is shown once, naming the others ("same text in ..."); `group=0` shows every copy. The API folds them only with `group=1` (`same_in` lists the other sources).
 
 # COLLECTIONS AND API KEYS
 
@@ -736,11 +1196,17 @@ Collections can also be added and removed on the Access page of the administrati
 
 Visitors without a key then see only the members of those collections everywhere: in results, on the page, in the document viewer (`/doc/ID`, its original file and pictures), in ZIM articles and in retrieval. A document or article outside a caller's scope is answered as if it did not exist. With an empty list the API answers 401 `key_required`, and the search page finds nothing.
 
-An API key (made with **api-key add**) replaces the anonymous scope by the union of its collections' sources (or all of them with `--all`). It is sent as `Authorization: Bearer dkk_...`; a key that is not valid is refused with 401 `invalid_key` and is never treated as anonymous. The scope comes from the key or the setting, never from the request: nothing in a query, a parameter or a source name widens it. Keys are shown once and kept only as hashes. The administration interface and its token are separate and unaffected.
+**Limiting visitors.** A search that asks for meaning, other nodes or the web costs more than a search of the index, and so do a written answer and, with `[embeddings]`, passage retrieval. Visitors without a key may set off 60 of these a minute between them; after that searches and retrieval go without the extras, and no answer is written until the next minute. Change it with `anonymous_costly_per_minute` under `[access]` (0 for no limit). Keys and the owner are not limited by it.
+
+An API key (made with **api-key add**) replaces the anonymous scope by the union of its collections' sources (or all of them with `--all`). It is sent as `Authorization: Bearer dkk_...`; a key that is not valid is refused with 401 `invalid_key` and is never treated as anonymous.
+
+The scope comes from the key or the setting, never from the request: nothing in a query, a parameter or a source name widens it. Keys are shown once and kept only as hashes. The administration interface and its token are separate and unaffected.
 
 # OPENING OFFICE FILES IN A DOCUMENT SERVER
 
-With a document server (OnlyOffice Docs, or Collabora Online / LibreOffice Online) the viewer page of an office file (`docx`, `xlsx`, `pptx`, `odt`, `ods`, `odp`, and the older `doc`, `xls`, `ppt`, `rtf`, `csv`) gets an *Open in the document viewer* button next to *Open the original file*, which shows the file formatted, read-only, in the document server. It needs a source with `serve_originals = true` (the file is fetched from there), and a server you run yourself, for example from Docker:
+With a document server (OnlyOffice Docs, or Collabora Online / LibreOffice Online) the viewer page of an office file (`docx`, `xlsx`, `pptx`, `odt`, `ods`, `odp`, and the older `doc`, `xls`, `ppt`, `rtf`, `csv`) gets an *Open in the document viewer* button next to *Open the original file*, which shows the file formatted, read-only, in the document server.
+
+It needs a source with `serve_originals = true` (the file is fetched from there), and a server you run yourself, for example from Docker:
 
     [docserver]
     kind = "collabora"                     # or "onlyoffice"
@@ -748,15 +1214,27 @@ With a document server (OnlyOffice Docs, or Collabora Online / LibreOffice Onlin
     public_url = "http://172.17.0.1:8080"  # this dksearch as the document server reaches it
     jwt_secret_file = "/etc/dksearch/onlyoffice.jwt"   # OnlyOffice only, if its JWT is on (its default); or jwt_secret
 
-`/doc/ID/open` checks that the caller may see the document, then sends the browser to Collabora, or serves a small page that starts OnlyOffice's viewer. The document server has no cookie or key, so it is given a token: an HMAC over the document's id and an expiry, valid for that one document for one hour, usable only to read that file through `/wopi/files/ID` and `/wopi/files/ID/contents` (the WOPI protocol; both servers read the file this way). The tokens are signed with a secret made when the server starts, so links stop working after a restart. A token lets its holder read that file but gives no access to anything else, search included. Nothing is written back: the viewer is read-only (`permission=readonly`, `mode: view`).
+`/doc/ID/open` checks that the caller may see the document, then sends the browser to Collabora, or serves a small page that starts OnlyOffice's viewer.
 
-For Collabora, allow dksearch as a WOPI host (`storage.wopi.host`, in Docker `-e 'extra_params=--o:ssl.enable=false --o:storage.wopi.host[0]=.+'`; use a precise pattern in real use). OnlyOffice by default refuses to fetch from private addresses (`services.CoAuthoring.request-filtering-agent.allowPrivateIPAddress`); set it for a dksearch on your LAN. `public_url` must be an address the document server can reach: from a Docker container `127.0.0.1` is the container itself, so use the host's address (`172.17.0.1` on the default bridge) and have dksearch listen there (`server.address`). OnlyOffice's page uses a policy that allows only its own script (by hash), the document server's script and frame; the rest of dksearch stays script-free.
+The document server has no cookie or key, so it is given a token: an HMAC over the document's id and an expiry, valid for that one document for one hour, usable only to read that file through `/wopi/files/ID` and `/wopi/files/ID/contents` (the WOPI protocol; both servers read the file this way).
+
+The tokens are signed with a secret made when the server starts, so links stop working after a restart. A token lets its holder read that file but gives no access to anything else, search included. Nothing is written back: the viewer is read-only (`permission=readonly`, `mode: view`).
+
+For Collabora, allow dksearch as a WOPI host (`storage.wopi.host`, in Docker `-e 'extra_params=--o:ssl.enable=false --o:storage.wopi.host[0]=.+'`; use a precise pattern in real use). OnlyOffice by default refuses to fetch from private addresses (`services.CoAuthoring.request-filtering-agent.allowPrivateIPAddress`); set it for a dksearch on your LAN.
+
+`public_url` must be an address the document server can reach: from a Docker container `127.0.0.1` is the container itself, so use the host's address (`172.17.0.1` on the default bridge) and have dksearch listen there (`server.address`).
+
+OnlyOffice's page uses a policy that allows only its own script (by hash), the document server's script and frame; the rest of dksearch stays script-free.
 
 REPLICATING A PEER'S DOCUMENTS
 
 Federated search asks a peer at query time. A node can also keep a *copy* of one of a peer's sources, so its documents are searchable here when the peer is away. Both sides agree to it:
 
-On the node that owns the documents, a source is shared only if its owner says so, with `share = true` in its `[[source]]` table (or the checkbox on the source's page in the administration interface); it is refused together with `rights = "forbidden"`, and nothing is shared by default. The other node also needs an API key (`dksearch api-key add`) whose collections include that source. `GET /api/v1/export?source=NAME` (see **dksearch-api**(7)) then hands out the source's documents with their full text, a page at a time; it always needs a key, even on a server that answers anonymous searches, and a source that is not shared, is off, is forbidden or is outside the key's collections looks like one that does not exist.
+On the node that owns the documents, a source is shared only if its owner says so, with `share = true` in its `[[source]]` table (or the checkbox on the source's page in the administration interface); it is refused together with `rights = "forbidden"`, and nothing is shared by default.
+
+The other node also needs an API key (`dksearch api-key add`) whose collections include that source.
+
+`GET /api/v1/export?source=NAME` (see **dksearch-api**(7)) then hands out the source's documents with their full text, a page at a time; it always needs a key, even on a server that answers anonymous searches, and a source that is not shared, is off, is forbidden or is outside the key's collections looks like one that does not exist.
 
 On the node that wants the copy, a source of kind `peer` pulls it:
 
@@ -768,11 +1246,17 @@ On the node that wants the copy, a source of kind `peer` pulls it:
     key_file = "/etc/dksearch/office.key"      # the key it made for you, mode 0600
     schedule = "daily"
 
-A replica is an ordinary source: it has its own name, rights flags, schedule and boost, it can be put in collections, and each document keeps the redistribution flag the owner stated (`allowed`, `restricted` or `unknown`) and says where it was copied from (the attribution, and an `origin` field). Documents are updated when the owner changes them; a document the owner later removes is not removed from the copy. Copied documents have the same `ident` as the originals, so a federated search that also asks the peer shows them once. Everything the peer sends is untrusted: sizes are bounded, ids must be well formed, text must be valid UTF-8, links that are not `http` or `https` are dropped.
+A replica is an ordinary source: it has its own name, rights flags, schedule and boost, it can be put in collections, and each document keeps the redistribution flag the owner stated (`allowed`, `restricted` or `unknown`) and says where it was copied from (the attribution, and an `origin` field).
+
+Documents are updated when the owner changes them; a document the owner later removes is not removed from the copy. Copied documents have the same `ident` as the originals, so a federated search that also asks the peer shows them once.
+
+Everything the peer sends is untrusted: sizes are bounded, ids must be well formed, text must be valid UTF-8, links that are not `http` or `https` are dropped.
 
 # NODE IDENTITY
 
-A node can have an identity: an Ed25519 key pair. **dksearch node-key** makes it (once) in `data_dir/node-identity.toml`, mode 0600, and prints the node id, `dkn_` and 43 characters: the public key. The file is secret (anyone who has it can speak as this node; a file others can read is refused). Restart `serve` to use it. The identity does not discover anyone or decide whom to trust: peers and keys stay configured by hand. It makes two things stronger:
+A node can have an identity: an Ed25519 key pair. **dksearch node-key** makes it (once) in `data_dir/node-identity.toml`, mode 0600, and prints the node id, `dkn_` and 43 characters: the public key. The file is secret (anyone who has it can speak as this node; a file others can read is refused). Restart `serve` to use it.
+
+The identity does not discover anyone or decide whom to trust: peers and keys stay configured by hand. It makes two things stronger:
 
 - **Signed requests.** With an identity, every request this node sends to a peer carries `dk-node`, `dk-time`, `dk-nonce` and `dk-sig`: a signature over the method, the target, the host the request is addressed to, the time and a fresh nonce. It cannot be replayed to another node, on another path, with another method, later than five minutes, or twice. A key made with `dksearch api-key add NAME ... --node ID` (give the id of the node that will use it) is *bound*: it works only on requests signed by that node, so a leaked key is useless without the secret. Both clocks must be right within five minutes, and the Host the other node sees must be the address you configured (behind a proxy that rewrites Host, a bound key will not work).
 - **Pinned peers.** `node = "dkn_..."` in a `[[peer]]` (or in a `kind = "peer"` source) says whose answers to believe. The peer is sent a nonce and must sign its answer (the nonce, the status and a hash of the body) with that node's key; an answer that is unsigned or signed by another node is not used (status `untrusted` on the Access page; a replica run fails rather than copy from an impostor). A node with an identity signs its answers to any caller that sends a nonce.
@@ -799,11 +1283,22 @@ Off by default. When the local search finds few results (or none) the page can o
     kind = "searxng"           # brave, searxng or marginalia
     url = "https://searx.example.org"    # searxng: your instance, with JSON output enabled
     # key_file = "/etc/dksearch/brave.key"   # brave: a Brave Search API token; marginalia: its API key (default "public")
-    # timeout_ms = 4000   count = 5
 
-**Link-out buttons** (`engines`): the page shows "Search elsewhere: DuckDuckGo · Brave Search · ..." as plain links that open the engine with the words (`rel="noopener noreferrer nofollow"`). This server sends nothing; the visitor's browser goes to the engine only if they click. Built in: `duckduckgo`, `brave`, `google`, `bing`, `startpage`, `ecosia`, `qwant`, `mojeek`, `marginalia`, `kagi`, `yandex`, `wikipedia`, `archive`, `github`, `stackoverflow`; add your own with `[[fallback.engine]]`.
+    # How long to wait for the provider.
+    # timeout_ms = 4000
 
-**Providers**: the page offers *Also search the web through NAME* (a link with `web=1`); with `auto = true` it asks without being asked. The answers appear under the local results, as *From the web*, each marked external with the provider's name; they are never ranked with the local results and never stored. Their text and addresses are untrusted: sizes are bounded, only `http` and `https` links are kept, everything is escaped. The API takes `fallback=1` (see **dksearch-api**(7)). Brave Search API (`kind = "brave"`) needs a subscription token from Brave; a SearXNG instance (`kind = "searxng"`) is yours or one you trust, and must allow `format=json`; Marginalia (`kind = "marginalia"`) has a public API. Scraping Google or Bing result pages is not offered: it breaks their terms and changes without notice; their link-outs are.
+    # How many results to ask it for.
+    # count = 5
+
+**Link-out buttons** (`engines`): the page shows "Search elsewhere: DuckDuckGo · Brave Search · ..." as plain links that open the engine with the words (`rel="noopener noreferrer nofollow"`). This server sends nothing; the visitor's browser goes to the engine only if they click.
+
+Built in: `duckduckgo`, `brave`, `google`, `bing`, `startpage`, `ecosia`, `qwant`, `mojeek`, `marginalia`, `kagi`, `yandex`, `wikipedia`, `archive`, `github`, `stackoverflow`; add your own with `[[fallback.engine]]`.
+
+**Providers**: the page offers *Also search the web through NAME* (a link with `web=1`); with `auto = true` it asks without being asked. The answers appear under the local results, as *From the web*, each marked external with the provider's name; they are never ranked with the local results and never stored.
+
+Their text and addresses are untrusted: sizes are bounded, only `http` and `https` links are kept, everything is escaped. The API takes `fallback=1` (see **dksearch-api**(7)).
+
+Brave Search API (`kind = "brave"`) needs a subscription token from Brave; a SearXNG instance (`kind = "searxng"`) is yours or one you trust, and must allow `format=json`; Marginalia (`kind = "marginalia"`) has a public API. Scraping Google or Bing result pages is not offered: it breaks their terms and changes without notice; their link-outs are.
 
 Nothing is shown to a caller who cannot search at all (an empty anonymous scope), and no provider is asked on pages after the first. Because requests go out on behalf of anonymous visitors, `max_per_minute` limits them for the whole server, and the server prints a note at start when providers are on.
 
@@ -821,17 +1316,39 @@ A *peer* is another dksearch node you may ask. Peers are configured by hand, nev
     timeout_ms = 1500                     # 100 to 30000
     enabled = true
 
-A node name is required once there are peers. The key limits what the peer shows you to the collections it chose for you; give the key file mode 0600 (the key inside the configuration file also works but is easier to leak). With peers configured the search page has an *Also ask peers* box and the API takes `peers=1` (see **dksearch-api**(7)): the peers are asked in parallel and results are merged and labelled with the node they came from, with a note above the results saying which peers answered, were slow, down or refused. A peer that fails is left alone for 5 seconds, doubling after each further failure up to 5 minutes. Everything a peer sends is treated as untrusted text (bounded, escaped, never as markup), and its document links are built from the ids it returns. A visitor whose view is limited (by `[access]` or a key) is never offered peers. The Access page of the administration interface lists the peers with the last attempt (result, time taken, how long ago), when each last answered, and the failures in a row; its *Test* button asks a peer a small question at once (ignoring any backoff) and says whether the address answers and the key is accepted. Peers can introduce each other, never automatically. A `[[peer]]` with `introduce = true` is one this node is willing to tell its own peers about (the *Introduce* button next to it on the Access page); `GET /api/v1/peers` (with a key) lists those, by name and address only, never a key. On the Access page, *Ask my peers for suggestions* asks each of your peers for that list (only when you click, it uses the network) and shows the peers you do not have yet, each with a form to add it: you still need a key from that node (ask its owner) and give it as a key file. Names are made safe and addresses must be plain `http` or `https` base addresses; anything else is left out. Links to a peer's documents work in a browser only if that peer shows them without a key. Peers can also be added, switched off and removed on the Access page (when `admin.actions` is on and the server was started with `--config`): the change is validated like any edit, written to the configuration file (comments are kept, an inline key is kept, the key itself is never typed in the page: give a key file) and applies after a restart. Peers are asked over the existing API; nothing is copied between nodes.
+A node name is required once there are peers. The key limits what the peer shows you to the collections it chose for you; give the key file mode 0600 (the key inside the configuration file also works but is easier to leak).
+
+With peers configured the search page has an *Also ask peers* box and the API takes `peers=1` (see **dksearch-api**(7)): the peers are asked in parallel and results are merged and labelled with the node they came from, with a note above the results saying which peers answered, were slow, down or refused.
+
+A peer that fails is left alone for 5 seconds, doubling after each further failure up to 5 minutes. Everything a peer sends is treated as untrusted text (bounded, escaped, never as markup), and its document links are built from the ids it returns. A visitor whose view is limited (by `[access]` or a key) is never offered peers.
+
+The Access page of the administration interface lists the peers with the last attempt (result, time taken, how long ago), when each last answered, and the failures in a row; its *Test* button asks a peer a small question at once (ignoring any backoff) and says whether the address answers and the key is accepted. Peers can introduce each other, never automatically.
+
+A `[[peer]]` with `introduce = true` is one this node is willing to tell its own peers about (the *Introduce* button next to it on the Access page); `GET /api/v1/peers` (with a key) lists those, by name and address only, never a key.
+
+On the Access page, *Ask my peers for suggestions* asks each of your peers for that list (only when you click, it uses the network) and shows the peers you do not have yet, each with a form to add it: you still need a key from that node (ask its owner) and give it as a key file.
+
+Names are made safe and addresses must be plain `http` or `https` base addresses; anything else is left out. Links to a peer's documents work in a browser only if that peer shows them without a key.
+
+Peers can also be added, switched off and removed on the Access page (when `admin.actions` is on and the server was started with `--config`): the change is validated like any edit, written to the configuration file (comments are kept, an inline key is kept, the key itself is never typed in the page: give a key file) and applies after a restart. Peers are asked over the existing API; nothing is copied between nodes.
 
 # SEARCH SYNTAX
 
-The search box understands: `"kernel module"` (phrase), `linux wayland` (both words), `linux AND wayland`, `linux OR bsd`, `linux NOT android` or `linux -android` (exclude), `+linux` (required, which is the default anyway), `(linux OR bsd) AND kernel` (grouping), `comp*` (words starting with comp), `compositor~` (the word or any word one typo away) and `"window manager"~5` (within five positions of each other). AND binds tighter than OR, so `a b OR c` is `(a AND b) OR c`. `AND`, `OR` and `NOT` are operators only in capitals. Everything typed is quoted before it reaches the index, so no index syntax can be injected. A query with only excluded words has nothing to search for and is an error.
+The search box understands: `"kernel module"` (phrase), `linux wayland` (both words), `linux AND wayland`, `linux OR bsd`, `linux NOT android` or `linux -android` (exclude), `+linux` (required, which is the default anyway), `(linux OR bsd) AND kernel` (grouping), `comp*` (words starting with comp), `compositor~` (the word or any word one typo away) and `"window manager"~5` (within five positions of each other).
 
-Typo tolerance is on out of the box: when a search finds fewer than three results it is repeated with every word of four or more letters also matching words of the index a typo away, and the results page says so and offers "Search exactly as typed" (`fuzzy=0` in the URL). One typo means a letter missing, extra, wrong or swapped (a swap of neighbours counts as one); words of three to five letters allow one, words of six or more allow two. `word~` forces it for one word, `word~1` and `word~2` choose the number. The candidates are the words that really occur in the index (the closest and most common twelve), found from its vocabulary, so a search is also faster than the old expansion into every possible spelling. Words of three letters or fewer are never guessed at. Set `[search] fuzzy` to `always` to expand every search or `off` to turn it off.
+AND binds tighter than OR, so `a b OR c` is `(a AND b) OR c`. `AND`, `OR` and `NOT` are operators only in capitals. Everything typed is quoted before it reaches the index, so no index syntax can be injected. A query with only excluded words has nothing to search for and is an error.
+
+Typo tolerance is on out of the box: when a search finds fewer than three results it is repeated with every word of four or more letters also matching words of the index a typo away, and the results page says so and offers "Search exactly as typed" (`fuzzy=0` in the URL).
+
+One typo means a letter missing, extra, wrong or swapped (a swap of neighbours counts as one); words of three to five letters allow one, words of six or more allow two. `word~` forces it for one word, `word~1` and `word~2` choose the number.
+
+The candidates are the words that really occur in the index (the closest and most common twelve), found from its vocabulary, so a search is also faster than the old expansion into every possible spelling. Words of three letters or fewer are never guessed at. Set `[search] fuzzy` to `always` to expand every search or `off` to turn it off.
 
 Validation, unknown keys, reload behavior, versioning, and migration rules
 
-The whole file is validated before anything starts, including every source's options. Unknown keys, wrong types and out-of-range values are errors that name the file and the key, for example `dksearch.toml: server.prot: unknown key`; a misspelled setting is never silently ignored. `admin` and `server` may not share the same address and port. There is no reload: configuration is read once at start, so a restart is required to apply changes. There is no configuration versioning yet.
+The whole file is validated before anything starts, including every source's options. Unknown keys, wrong types and out-of-range values are errors that name the file and the key, for example `dksearch.toml: server.prot: unknown key`; a misspelled setting is never silently ignored. `admin` and `server` may not share the same address and port.
+
+There is no reload: configuration is read once at start, so a restart is required to apply changes. There is no configuration versioning yet.
 
 # EXAMPLES
 
@@ -903,39 +1420,87 @@ dksearch: cannot listen on ADDRESS:PORT: REASON
 
 The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
 
-The administration interface is a separate listener (default 127.0.0.1:8081) and separate code; nothing on the public listener reaches it. Everything on it except the sign-in page and the style sheet needs a credential: a bearer token (for scripts) or a session obtained by signing in with the password or the token. Credentials are kept only as hashes (SHA-256 for the token, Argon2id for the password) in `admin.secrets_file`, never in the main configuration, and the file is refused if group or others can read it. The secrets file is read again for every check, so replacing a credential takes effect immediately and ends all sessions. Sessions live only in memory (a restart signs everyone out), use an unguessable 256-bit id in an `HttpOnly`, `SameSite=Strict` cookie, expire after the idle and absolute limits, and every state-changing request is a POST that also carries a per-session form token. Failed attempts are slowed down for the whole process (none for the first three, then 250 ms doubling to 5 s, forgotten after 15 quiet minutes; wrong bearer tokens are not counted), at most four attempts wait at once (more get status 429) and at most two password checks run at once; there is no per-client tracking, because client addresses are not recorded, so an attacker who keeps failing also slows the administrator's own form sign-ins down (the token is not affected). If the `[admin]` table exists but there is no credential, the administration interface does not start and the reason is printed; there is no default password. By default it is read-only. With `admin.actions = true` it can also start an import of a configured, enabled source and cancel the running one (never rebuild, remove, back up or change configuration), under the same authentication, with the form token required for browser sessions. Imports started this way take the same data-directory lock as the command line, so they cannot overlap a command-line import, rebuild or removal. Which paths a source reads comes only from the configuration file, not from the request. It transmits the token or password in clear text unless HTTPS is provided by a reverse proxy, so keep it on loopback or put it behind one (and set `admin.cookie_secure = true`).
+The administration interface is a separate listener (default 127.0.0.1:8081) and separate code; nothing on the public listener reaches it. Everything on it except the sign-in page and the style sheet needs a credential: a bearer token (for scripts) or a session obtained by signing in with the password or the token.
 
-Trust boundaries: all request data is untrusted. Request heads are size-limited and must complete within a deadline; a client sending data slowly cannot hold a connection open past it. Request bodies are refused. Query text is never interpreted as search-engine syntax: operators, column filters and punctuation are searched as ordinary text, and queries are limited to 1024 bytes and 32 terms. Result pages escape all text, link only http and https URLs, and are sent with a Content-Security-Policy that forbids external resources and inline scripts and styles (only the administration interface serves one script file of its own, for live import progress). Database error details are never sent to clients. These properties are covered by the project's tests; they are not an audit.
+Credentials are kept only as hashes (SHA-256 for the token, Argon2id for the password) in `admin.secrets_file`, never in the main configuration, and the file is refused if group or others can read it. The secrets file is read again for every check, so replacing a credential takes effect immediately and ends all sessions.
+
+Sessions live only in memory (a restart signs everyone out), use an unguessable 256-bit id in an `HttpOnly`, `SameSite=Strict` cookie, expire after the idle and absolute limits, and every state-changing request is a POST that also carries a per-session form token.
+
+Failed attempts are slowed down for the whole process (none for the first three, then 250 ms doubling to 5 s, forgotten after 15 quiet minutes; wrong bearer tokens are not counted), at most four attempts wait at once (more get status 429) and at most two password checks run at once; there is no per-client tracking, because client addresses are not recorded, so an attacker who keeps failing also slows the administrator's own form sign-ins down (the token is not affected).
+
+If the `[admin]` table exists but there is no credential, the administration interface does not start and the reason is printed; there is no default password. By default it is read-only.
+
+With `admin.actions = true` it can also start an import of a configured, enabled source and cancel the running one (never rebuild, remove, back up or change configuration), under the same authentication, with the form token required for browser sessions.
+
+Imports started this way take the same data-directory lock as the command line, so they cannot overlap a command-line import, rebuild or removal. Which paths a source reads comes only from the configuration file, not from the request.
+
+It transmits the token or password in clear text unless HTTPS is provided by a reverse proxy, so keep it on loopback or put it behind one (and set `admin.cookie_secure = true`).
+
+Trust boundaries: all request data is untrusted. Request heads are size-limited and must complete within a deadline; a client sending data slowly cannot hold a connection open past it. Request bodies are refused.
+
+Query text is never interpreted as search-engine syntax: operators, column filters and punctuation are searched as ordinary text, and queries are limited to 1024 bytes and 32 terms.
+
+Result pages escape all text, link only http and https URLs, and are sent with a Content-Security-Policy that forbids external resources and inline scripts and styles (only the administration interface serves one script file of its own, for live import progress). Database error details are never sent to clients. These properties are covered by the project's tests; they are not an audit.
 
 SQLite is compiled without extension loading, so no native code is loaded at run time.
 
 The index directory should be writable only by the account running dksearch. The configuration file holds no secrets; the credential hashes are in the separate secrets file, which should be readable only by the account running dksearch.
 
-The regular-expression filter (`[search]`) runs patterns typed by anyone who can reach the public search page. It is bounded in pattern size, matching steps, candidate documents, time and concurrency, and the matcher never reads outside the text, but a pattern can still cost up to its budget in CPU for each query: lower the limits, or set `search.regex = false`, on a server where that matters, and put a rate limit in the reverse proxy. The `crawl` connector fetches pages as untrusted input: HTML is reduced to text and never interpreted, bodies are size-capped, redirects stay on the same site, HTTPS certificates are always verified, and the response of a site is never trusted to name where to fetch next. It does not block requests to private or loopback addresses on the sites you list, so do not list internal hosts you would not want indexed. The `feeds` connector treats feed files as untrusted input in the same way (no XML entity expansion, document type declarations refused, bounded nesting and field sizes, HTML reduced to text and never interpreted), and reads only the files under `path`. Feed content is third-party text that becomes searchable and is shown in results.
+The regular-expression filter (`[search]`) runs patterns typed by anyone who can reach the public search page.
 
-The `wikipedia` connector treats the dump as untrusted input: it refuses any XML document type declaration (so entity-expansion attacks cannot work), bounds nesting depth and the size of every field and article, converts the text in time linear in its size, and executes nothing. It reads only the one file named by `dump`. The bundled bzip2 library and the XML parser (xml-zig, which never expands entities beyond the five predefined ones) are vendored.
+It is bounded in pattern size, matching steps, candidate documents, time and concurrency, and the matcher never reads outside the text, but a pattern can still cost up to its budget in CPU for each query: lower the limits, or set `search.regex = false`, on a server where that matters, and put a rate limit in the reverse proxy.
 
-The `gutenberg` connector treats the catalog and the book files as untrusted input: it bounds field and file sizes, refuses malformed catalogs and invalid text, derives file names only from validated numeric catalog ids, never follows symbolic links, and executes nothing. Project Gutenberg's license and trademark terms apply to the books you import; read them at https://www.gutenberg.org/policy/license.html before redistributing text or running a public service with it.
+The `crawl` connector fetches pages as untrusted input: HTML is reduced to text and never interpreted, bodies are size-capped, redirects stay on the same site, HTTPS certificates are always verified, and the response of a site is never trusted to name where to fetch next.
 
-The `files` connector treats the directory tree as untrusted input. It never follows symbolic links, skips hidden entries, reads only regular files with the expected extensions, enforces a size limit, rejects invalid text, and executes nothing. It indexes only what its account can read, and the text of every indexed file becomes searchable and is shown in results, so point it only at directories whose contents may be searched by everyone who can reach the server. Result URLs for these files are `file://` URLs, which the HTML page shows as plain text, not links.
+It does not block requests to private or loopback addresses on the sites you list, so do not list internal hosts you would not want indexed.
+
+The `feeds` connector treats feed files as untrusted input in the same way (no XML entity expansion, document type declarations refused, bounded nesting and field sizes, HTML reduced to text and never interpreted), and reads only the files under `path`. Feed content is third-party text that becomes searchable and is shown in results.
+
+The `wikipedia` connector treats the dump as untrusted input: it refuses any XML document type declaration (so entity-expansion attacks cannot work), bounds nesting depth and the size of every field and article, converts the text in time linear in its size, and executes nothing. It reads only the one file named by `dump`.
+
+The bundled bzip2 library and the XML parser (xml-zig, which never expands entities beyond the five predefined ones) are vendored.
+
+The `gutenberg` connector treats the catalog and the book files as untrusted input: it bounds field and file sizes, refuses malformed catalogs and invalid text, derives file names only from validated numeric catalog ids, never follows symbolic links, and executes nothing.
+
+Project Gutenberg's license and trademark terms apply to the books you import; read them at https://www.gutenberg.org/policy/license.html before redistributing text or running a public service with it.
+
+The `files` connector treats the directory tree as untrusted input. It never follows symbolic links, skips hidden entries, reads only regular files with the expected extensions, enforces a size limit, rejects invalid text, and executes nothing.
+
+It indexes only what its account can read, and the text of every indexed file becomes searchable and is shown in results, so point it only at directories whose contents may be searched by everyone who can reach the server. Result URLs for these files are `file://` URLs, which the HTML page shows as plain text, not links.
 
 # PRIVACY
 
-dksearch sends no telemetry and contacts no external service. Nothing about requests is written anywhere unless you set `access_log`. In memory only, the server keeps counters (requests by status class, response-time buckets, connections accepted, refused and timed out), shown on the administration dashboard and lost at exit. With `access_log` set, each request adds one line with exactly these fields: UTC time, method, a fixed route label such as `/search` (never the actual URL), status, duration in milliseconds, and response bytes. Query text, URLs, client addresses, user agents, cookies and credentials are never logged. Rotating the log is up to the operator (logrotate with `copytruncate` works; restarting reopens it). **import** records, in `state.db`, the name, time, counts and last position of each run; it does not record file contents beyond what is indexed. Anything placed in front of it, such as a reverse proxy, has its own logging.
+dksearch sends no telemetry and contacts no external service. Nothing about requests is written anywhere unless you set `access_log`. In memory only, the server keeps counters (requests by status class, response-time buckets, connections accepted, refused and timed out), shown on the administration dashboard and lost at exit.
+
+With `access_log` set, each request adds one line with exactly these fields: UTC time, method, a fixed route label such as `/search` (never the actual URL), status, duration in milliseconds, and response bytes. Query text, URLs, client addresses, user agents, cookies and credentials are never logged.
+
+Rotating the log is up to the operator (logrotate with `copytruncate` works; restarting reopens it). **import** records, in `state.db`, the name, time, counts and last position of each run; it does not record file contents beyond what is indexed. Anything placed in front of it, such as a reverse proxy, has its own logging.
 
 # RESOURCE USAGE
 
-**import** processes one document at a time and holds one batch open (at most 1000 documents, or fewer when the connector saves positions more often) in database transactions before committing it. The `files` connector keeps the sorted list of file paths in memory and reads one file at a time. **serve** memory per connection is the configured `max_header_bytes` read buffer, a 4096-byte write buffer, and the arena for the current request, whose size is bounded by the response (at most 100 hits). Each connection uses one task. At most `max_connections` connections exist at once. These are design bounds; measured figures for a 20,000-document index (about 35 MB resident for **serve**, index files about 2.2 times the text size) are in `docs/performance.md`.
+**import** processes one document at a time and holds one batch open (at most 1000 documents, or fewer when the connector saves positions more often) in database transactions before committing it. The `files` connector keeps the sorted list of file paths in memory and reads one file at a time.
+
+**serve** memory per connection is the configured `max_header_bytes` read buffer, a 4096-byte write buffer, and the arena for the current request, whose size is bounded by the response (at most 100 hits). Each connection uses one task. At most `max_connections` connections exist at once.
+
+These are design bounds; measured figures for a 20,000-document index (about 35 MB resident for **serve**, index files about 2.2 times the text size) are in `docs/performance.md`.
 
 # PERFORMANCE
 
-Search time is that of SQLite FTS5 over the index. **serve** answers searches on a pool of read-only index connections (the smaller of the CPU count and 8, at least 2), so concurrent searches run in parallel. On a synthetic index of 20,000 articles, one client saw a median of 15 ms and a 99th percentile of 43 ms per query, and four clients together reached about 230 queries per second; see `docs/performance.md` for the method, the caveats and what was not measured. Real data at scale has not been measured. Results are limited to a window of 10000 (offset plus limit) to bound deep-pagination cost.
+Search time is that of SQLite FTS5 over the index. **serve** answers searches on a pool of read-only index connections (the smaller of the CPU count and 8, at least 2), so concurrent searches run in parallel.
+
+On a synthetic index of 20,000 articles, one client saw a median of 15 ms and a 99th percentile of 43 ms per query, and four clients together reached about 230 queries per second; see `docs/performance.md` for the method, the caveats and what was not measured. Real data at scale has not been measured.
+
+Results are limited to a window of 10000 (offset plus limit) to bound deep-pagination cost.
 
 # CONCURRENCY AND ATOMICITY
 
-Requests are served concurrently. Do not run two servers on the same `data_dir`. **import**, **rebuild** and **remove** take an exclusive lock on `data_dir/write.lock`, so a second one refuses to start (exit status 4) while another runs; the operating system releases the lock when the process ends, even after a crash, and the lock file itself is harmless and may stay. **check** and **backup** may run at any time. Running **serve** while **import** writes is supported: readers are not blocked, and new documents appear when each batch commits.
+Requests are served concurrently. Do not run two servers on the same `data_dir`. **import**, **rebuild** and **remove** take an exclusive lock on `data_dir/write.lock`, so a second one refuses to start (exit status 4) while another runs; the operating system releases the lock when the process ends, even after a crash, and the lock file itself is harmless and may stay.
 
-Imports write in batches: content first, then the index, then the document records, and only then the saved position. After a crash, everything up to the last committed batch is intact and the run resumes from its position; the interrupted batch is lost as a unit and repeated, and the pipeline's duplicate detection makes that repetition harmless. The index file is written in WAL mode with synchronous=NORMAL: after a power loss the last few commits may be lost, but the file remains consistent. Because the index is derived data, this is accepted in exchange for write speed.
+**check** and **backup** may run at any time. Running **serve** while **import** writes is supported: readers are not blocked, and new documents appear when each batch commits.
+
+Imports write in batches: content first, then the index, then the document records, and only then the saved position. After a crash, everything up to the last committed batch is intact and the run resumes from its position; the interrupted batch is lost as a unit and repeated, and the pipeline's duplicate detection makes that repetition harmless.
+
+The index file is written in WAL mode with synchronous=NORMAL: after a power loss the last few commits may be lost, but the file remains consistent. Because the index is derived data, this is accepted in exchange for write speed.
 
 # SIGNALS
 
@@ -967,7 +1532,13 @@ The `/api/v1/` API is intended to be stable within version 1 (see dksearch-api(7
 
 # LIMITATIONS
 
-Six connectors are bundled (`files`, `gutenberg`, `wikipedia`, `feeds`, `crawl` and `archive`); only `crawl` (for the URLs you list) and `archive` (for the Archive's search service) use the network. It follows only same-site links up to `max_depth` unless `follow_external` is set, reads uncompressed sitemaps, sends no conditional requests, has no proxy support and understands few text encodings. The `gutenberg` connector reads only the CSV catalog, not the RDF catalog, and does not unpack archives or read HTML or EPUB books. Documents whose items vanished from a source are removed only with **import --prune**, and only the `files` and `gutenberg` connectors can tell. Backups are manual (no scheduling or retention) and the copies are not encrypted. The administration interface cannot run **check**, **rebuild**, **remove** or **backup**, or edit configuration; it can start and cancel imports only when `admin.actions` is true. No TLS. No reload or request log. Only two tokenizers exist: `unicode61` and `porter` (English stemming). Languages without word separators (such as Chinese or Japanese) are not segmented well, and stemming is English only. Index size and query time at large scale (millions of documents) have not been measured.
+Of the bundled connectors only `crawl` (for the URLs you list), `archive` (for the Archive's search service) and `peer` use the network. It follows only same-site links up to `max_depth` unless `follow_external` is set, reads uncompressed sitemaps, sends no conditional requests, has no proxy support and understands few text encodings.
+
+The `gutenberg` connector reads only the CSV catalog, not the RDF catalog, and does not unpack archives or read HTML or EPUB books. Documents whose items vanished from a source are removed only with **import --prune**, and only the `files` and `gutenberg` connectors can tell. Backups are manual (no scheduling or retention) and the copies are not encrypted.
+
+The administration interface cannot run **check**, **rebuild**, **remove** or **backup**, or edit configuration; it can start and cancel imports only when `admin.actions` is true. No TLS. No reload or request log. Only two tokenizers exist: `unicode61` and `porter` (English stemming).
+
+Languages without word separators (such as Chinese or Japanese) are not segmented well, and stemming is English only. Index size and query time at large scale (millions of documents) have not been measured.
 
 # BUGS
 
@@ -991,7 +1562,9 @@ Check that `data_dir` is on a local filesystem. WAL mode does not work reliably 
 
 Hacks that are used on purpose, with why, the commands, and how to undo them.
 
-Build and test cache on a fast disk (developers). `zig build test` writes a large cache (it reached 76 GB after many runs), and the tests make their temporary folders in `.zig-cache/tmp` under the repository, with many synced writes. When the repository is on a slow or shared spinning disk, a test run that takes minutes elsewhere takes a quarter of an hour (the test program waits in `wait_log_commit`). Keep the cache on a fast disk and make `.zig-cache` a link to it:
+Build and test cache on a fast disk (developers). `zig build test` writes a large cache (it reached 76 GB after many runs), and the tests make their temporary folders in `.zig-cache/tmp` under the repository, with many synced writes.
+
+When the repository is on a slow or shared spinning disk, a test run that takes minutes elsewhere takes a quarter of an hour (the test program waits in `wait_log_commit`). Keep the cache on a fast disk and make `.zig-cache` a link to it:
 
     mkdir -p ~/.cache/dksearch-zig
     rm -rf .zig-cache && ln -s ~/.cache/dksearch-zig .zig-cache
@@ -1014,7 +1587,9 @@ The three databases are SQLite files. The index holds a `docs` table and an FTS5
 
 # CAVEATS
 
-Deleting `index.db` is safe: **rebuild** restores it. Deleting `state.db` or `content.db` is not: they are the only copy of what was imported, and an index cannot be rebuilt without them. Back them up with **backup**, and check them now and then with **check**; do not copy the files with `cp` while **import** runs, because the write-ahead log (`-wal`) files must be copied with them to be consistent. Re-importing never deletes documents whose source items were removed unless you pass **--prune**; **remove** deletes a whole source.
+Deleting `index.db` is safe: **rebuild** restores it. Deleting `state.db` or `content.db` is not: they are the only copy of what was imported, and an index cannot be rebuilt without them.
+
+Back them up with **backup**, and check them now and then with **check**; do not copy the files with `cp` while **import** runs, because the write-ahead log (`-wal`) files must be copied with them to be consistent. Re-importing never deletes documents whose source items were removed unless you pass **--prune**; **remove** deletes a whole source.
 
 # HISTORY
 
@@ -1040,7 +1615,9 @@ Copyright 2026 dksearch contributors. SPDX-License-Identifier: GPL-2.0-only
 
 # LICENSE
 
-GNU General Public License, version 2 only. The complete text is in the file `LICENSE` in the source distribution. Vendored components keep their own licenses, which are compatible with it: SQLite is in the public domain (`vendor/sqlite/README.md`); toml-zig is MIT (`vendor/toml-zig/LICENSE`).
+GNU General Public License, version 2 only. The complete text is in the file `LICENSE` in the source distribution.
+
+Vendored components keep their own licenses, which are compatible with it: SQLite is in the public domain (`vendor/sqlite/README.md`); toml-zig, regex-zig, xml-zig and md-zig are LGPL-2.1-or-later with a static linking exception (the `LICENSE` file in each); bzip2 has a BSD-style license; Wuffs is Apache-2.0 or MIT; the CA certificate data is MPL-2.0.
 
 # AVAILABILITY
 

@@ -3,6 +3,7 @@
 //! See docs/decisions/0004-http-api-and-frontend.md.
 
 pub const handler = @import("handler.zig");
+pub const brand = @import("brand.zig");
 pub const query = @import("query.zig");
 pub const html = @import("html.zig");
 pub const server = @import("server.zig");
@@ -13,6 +14,7 @@ pub const accesslog = @import("accesslog.zig");
 
 test {
     _ = handler;
+    _ = brand;
     _ = query;
     _ = html;
     _ = server;

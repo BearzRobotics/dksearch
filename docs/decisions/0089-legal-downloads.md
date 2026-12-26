@@ -1,0 +1,24 @@
+# 0089: Downloading public legal collections
+
+Status: accepted (2026-12-26)
+
+## Context
+
+The owner fetched legal sources with a separate Python script. dksearch should be able to fetch what it reads, without
+bundling any of it, and say who publishes it and on what terms.
+
+## Decision
+
+`dksearch download NAME --dir FOLDER` fetches one collection, only when run, and only lists what it would do without
+`--yes`. The collections are those dksearch can read today: the U.S. Code, the Michigan Compiled Laws and the Caselaw
+Access Project. A file is written as `NAME.part`, resumed with a `Range` request, checked (the size the server gives,
+the closing record of a zip, not a web page) and renamed. A complete file of the server's size is not fetched again.
+Only https. Michigan is asked at most once a second.
+
+Publishers give no checksums for these files, so a file of the right size with wrong contents would not be noticed.
+
+## Not yet
+
+GovInfo and CourtListener (dksearch has no readers for them yet), and starting downloads from the administration pages.
+
+The admin panel offers the same collections (`[admin] download_dir`), as a background job: fetched only on a button press, with the publisher and terms beside it.

@@ -10,6 +10,8 @@
 //! Inline images (`![alt](data:...)`) are dropped: they are megabytes of base64 and never help a reader.
 
 const std = @import("std");
+const queryparse = @import("queryparse.zig");
+const answer = @import("answer.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {
@@ -122,6 +124,21 @@ pub fn replaceInlineImages(arena: Allocator, s: []const u8) Allocator.Error![]co
 
 pub const Image = struct { mime: []const u8, bytes: []const u8 };
 
+/// Where one inline data image (the whole `![..](data:..)`) sits in a file.
+pub const Span = struct { start: usize, len: usize };
+
+/// The places of all inline data images, in the order `replaceInlineImages` numbers them.
+pub fn inlineImageSpans(gpa: Allocator, s: []const u8) Allocator.Error![]Span {
+    var out: std.ArrayList(Span) = .empty;
+    errdefer out.deinit(gpa);
+    var pos: usize = 0;
+    while (nextDataImage(s, pos)) |img| {
+        try out.append(gpa, .{ .start = img.start, .len = img.end - img.start });
+        pos = img.end;
+    }
+    return out.toOwnedSlice(gpa);
+}
+
 /// The `n`th inline data image of a file's text (numbered as in `replaceInlineImages`), decoded. Only picture types
 /// that cannot carry script are returned.
 pub fn nthInlineImage(arena: Allocator, s: []const u8, n: usize) Allocator.Error!?Image {
@@ -194,6 +211,11 @@ pub fn withoutInlineImages(arena: Allocator, s: []const u8) Allocator.Error![]co
     return out.items;
 }
 
+fn pageMarker(line: []const u8) ?u32 {
+    if (!std.mem.startsWith(u8, line, "<!-- page ") or !std.mem.endsWith(u8, line, " -->")) return null;
+    return std.fmt.parseInt(u32, line["<!-- page ".len .. line.len - " -->".len], 10) catch null;
+}
+
 fn headingOf(line: []const u8) ?struct { level: u8, text: []const u8 } {
     var n: usize = 0;
     while (n < line.len and line[n] == '#') n += 1;
@@ -230,6 +252,15 @@ fn blocks(arena: Allocator, text: []const u8) Allocator.Error![]Block {
         const raw = text[pos..end];
         const trimmed = std.mem.trim(u8, raw, " \t\r\n");
         var b: Block = .{ .start = pos, .end = end, .kind = .text };
+        if (pageMarker(trimmed)) |n| {
+            // `<!-- page N -->`: what follows is on printed page N (0: not known).
+            saw_pages = true;
+            page = n;
+            b.kind = .page_break;
+            try out.append(arena, b);
+            pos = end;
+            continue;
+        }
         if (std.mem.eql(u8, trimmed, "<!-- page break -->") or std.mem.indexOfScalar(u8, raw, 0x0c) != null) {
             // A form feed or the marker: the next text is on the next page. Text sharing the block with a
             // form feed is kept.
@@ -266,6 +297,10 @@ fn blocks(arena: Allocator, text: []const u8) Allocator.Error![]Block {
     // Page numbers before the first break were recorded as null; once breaks exist, the first pages are 1.
     if (saw_pages) for (out.items) |*b| {
         if (b.page == null) b.page = 1;
+    };
+    // Page 0 stands for "not known".
+    for (out.items) |*b| if (b.page) |p| {
+        if (p == 0) b.page = null;
     };
     return out.items;
 }
@@ -343,6 +378,16 @@ pub fn chunk(arena: Allocator, text: []const u8, options: Options) Allocator.Err
         },
     };
 
+    // In a court case a passage never runs from one kind of writing into another (majority, dissent, headnotes):
+    // its label says what all of it is.
+    const standingOf = struct {
+        fn of(arena_: Allocator, p: Piece) Allocator.Error!answer.Standing {
+            return answer.standing(try std.mem.join(arena_, " / ", p.path));
+        }
+    }.of;
+    const kinds = try arena.alloc(answer.Standing, pieces.items.len);
+    for (pieces.items, kinds) |p, *s| s.* = try standingOf(arena, p);
+
     var chunks: std.ArrayList(Chunk) = .empty;
     var i: usize = 0;
     while (i < pieces.items.len) {
@@ -352,6 +397,7 @@ pub fn chunk(arena: Allocator, text: []const u8, options: Options) Allocator.Err
             const p = pieces.items[j];
             const add = if (p.text.len == 0) 0 else p.text.len + 2;
             if (j > i) {
+                if (kinds[j] != kinds[i]) break;
                 if (size + add > max) break;
                 // A new section starts a new chunk once this one has enough in it.
                 if (p.heading and size >= max / 3) break;
@@ -378,7 +424,7 @@ pub fn chunk(arena: Allocator, text: []const u8, options: Options) Allocator.Err
             .start = pieces.items[i].start,
             .end = pieces.items[j - 1].end,
             .heading = head.path,
-            .page = pieces.items[i].page,
+            .page = head.page,
             .text = buf.items,
             .images = imgs.items,
             .entries = entries.items,
@@ -388,7 +434,7 @@ pub fn chunk(arena: Allocator, text: []const u8, options: Options) Allocator.Err
         // always moves forward.
         var next = j;
         var budget: usize = options.overlap;
-        while (next > i + 1 and !pieces.items[next - 1].heading and pieces.items[next - 1].text.len <= budget) {
+        while (next > i + 1 and kinds[next - 1] == kinds[j] and !pieces.items[next - 1].heading and pieces.items[next - 1].text.len <= budget) {
             budget -= pieces.items[next - 1].text.len;
             next -= 1;
         }
@@ -608,6 +654,160 @@ pub fn rank(arena: Allocator, terms: []const []const u8, texts: []const []const 
     return out.items;
 }
 
+/// Whether a passage is from the index at the back of a book: entries each ending in a page number or `ib.`.
+fn isIndexList(text: []const u8) bool {
+    var words: usize = 0;
+    var refs: usize = 0;
+    var after_comma = false;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    while (it.next()) |w| {
+        words += 1;
+        const bare = std.mem.trimEnd(u8, w, ".,;:");
+        const number = bare.len > 0 and bare.len <= 5 and for (bare) |c| {
+            if (!std.ascii.isDigit(c)) break false;
+        } else true;
+        if (std.ascii.eqlIgnoreCase(bare, "ib") or (number and after_comma)) refs += 1;
+        after_comma = w[w.len - 1] == ',';
+    }
+    return refs >= 5 and refs * 14 >= words;
+}
+
+/// The runs of five words of a passage, hashed; to tell the same text in two editions or copies.
+fn shingles(arena: Allocator, text: []const u8) Allocator.Error!std.AutoHashMapUnmanaged(u64, void) {
+    var out: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    var last: [5]u64 = undefined;
+    var n: usize = 0;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n.,;:!?\"'()[]*_#-");
+    var lower: [64]u8 = undefined;
+    while (it.next()) |w| {
+        last[n % 5] = std.hash.Wyhash.hash(0, std.ascii.lowerString(&lower, w[0..@min(w.len, lower.len)]));
+        n += 1;
+        if (n < 5) continue;
+        var ordered: [5]u64 = undefined;
+        for (&ordered, 0..) |*o, i| o.* = last[(n + i) % 5];
+        try out.put(arena, std.hash.Wyhash.hash(0, std.mem.asBytes(&ordered)), {});
+    }
+    return out;
+}
+
+/// Whether two passages say mostly the same: half or more of the shorter one's runs of words are in the other.
+pub fn sameWords(arena: Allocator, a: []const u8, b: []const u8) Allocator.Error!bool {
+    var x = try shingles(arena, a);
+    var y = try shingles(arena, b);
+    if (x.count() > y.count()) std.mem.swap(@TypeOf(x), &x, &y);
+    if (x.count() < 8) return false;
+    var shared: usize = 0;
+    var keys = x.keyIterator();
+    while (keys.next()) |k| {
+        if (y.contains(k.*)) shared += 1;
+    }
+    return shared * 2 >= x.count();
+}
+
+/// Whether a passage is mostly footnotes or a bibliography. Such a list repeats the words of a question many times and
+/// says nothing about them.
+pub fn isReferenceList(text: []const u8) bool {
+    if (isIndexList(text)) return true;
+    var marks: usize = 0;
+    for ([_][]const u8{ "supra", "infra", "Id. at", "Ibid", "L. Rev", "L.J.", "F.2d", "F.3d", "F. Supp", " U.S. " }) |m| {
+        marks += std.mem.count(u8, text, m);
+    }
+    // A year in brackets, as ends a citation: "(1972)".
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text, i, ')')) |at| : (i = at + 1) {
+        if (at < 4) continue;
+        const year = text[at - 4 .. at];
+        if ((std.mem.startsWith(u8, year, "1") or std.mem.startsWith(u8, year, "2")) and std.ascii.isDigit(year[1]) and std.ascii.isDigit(year[2]) and std.ascii.isDigit(year[3])) marks += 1;
+    }
+    var words: usize = 0;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    var numbered = false;
+    while (it.next()) |w| {
+        // "94." opening the passage: a note's number.
+        if (words == 0 and w.len >= 2 and w.len <= 5 and w[w.len - 1] == '.') {
+            numbered = for (w[0 .. w.len - 1]) |ch| {
+                if (!std.ascii.isDigit(ch)) break false;
+            } else true;
+        }
+        words += 1;
+    }
+    // Running text that cites now and then stays; a list is a citation every couple of dozen words.
+    if (numbered) return marks >= 1 and marks * 60 >= words;
+    return marks >= 3 and marks * 25 >= words;
+}
+
+/// The order passages are given out in: `order` (best first) with footnote lists and the editors' head matter of court
+/// cases (`headings[i]` says which) moved behind everything else, and no document
+/// taking more than `per_document` of the first `n` while others have something to say. `document[i]` is the
+/// document of candidate `i`. Returns at most `n`.
+pub fn arrange(arena: Allocator, order: []const Scored, texts: []const []const u8, headings: []const []const u8, document: []const u32, per_document: usize, n: usize) Allocator.Error![]const Scored {
+    var out: std.ArrayList(Scored) = .empty;
+    const taken = try arena.alloc(bool, order.len);
+    @memset(taken, false);
+    const notes = try arena.alloc(bool, order.len);
+    for (order, notes) |s, *flag| flag.* = isReferenceList(texts[s.at]) or answer.standing(headings[s.at]) == .headnotes;
+    // First round: real text within each document's share. Then the rest of the real text, then the lists.
+    for (0..3) |round| {
+        for (order, 0..) |s, i| {
+            if (out.items.len >= n) return out.items;
+            if (taken[i] or (notes[i] and round < 2)) continue;
+            // What another edition or copy already gave is not given again.
+            const repeated = for (out.items) |o| {
+                if (try sameWords(arena, texts[o.at], texts[s.at])) break true;
+            } else false;
+            if (repeated) continue;
+            if (round == 0) {
+                var have: usize = 0;
+                for (out.items) |o| if (document[o.at] == document[s.at]) {
+                    have += 1;
+                };
+                if (have >= per_document) continue;
+            }
+            taken[i] = true;
+            try out.append(arena, s);
+        }
+    }
+    return out.items;
+}
+
+/// At most `per_document` of each document and `total` in all, keeping `ranked`'s order: the passages worth comparing
+/// by meaning.
+pub fn pool(arena: Allocator, ranked: []const Scored, document: []const u32, per_document: usize, total: usize) Allocator.Error![]const Scored {
+    var out: std.ArrayList(Scored) = .empty;
+    var counts: std.AutoHashMapUnmanaged(u32, usize) = .empty;
+    for (ranked) |s| {
+        if (out.items.len >= total) break;
+        const c = try counts.getOrPutValue(arena, document[s.at], 0);
+        if (c.value_ptr.* >= per_document) continue;
+        c.value_ptr.* += 1;
+        try out.append(arena, s);
+    }
+    return out.items;
+}
+
+/// Merges the word ranking `ranked` with the likeness of each of its passages to the question (`likeness[i]` belongs
+/// to `ranked[i]`) by reciprocal rank.
+pub fn fuseMeaning(arena: Allocator, ranked: []const Scored, likeness: []const f32) Allocator.Error![]const Scored {
+    const by_meaning = try arena.alloc(usize, ranked.len);
+    for (by_meaning, 0..) |*b, i| b.* = i;
+    std.mem.sort(usize, by_meaning, likeness, struct {
+        fn lt(l: []const f32, a: usize, b: usize) bool {
+            if (l[a] != l[b]) return l[a] > l[b];
+            return a < b;
+        }
+    }.lt);
+    const out = try arena.dupe(Scored, ranked);
+    for (out, 0..) |*o, i| o.score = 1.0 / (60.0 + @as(f64, @floatFromInt(i + 1)));
+    for (by_meaning, 0..) |i, place| out[i].score += 1.0 / (60.0 + @as(f64, @floatFromInt(place + 1)));
+    std.mem.sort(Scored, out, {}, struct {
+        fn lt(_: void, a: Scored, b: Scored) bool {
+            if (a.score != b.score) return a.score > b.score;
+            return a.at < b.at;
+        }
+    }.lt);
+    return out;
+}
+
 /// Common English words that carry no meaning for finding a passage; used only to shape a question into a search.
 const question_stop_words = [_][]const u8{
     "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "before", "being", "but", "by", "can", "could", "did", "do", "does", "doing", "done", "each", "for", "from", "had", "has", "have", "he", "her", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "me", "my", "no", "not", "of", "on", "or", "our", "she", "should", "so", "some", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "to", "us", "was", "we", "were", "what", "when", "where", "which", "who", "whom", "why", "will", "with", "would", "you", "your",
@@ -631,10 +831,33 @@ fn isQuestionStop(word: []const u8) bool {
 /// query language (quotes, OR, NOT, a minus, parentheses, a `field:`) is left as written, and so is one that would
 /// be left with no words.
 pub fn candidateQuery(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
-    if (std.mem.indexOfAny(u8, text, "\"():-*~+") != null) return text;
     var out: std.ArrayList(u8) = .empty;
+    // Citations are taken out first and kept whole: split into words they would be lost.
+    var words: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (i == 0 or text[i - 1] == ' ') {
+            if (try queryparse.statuteAt(arena, text[i..])) |found| {
+                if (out.items.len > 0) try out.appendSlice(arena, " OR ");
+                try out.appendSlice(arena, found[0]);
+                i += found[1];
+                continue;
+            }
+            if (try queryparse.referenceAt(arena, text[i..])) |found| {
+                if (out.items.len > 0) try out.appendSlice(arena, " OR ");
+                try out.appendSlice(arena, found.names);
+                i += found.len;
+                continue;
+            }
+        }
+        try words.append(arena, text[i]);
+        i += 1;
+    }
+    // A hyphen inside a word (`self-defense`) is not the query language; a minus before a word is.
+    if (std.mem.indexOfAny(u8, words.items, "\"():*~+") != null) return text;
+    if (std.mem.startsWith(u8, words.items, "-") or std.mem.indexOf(u8, words.items, " -") != null) return text;
     var seen_words: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.tokenizeAny(u8, text, " \t\r\n,.;!?'`[]{}<>=/\\|&^%$#@_");
+    var it = std.mem.tokenizeAny(u8, words.items, " \t\r\n,.;!?'`[]{}<>=/\\|&^%$#@_");
     while (it.next()) |w| {
         if (std.mem.eql(u8, w, "OR") or std.mem.eql(u8, w, "AND") or std.mem.eql(u8, w, "NOT")) return text;
         if (w.len < 2 or isQuestionStop(w)) continue;
@@ -643,7 +866,7 @@ pub fn candidateQuery(arena: Allocator, text: []const u8) Allocator.Error![]cons
             dup = true;
         };
         if (dup) continue;
-        if (seen_words.items.len >= 16) break;
+        if (seen_words.items.len >= 24) break;
         try seen_words.append(arena, w);
         if (out.items.len > 0) try out.appendSlice(arena, " OR ");
         try out.appendSlice(arena, w);
@@ -864,4 +1087,83 @@ test "query terms drop operators and conditions; ranking prefers rare words and 
     const r2 = try rank(a, &.{"birds"}, &t, &h);
     try testing.expectEqual(@as(usize, 1), r2[0].at);
     try testing.expectEqual(@as(usize, 0), (try rank(a, &.{"zebra"}, &t, &h)).len);
+}
+
+test "footnote lists go to the back and one document does not take every place" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const note = "94. Alan Scheflin, Jury Nullification: The Right To Say No, 45 S. Cal. L. Rev. 168 (1972).";
+    const text = "When jurors decide not to enforce the written law and to do justice instead, we say that they have nullified it.";
+    try testing.expect(isReferenceList(note));
+    try testing.expect(isReferenceList("86. Adams, supra note 85, 50-51. 87. Id. at 51. 88. Id. at 45. 89. 469 U.S. 412 (1985)."));
+    try testing.expect(!isReferenceList(text));
+    try testing.expect(!isReferenceList("The court held in 1895 that the jury takes the law from the judge, Sparf v. United States, 156 U.S. 51 (1895), and it has not since gone back on it, though writers still argue the point at length today."));
+
+    const texts = [_][]const u8{ note, text, "A judge instructs the panel that the law is taken from the bench.", "Some states once told jurors they were judges of both law and fact.", "An acquittal cannot be appealed by the government, whatever moved those who gave it." };
+    const document = [_]u32{ 0, 0, 0, 0, 1 };
+    var order: [5]Scored = undefined;
+    for (&order, 0..) |*o, i| o.* = .{ .at = i, .score = 1 };
+    const headings: [5][]const u8 = @splat("");
+    const got = try arrange(a, &order, &texts, &headings, &document, 2, 4);
+    try testing.expectEqual(@as(usize, 4), got.len);
+    for ([_]usize{ 1, 2, 4, 3 }, got) |want, s| try testing.expectEqual(want, s.at);
+    try testing.expectEqual(@as(usize, 3), (try pool(a, &order, &document, 2, 9)).len);
+    // The same words from a second copy are not given again.
+    const twice = [_][]const u8{ text, text };
+    try testing.expectEqual(@as(usize, 1), (try arrange(a, order[0..2], &twice, headings[0..2], document[0..2], 2, 2)).len);
+    // Editors' head matter waits for the opinions, however well it matched.
+    const cased = [_][]const u8{ "", "Court / Head matter (the editors' words, not the court's)", "Court / Majority opinion (A)", "", "" };
+    const opinions = try arrange(a, order[1..3], &texts, &cased, &document, 2, 2);
+    try testing.expectEqual(@as(usize, 2), opinions[0].at);
+    try testing.expectEqual(@as(usize, 1), opinions[1].at);
+    // Likeness can lift what the words ranked low.
+    const fused = try fuseMeaning(a, order[0..3], &.{ 0.1, 0.2, 0.9 });
+    try testing.expectEqual(@as(usize, 0), fused[0].at);
+    try testing.expectEqual(@as(usize, 2), fused[1].at);
+}
+
+test "a numbered page marker sets the page, and page 0 takes it away" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const got = try blocks(ar.allocator(), "<!-- page 37 -->\n\none\n\n<!-- page 40 -->\n\ntwo\n\n<!-- page 0 -->\n\nnote\n");
+    var pages: [3]?u32 = undefined;
+    var n: usize = 0;
+    for (got) |b| if (b.kind == .text) {
+        pages[n] = b.page;
+        n += 1;
+    };
+    try testing.expectEqualSlices(?u32, &.{ 37, 40, null }, &pages);
+}
+
+test "a passage does not run from a court's opinion into a dissent" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const got = try chunk(ar.allocator(), "# Court\n\nDoe and Roe.\n\n## Head matter (the editors' words, not the court's)\n\nSummary.\n\n## Majority opinion (A)\n\nWe hold so.\n\n## Dissent: not the holding of the court (B)\n\nI disagree.\n", .{});
+    try testing.expectEqual(@as(usize, 4), got.len);
+    for (got, [_][]const u8{ "Doe and Roe.", "Summary.", "We hold so.", "I disagree." }) |c, want| {
+        try testing.expect(std.mem.indexOf(u8, c.text, want) != null);
+        try testing.expectEqual(@as(usize, 1), std.mem.count(u8, c.text, "."));
+    }
+}
+
+test "candidateQuery keeps citations whole and allows hyphens" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("\"42 u s c 1983\" OR allow", try candidateQuery(a, "what does 42 USC 1983 allow?"));
+    try testing.expectEqualStrings("\"sec 5\" OR \"section 5\" OR quorum", try candidateQuery(a, "quorum \u{a7} 5"));
+    try testing.expectEqualStrings("self-defense OR law", try candidateQuery(a, "what is the self-defense law"));
+    try testing.expectEqualStrings("river -stone", try candidateQuery(a, "river -stone"));
+}
+
+test "index pages are set aside, and the same text twice is told" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try testing.expect(isReferenceList("difference between naturalization and, ib. has no retrospective operation, ib. ## DENIZEN, construction of, 41. defects in, 137. several liability, 82. notice to carrier, 90."));
+    try testing.expect(!isReferenceList("The act of 1790, 1795, and 1802 each required five years, and the court in 1824 said so in plain words to the applicant."));
+    const one = "The government may take private property for public use only when it pays just compensation to the owner of the land taken.";
+    try testing.expect(try sameWords(a, one, "## 1384 AMENDMENT 5\n\n" ++ one ++ " 67"));
+    try testing.expect(!try sameWords(a, one, "A bailee who keeps goods without reward is liable only for gross neglect of the property left in his care."));
 }

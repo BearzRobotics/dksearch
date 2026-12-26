@@ -1,0 +1,133 @@
+# /etc/dksearch/dksearch.toml
+#
+# A library's internal question-and-answer server: staff search the library's
+# own PDFs and ask a local AI model about them. Nothing leaves the server.
+#
+# Explained step by step in docs/guides/rag-almalinux9.md. After any change:
+#
+#     sudo -u dksearch dksearch check-config /etc/dksearch/dksearch.toml
+#     sudo systemctl restart dksearch
+
+
+# ---------------------------------------------------------------------------
+# WHERE THE DATABASES ARE KEPT
+# ---------------------------------------------------------------------------
+
+[storage]
+data_dir = "/var/lib/dksearch"
+
+
+# ---------------------------------------------------------------------------
+# THE SEARCH PAGE
+#
+# It listens only on this machine. nginx sits in front of it and adds HTTPS.
+# ---------------------------------------------------------------------------
+
+[server]
+address = "127.0.0.1"
+port = 8080
+
+
+# ---------------------------------------------------------------------------
+# THE ADMINISTRATION PAGES
+#
+# Also only on this machine. Reach them through an SSH tunnel.
+# ---------------------------------------------------------------------------
+
+[admin]
+address = "127.0.0.1"
+port = 8081
+
+# Allow imports, backups and settings changes from the pages.
+actions = true
+
+
+# ---------------------------------------------------------------------------
+# WHO MAY SEARCH
+#
+# With an empty list, nobody sees anything until they log in with a staff key
+# or the owner password. To let everyone on the network search without logging
+# in, change the list to ["library"].
+# ---------------------------------------------------------------------------
+
+[access]
+anonymous_collections = []
+
+# Send the login cookie only over HTTPS.
+cookie_secure = true
+
+[[collection]]
+name = "library"
+description = "The library's documents"
+sources = ["documents"]
+
+
+# ---------------------------------------------------------------------------
+# WRITTEN ANSWERS
+#
+# Ollama must be running and must already have this model.
+# ---------------------------------------------------------------------------
+
+[answers]
+enabled = true
+model = "gemma4:12b"
+
+# How many passages of the documents the model is given for each question.
+passages = 6
+
+# A server without a graphics card is slow to answer: give it time.
+timeout_seconds = 600
+
+# The most answers written in a minute, for the whole server.
+max_per_minute = 10
+
+
+# ---------------------------------------------------------------------------
+# SEARCH BY MEANING
+#
+# Lets a question find a passage that uses different words. Ollama needs the
+# model, and `dksearch embed` must be run over the documents. Delete this block
+# to search by words only.
+# ---------------------------------------------------------------------------
+
+[embeddings]
+url = "http://127.0.0.1:11434"
+model = "nomic-embed-text"
+
+# This model is trained to expect these.
+query_prefix = "search_query:"
+document_prefix = "search_document:"
+
+# How much of each document is used: its title and the start of its text.
+max_chars = 900
+
+
+# ---------------------------------------------------------------------------
+# THE LOOK (all optional)
+# ---------------------------------------------------------------------------
+
+[branding]
+name = "Library Search"
+footer = "For staff use. Check every answer against its sources."
+
+
+# ---------------------------------------------------------------------------
+# THE DOCUMENTS
+# ---------------------------------------------------------------------------
+
+[[source]]
+name = "documents"
+kind = "files"
+
+# The Markdown made from the PDFs. This is what is searched.
+path = "/srv/library/markdown"
+
+# The PDFs themselves, in the same subfolders, with the same names. The sources
+# panel shows pictures of their pages and links to them.
+pdf_dir = "/srv/library/pdf"
+
+# Let people who are logged in open the files.
+serve_originals = true
+
+# Long books make large text files. This is the largest allowed (64 MiB).
+max_file_bytes = 67108864

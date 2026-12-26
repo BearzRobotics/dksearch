@@ -1,8 +1,24 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! toml-zig build script. `zig build test` runs all tests.
 
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
+    // Manual pages (Markdown, read by dkman and dkde-help): share/man/manN/NAME.N.md.
+    // The section N is the number in the file name.
+    if (b.option(bool, "man", "Install the manual pages (default: on)") orelse true) {
+        const pages = [_][]const u8{ "toml-parse.1.md", "toml-syntax.5.md", "toml-zig.3.md" };
+        for (pages) |page| {
+            const stem = page[0 .. page.len - ".md".len];
+            const section = stem[std.mem.lastIndexOfScalar(u8, stem, '.').? + 1 ..];
+            b.getInstallStep().dependOn(&b.addInstallFileWithDir(
+                b.path(b.fmt("docs/manpages/{s}", .{page})),
+                .{ .custom = b.fmt("share/man/man{s}", .{section}) },
+                page,
+            ).step);
+        }
+    }
+
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
@@ -53,4 +69,27 @@ pub fn build(b: *std.Build) void {
     const cli_exe = b.addExecutable(.{ .name = "toml-parse", .root_module = cli_mod });
     const cli_step = b.step("cli", "Build zig-out/bin/toml-parse for comparing with poop");
     cli_step.dependOn(&b.addInstallArtifact(cli_exe, .{}).step);
+    // Compile (not run) both benchmark programs with the tests, so that they
+    // cannot stop building unnoticed.
+    test_step.dependOn(&bench_exe.step);
+    test_step.dependOn(&cli_exe.step);
+
+    // The official conformance suite, from a local checkout (it is not vendored).
+    const conformance_step = b.step("conformance", "Run toml-test; needs -Dsuite=PATH/toml-test/tests");
+    const conformance_mod = b.createModule(.{
+        .root_source_file = b.path("test/conformance.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "toml", .module = mod }},
+    });
+    const conformance_exe = b.addExecutable(.{ .name = "toml-conformance", .root_module = conformance_mod });
+    test_step.dependOn(&conformance_exe.step);
+    if (b.option([]const u8, "suite", "The tests/ directory of a toml-test checkout")) |suite| {
+        const run = b.addRunArtifact(conformance_exe);
+        run.addArg(suite);
+        run.has_side_effects = true;
+        conformance_step.dependOn(&run.step);
+    } else {
+        conformance_step.dependOn(&b.addFail("pass -Dsuite=PATH/toml-test/tests").step);
+    }
 }

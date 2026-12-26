@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! A set of byte values, stored as a 256-bit bitmap.
 
 const std = @import("std");

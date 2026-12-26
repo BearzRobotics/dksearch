@@ -1,0 +1,3 @@
+docling==2.150.1
+ocrmypdf==16.13.0
+pillow

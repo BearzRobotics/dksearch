@@ -39,6 +39,7 @@ Each record states the context, the options considered, the decision and who mad
 | 0020 | Regular-expression search |
 | 0021 | A time limit for searches |
 | 0022 | Administration interface: look, live progress, maintenance, source editing |
+| 0023 | Image decoding, the picture hash and an EXIF reader |
 | 0024 | Query language and typo tolerance |
 | 0025 | ZIM (Kiwix) connector |
 | 0026 | Our own XML library (xml-zig), vendored |
@@ -97,3 +98,15 @@ Each record states the context, the options considered, the decision and who mad
 | 0079 | A crawl level does not wait for one big site |
 | 0080 | Search types, the picture page and a gallery that fills |
 | 0081 | Removing the documents of blocked domains, and hosts files as block lists |
+| 0082 | Vendored dependencies brought up to date |
+| 0083 | A connector for case law |
+| 0084 | Answers on a conversation screen |
+| 0085 | The owner's name, logo and theme |
+| 0086 | Statutes, one section a document |
+| 0087 | Following citations |
+| 0088 | Plain-language questions and citation spellings |
+| 0089 | Downloading public legal collections |
+| 0090 | Later cases that cite a case |
+| 0091 | A question that names a state |
+| 0092 | Translating pages and documents |
+| 0093 | Answers shown as they are written, and the owner's chats saved |

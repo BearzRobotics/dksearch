@@ -303,15 +303,17 @@ pub const Service = struct {
         self.cache_mutex.lockUncancelable(self.io);
         defer self.cache_mutex.unlock(self.io);
         if (self.cache.count() >= max_cached_answers) self.dropOldestLocked();
-        const old = self.cache.fetchPut(self.gpa, key, c) catch {
-            c.arena.deinit();
-            self.gpa.destroy(c);
-            return;
-        };
+        // Removed first: replacing the value alone would keep the old key, which lives in the old answer's arena.
+        const old = self.cache.fetchRemove(key);
         if (old) |kv| {
             kv.value.arena.deinit();
             self.gpa.destroy(kv.value);
         }
+        self.cache.put(self.gpa, key, c) catch {
+            c.arena.deinit();
+            self.gpa.destroy(c);
+            return;
+        };
     }
 
     /// Makes room: expired answers first, otherwise the one that expires soonest.

@@ -1,54 +1,116 @@
 # dksearch configuration, written by `dksearch init`.
-# Everything here is optional; lines starting with '#' are examples and notes.
-# Check this file at any time with:  dksearch check-config dksearch.toml
-# Short help on any command or topic:  dksearch help   (try: dksearch help config)
+#
+# Everything here is optional. Lines that start with '#' are notes and examples:
+# remove the '#' from a line to use it.
+#
+# Check this file at any time with:
+#
+#     dksearch check-config dksearch.toml
+#
+# For short help on any command or topic:
+#
+#     dksearch help
+#     dksearch help config
+
+
+# ---------------------------------------------------------------------------
+# WHERE YOUR DATA IS KEPT
+# ---------------------------------------------------------------------------
 
 [storage]
-# Where the databases live. A relative path is relative to where you run dksearch.
+# The folder for the databases. A relative path is relative to the folder you
+# run dksearch from, so use a full path for a server.
 data_dir = "data"
 
-# The public search website and JSON API: http://127.0.0.1:8080/
+
+# ---------------------------------------------------------------------------
+# THE SEARCH PAGE AND API
+# ---------------------------------------------------------------------------
+
 [server]
+# 127.0.0.1 means only this computer can reach it: http://127.0.0.1:8080/
 address = "127.0.0.1"
 port = 8080
 
+
 # ---------------------------------------------------------------------------
-# ADMINISTRATION INTERFACE (dashboard, import jobs, query testing)
+# THE ADMINISTRATION PAGES (dashboard, imports, settings)
 #
-# It is OFF until you do these three things:
+# They are OFF until you do these three things:
 #
-#   1. Remove the leading '#' from the four [admin] lines below.
-#   2. Create a credential (as the user that runs dksearch):
-#        dksearch admin-password --config dksearch.toml   # for the browser
-#        dksearch admin-token    --config dksearch.toml   # for curl and scripts
-#   3. Start (or restart) the server:  dksearch serve --config dksearch.toml
-#      then open http://127.0.0.1:8081/ and sign in.
+#   1. Remove the '#' from the [admin] lines below.
 #
-# Keep it on this machine (127.0.0.1). For remote use see `dksearch help admin`.
+#   2. Create a password and, if you want one for scripts, a token. Run these
+#      as the user that runs dksearch:
+#
+#          dksearch admin-password --config dksearch.toml
+#          dksearch admin-token    --config dksearch.toml
+#
+#   3. Start (or restart) the server, then open http://127.0.0.1:8081/
+#
+#          dksearch serve --config dksearch.toml
+#
+# Keep these pages on this computer. For use from elsewhere, see
+# `dksearch help admin`.
 # ---------------------------------------------------------------------------
+
 #[admin]
 #address = "127.0.0.1"
 #port = 8081
-#actions = true    # also allow starting/cancelling imports, and check/backup/remove, from the pages
-#backup_dir = "/var/backups/dksearch"   # where the Maintenance page's backups go (a folder you control)
 
-# Search options. The regular-expression filter is on by default with strict limits.
+# Also allow imports, checks, backups and settings changes from the pages.
+#actions = true
+
+# The folder the Maintenance page writes backups into.
+#backup_dir = "/var/backups/dksearch"
+
+
+# ---------------------------------------------------------------------------
+# SEARCH OPTIONS
+# ---------------------------------------------------------------------------
+
 #[search]
-#fuzzy = "auto"            # typo tolerance: "auto" (default), "always" or "off"
-#query_timeout_ms = 5000   # stop searches that run longer (very common words on a huge index)
-#regex = true
-#regex_max_candidates = 200
+# Typo tolerance: "auto" (the default), "always" or "off".
+#fuzzy = "auto"
 
-# How text is split into words. "porter" adds English stemming (then run `dksearch rebuild`).
+# Stop a search that runs longer than this many milliseconds. Very common words
+# in a very large library need the limit.
+#query_timeout_ms = 5000
+
+# Whether people may filter with regular expressions (on by default, with
+# strict limits).
+#regex = true
+
+# How text is split into words. "porter" also matches English word endings
+# ("run" finds "running"). After changing it, run `dksearch rebuild`.
 #[index]
 #tokenizer = "unicode61"
 
+
 # ---------------------------------------------------------------------------
-# SOURCES: what to index. Add as many [[source]] tables as you like, then run
-#   dksearch import --config dksearch.toml NAME
-# Kinds: files, gutenberg, wikipedia, feeds, crawl, archive. Each has its own
-# keys; see `man dksearch` or docs/deploy/dksearch.toml.example.
+# WRITTEN ANSWERS FROM A LOCAL AI MODEL (optional)
+#
+# Needs Ollama (https://ollama.com) running with a model you have downloaded.
+# The search page then has a Chat button.
 # ---------------------------------------------------------------------------
+
+#[answers]
+#enabled = true
+#model = "gemma4:12b"
+
+
+# ---------------------------------------------------------------------------
+# SOURCES: what to search
+#
+# Add one [[source]] block for each thing you want indexed, then import it:
+#
+#     dksearch import --config dksearch.toml NAME
+#
+# The kinds of source are: files, gutenberg, wikipedia, zim, feeds, dump,
+# caselaw, statutes, crawl, archive and peer. Each has its own settings; see
+# `man dksearch` or docs/deploy/dksearch.toml.example.
+# ---------------------------------------------------------------------------
+
 #[[source]]
 #name = "my-notes"
 #kind = "files"

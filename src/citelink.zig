@@ -1,0 +1,231 @@
+//! Citations in a document's text made into links, so that one can go from a section or a case to the one it cites
+//! (docs/decisions/0087). Recognised: statute citations (`18 U.S.C. § 4`, `MCL 750.1`) and case citations by volume,
+//! reporter and page (`543 U.S. 37`). "Section 4 of this title" and the like are left as they are.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const queryparse = @import("queryparse.zig");
+const answer = @import("answer.zig");
+
+pub const Citation = struct {
+    /// What finds it, as words in order: `18 u s c 4`, `543 U.S. 37`.
+    phrase: []const u8,
+    /// Bytes of the text it takes.
+    len: usize,
+    statute: bool,
+};
+
+/// The citation `text` begins with.
+pub fn at(arena: Allocator, text: []const u8) Allocator.Error!?Citation {
+    if (try queryparse.statuteAt(arena, text)) |s| return .{ .phrase = std.mem.trim(u8, s[0], "\""), .len = s[1], .statute = true };
+    if (text.len == 0 or !std.ascii.isDigit(text[0])) return null;
+    var end = @min(text.len, 48);
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    const found = answer.citationIn(text[0..end]) orelse return null;
+    // Volume, reporter and page stand together: `328, Eff. Sept. 18` in a history note is no case.
+    if (found.ptr != text.ptr or std.mem.indexOfAny(u8, found, ",;:()\n") != null) return null;
+    return .{ .phrase = found, .len = found.len, .statute = false };
+}
+
+/// Equal but for case, and an en dash being a hyphen: the U.S. Code writes section `2000e\u{2013}2`.
+fn sameSection(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < a.len and j < b.len) {
+        const x: u8 = if (std.mem.startsWith(u8, a[i..], "\u{2013}")) blk: {
+            i += 3;
+            break :blk '-';
+        } else blk: {
+            i += 1;
+            break :blk a[i - 1];
+        };
+        const y: u8 = if (std.mem.startsWith(u8, b[j..], "\u{2013}")) blk: {
+            j += 3;
+            break :blk '-';
+        } else blk: {
+            j += 1;
+            break :blk b[j - 1];
+        };
+        if (std.ascii.toLower(x) != std.ascii.toLower(y)) return false;
+    }
+    return i == a.len and j == b.len;
+}
+
+/// Whether a document with this title is the one cited, not one that only mentions it: a section's title begins with
+/// its citation, a case's holds it.
+pub fn names(title: []const u8, c: Citation) bool {
+    const want = std.mem.tokenizeAny(u8, c.phrase, " .");
+    var start: usize = 0;
+    while (start < title.len) {
+        var have = std.mem.tokenizeAny(u8, title[start..], " .,()\u{a7}");
+        var rest = want;
+        const matched = while (rest.next()) |w| {
+            const h = have.next() orelse break false;
+            if (!sameSection(w, h)) break false;
+        } else true;
+        if (matched) return true;
+        if (c.statute) return false;
+        start = (std.mem.indexOfAnyPos(u8, title, start, " (") orelse return false) + 1;
+    }
+    return false;
+}
+
+/// The code the document being read belongs to, from its title: what "section 4 of this title" refers to.
+pub const Within = struct {
+    usc_title: ?[]const u8 = null,
+    michigan: bool = false,
+
+    pub fn of(title: []const u8) Within {
+        if (std.mem.startsWith(u8, title, "MCL ")) return .{ .michigan = true };
+        const space = std.mem.indexOfScalar(u8, title, ' ') orelse return .{};
+        if (space == 0 or !std.mem.startsWith(u8, title[space..], " U.S.C.")) return .{};
+        for (title[0..space]) |c| if (!std.ascii.isDigit(c)) return .{};
+        return .{ .usc_title = title[0..space] };
+    }
+};
+
+/// A section number at the start of `s`: digits, letters and hyphens, or with `dotted`, `333.7401a`.
+fn sectionNumber(s: []const u8, dotted: bool) ?usize {
+    var i: usize = 0;
+    while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+    if (i == 0) return null;
+    if (dotted) {
+        if (i + 1 >= s.len or s[i] != '.' or !std.ascii.isDigit(s[i + 1])) return null;
+        i += 1;
+    }
+    while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or (!dotted and s[i] == '-' and i + 1 < s.len and std.ascii.isAlphanumeric(s[i + 1])))) i += 1;
+    return i;
+}
+
+/// A reference relative to the code being read: `section 1983 of this title`, `section 4 of title 18`, or in Michigan
+/// `section 333.7401`. `skip` is what comes before the number, `len` what the link covers.
+fn relative(arena: Allocator, text: []const u8, within: Within) Allocator.Error!?struct { skip: usize, len: usize, cite: []const u8 } {
+    var skip: usize = 0;
+    for ([_][]const u8{ "section ", "sections ", "Section " }) |word| if (std.mem.startsWith(u8, text, word)) {
+        skip = word.len;
+    };
+    if (skip == 0) return null;
+    const rest = text[skip..];
+    if (within.michigan) {
+        const len = sectionNumber(rest, true) orelse return null;
+        return .{ .skip = skip, .len = len, .cite = try std.fmt.allocPrint(arena, "MCL {s}", .{rest[0..len]}) };
+    }
+    const own = within.usc_title orelse return null;
+    const number = sectionNumber(rest, false) orelse return null;
+    var after = number;
+    while (after < rest.len and rest[after] == '(') after = (std.mem.indexOfScalarPos(u8, rest, after, ')') orelse return null) + 1;
+    var title = own;
+    if (std.mem.startsWith(u8, rest[after..], " of title ")) {
+        const other = rest[after + " of title ".len ..];
+        var n: usize = 0;
+        while (n < other.len and std.ascii.isDigit(other[n])) n += 1;
+        if (n == 0) return null;
+        title = other[0..n];
+    } else if (!std.mem.startsWith(u8, rest[after..], " of this title")) return null; // a section of some act
+    return .{ .skip = skip, .len = number, .cite = try std.fmt.allocPrint(arena, "{s} U.S.C. {s}", .{ title, rest[0..number] }) };
+}
+
+/// `html` (already made safe) with the citations in its text linked to `/cite`. Headings, links and code are left.
+pub fn link(arena: Allocator, html: []const u8, within: Within) Allocator.Error![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    write(arena, &out.writer, html, within) catch return error.OutOfMemory;
+    return out.written();
+}
+
+fn write(arena: Allocator, w: *std.Io.Writer, html: []const u8, within: Within) !void {
+    const skipped = [_][]const u8{ "a", "code", "pre", "h1", "h2", "h3", "h4", "h5", "h6" };
+    var skip: usize = 0;
+    var i: usize = 0;
+    var copied: usize = 0;
+    var boundary = true;
+    while (i < html.len) {
+        const c = html[i];
+        if (c == '<') {
+            const end = std.mem.indexOfScalarPos(u8, html, i, '>') orelse break;
+            const closing = i + 1 < html.len and html[i + 1] == '/';
+            var names_it = std.mem.tokenizeAny(u8, html[i + 1 .. end], "/ \t\n");
+            const tag = names_it.next() orelse "";
+            for (skipped) |s| if (std.mem.eql(u8, tag, s)) {
+                if (closing) skip -|= 1 else skip += 1;
+            };
+            i = end + 1;
+            boundary = true;
+            continue;
+        }
+        if (skip == 0 and boundary and (std.ascii.isDigit(c) or c == 'M')) {
+            // Only to the next tag: a citation does not run from one element into another.
+            const stop = std.mem.indexOfScalarPos(u8, html, i, '<') orelse html.len;
+            if (try at(arena, html[i..stop])) |found| {
+                const shown = html[i .. i + found.len];
+                try w.writeAll(html[copied..i]);
+                try anchor(w, shown, shown);
+                i += found.len;
+                copied = i;
+                boundary = false;
+                continue;
+            }
+        }
+        if (skip == 0 and boundary and (c == 's' or c == 'S')) {
+            const stop = std.mem.indexOfScalarPos(u8, html, i, '<') orelse html.len;
+            if (try relative(arena, html[i..stop], within)) |found| {
+                const from = i + found.skip;
+                try w.writeAll(html[copied..from]);
+                try anchor(w, found.cite, html[from .. from + found.len]);
+                i = from + found.len;
+                copied = i;
+                boundary = false;
+                continue;
+            }
+        }
+        boundary = c == ' ' or c == '\n' or c == '(' or c == '[';
+        i += 1;
+    }
+    try w.writeAll(html[copied..]);
+}
+
+fn anchor(w: *std.Io.Writer, cite: []const u8, shown: []const u8) !void {
+    try w.writeAll("<a class=\"cite\" href=\"/cite?q=");
+    try writeEncoded(w, cite);
+    try w.print("\">{s}</a>", .{shown});
+}
+
+fn writeEncoded(w: *std.Io.Writer, s: []const u8) !void {
+    for (s) |c| {
+        if (std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "-_.~", c) != null) try w.writeByte(c) else try w.print("%{X:0>2}", .{c});
+    }
+}
+
+const testing = std.testing;
+
+test "citations in a document's text become links; headings and links are left alone" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try testing.expectEqualStrings(
+        "<h1>MCL 750.1</h1><p>See <a class=\"cite\" href=\"/cite?q=MCL%20333.7401\">MCL 333.7401</a>; (<a class=\"cite\" href=\"/cite?q=543%20U.S.%2037\">543 U.S. 37</a>) and <a href=\"x\">18 U.S.C. 4</a>, 12 men.</p>",
+        try link(a, "<h1>MCL 750.1</h1><p>See MCL 333.7401; (543 U.S. 37) and <a href=\"x\">18 U.S.C. 4</a>, 12 men.</p>", .{}),
+    );
+    try testing.expectEqualStrings(
+        "<p>See section <a class=\"cite\" href=\"/cite?q=18%20U.S.C.%203\">3</a>(a) of this title, section <a class=\"cite\" href=\"/cite?q=42%20U.S.C.%201983\">1983</a> of title 42, and section 5 of the Act.</p>",
+        try link(a, "<p>See section 3(a) of this title, section 1983 of title 42, and section 5 of the Act.</p>", .of("18 U.S.C. \u{a7} 4. Misprision")),
+    );
+    try testing.expectEqualStrings(
+        "<p>sections <a class=\"cite\" href=\"/cite?q=MCL%20333.7401\">333.7401</a>, but section 7401 alone.</p>",
+        try link(a, "<p>sections 333.7401, but section 7401 alone.</p>", .of("MCL 768.32. Indictment")),
+    );
+    try testing.expect(try at(a, "368, Eff. Sept. 30") == null);
+    try testing.expect(try at(a, "1978; Am. 1988") == null);
+    const s = (try at(a, "18 U.S.C. \u{a7} 4(a) applies")).?;
+    try testing.expect(names("18 U.S.C. \u{a7} 4. Misprision of felony", s));
+    try testing.expect(!names("18 U.S.C. \u{a7} 41. Other", s));
+    try testing.expect(!names("28 U.S.C. \u{a7} 1. About 18 U.S.C. 4", s));
+    const c = (try at(a, "543 U.S. 37, 40")).?;
+    try testing.expect(names("Smith v. Texas, 543 U.S. 37 (2004)", c));
+    try testing.expect(!names("Smith v. Texas, 543 U.S. 370 (2004)", c));
+}
+
+test "an en dash in a title is the hyphen of the citation" {
+    try std.testing.expect(sameSection("2000e-2", "2000e\u{2013}2"));
+    try std.testing.expect(!sameSection("2000e-2", "2000e\u{2013}3"));
+    try std.testing.expect(!sameSection("2000e", "2000e\u{2013}2"));
+}

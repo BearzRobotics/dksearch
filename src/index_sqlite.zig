@@ -182,6 +182,7 @@ pub const SqliteIndex = struct {
             if (db) |d| _ = c.sqlite3_close(d);
             return mapRc(rc);
         }
+        _ = c.sqlite3_busy_timeout(db.?, @import("sqlite.zig").busy_timeout_ms);
         var self: SqliteIndex = .{ .db = db.? };
         errdefer self.close();
         registerFunctions(self.db);
@@ -519,7 +520,7 @@ pub const SqliteIndex = struct {
     }
 
     pub fn searcher(self: *SqliteIndex) search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = searchImpl, .info = infoImpl, .search_chunks = searchChunksImpl, .source_stats = sourceStatsImpl, .words = wordsImpl, .doc_freq = docFreqImpl, .export_page = exportPageImpl } };
+        return .{ .ptr = self, .vtable = &.{ .search = searchImpl, .info = infoImpl, .visible = visibleImpl, .search_chunks = searchChunksImpl, .source_stats = sourceStatsImpl, .words = wordsImpl, .doc_freq = docFreqImpl, .export_page = exportPageImpl } };
     }
 
     pub fn imageSearcher(self: *SqliteIndex) search.ImageSearcher {
@@ -915,6 +916,15 @@ pub const SqliteIndex = struct {
         }
         return out.items;
     }
+    pub fn visibleImpl(ptr: *anyopaque, arena: Allocator, id: doc.Id, safe: bool) search.Error!bool {
+        const self: *SqliteIndex = @ptrCast(@alignCast(ptr));
+        const sql = try std.fmt.allocPrint(arena, "SELECT 1 FROM docs d WHERE d.id = ?1{s}{s}", .{ self.banClause(safe), if (safe and self.has_meta) self.safe_tags_clause else "" });
+        const st = Stmt.prepare(self.db, try arena.dupeSentinel(u8, sql, 0)) catch |e| return searchError(e);
+        defer st.deinit();
+        st.blob(1, &id) catch |e| return searchError(e);
+        return st.step() catch |e| return searchError(e);
+    }
+
     pub fn infoImpl(ptr: *anyopaque, arena: Allocator, id: doc.Id) search.Error!?search.Hit {
         const self: *SqliteIndex = @ptrCast(@alignCast(ptr));
         const columns = if (self.has_meta)
@@ -974,7 +984,7 @@ pub const SqliteIndex = struct {
             }
             break :blk out;
         };
-        const parsed = self.parseQuery(arena, q.text, false, now) catch |e| switch (e) {
+        const parsed = self.parseQuery(arena, q.text, false, now, true) catch |e| switch (e) {
             error.EmptyQuery => return &.{},
             else => return e,
         };
@@ -1095,7 +1105,7 @@ pub const SqliteIndex = struct {
                 .auto => null,
             },
         };
-        const first = self.parseQuery(arena, q.text, forced orelse false, now) catch |e| {
+        const first = self.parseQuery(arena, q.text, forced orelse false, now, false) catch |e| {
             // Conditions given as parameters can stand alone, without words to find.
             if (e == error.EmptyQuery and base_filters.len > 0) return self.runMatch(arena, q, base_filters, limit, "", null, false, false);
             return e;
@@ -1129,7 +1139,7 @@ pub const SqliteIndex = struct {
                 if (used_ms * 2 >= t.ms) return page;
                 budget = t.ms - @as(u32, @intCast(used_ms));
             }
-            if (self.parseQuery(arena, q.text, true, now)) |second| {
+            if (self.parseQuery(arena, q.text, true, now, false)) |second| {
                 if (second.fuzzy_applied) {
                     self.retry_budget_ms = budget;
                     defer self.retry_budget_ms = null;
@@ -1358,8 +1368,8 @@ pub const SqliteIndex = struct {
         return df * 100 > total * self.common_percent;
     }
 
-    fn parseQuery(self: *SqliteIndex, arena: Allocator, text: []const u8, fuzzy_words: bool, now: i64) search.Error!queryparse.Parsed {
-        return queryparse.parseWith(arena, text, .{ .fuzzy_words = fuzzy_words, .now = now, .lexicon = self.lexicon, .forms = if (self.word_forms and self.has_vocab) .{ .ctx = @constCast(self), .f = formsCb } else null, .common = if (self.common_percent > 0 and self.has_vocab) .{ .ctx = self, .isCommon = commonCb } else null, .expander = if (self.has_vocab) .{ .ctx = @constCast(self), .f = expandCb, .known = knownCb } else null }) catch |e| switch (e) {
+    fn parseQuery(self: *SqliteIndex, arena: Allocator, text: []const u8, fuzzy_words: bool, now: i64, chunks: bool) search.Error!queryparse.Parsed {
+        return queryparse.parseWith(arena, text, .{ .fuzzy_words = fuzzy_words, .chunks = chunks, .now = now, .lexicon = self.lexicon, .forms = if (self.word_forms and self.has_vocab) .{ .ctx = @constCast(self), .f = formsCb } else null, .common = if (self.common_percent > 0 and self.has_vocab) .{ .ctx = self, .isCommon = commonCb } else null, .expander = if (self.has_vocab) .{ .ctx = @constCast(self), .f = expandCb, .known = knownCb } else null }) catch |e| switch (e) {
             error.EmptyQuery => error.EmptyQuery,
             error.InvalidQuery => error.InvalidQuery,
             error.OutOfMemory => error.OutOfMemory,
@@ -1646,7 +1656,9 @@ pub const SqliteIndex = struct {
         // search that is also one of the page's tags counts `tag_boost` percent (off by default).
         var tag_expr: []const u8 = "";
         if (self.has_meta and text_mode and !self.unranked) {
-            if (self.hash_tags.len > 0) tag_expr = try tagFactor(arena, self.hash_tags, "3.0");
+            // Case law's one-line orders share their names with the decisions people look for.
+            tag_expr = try tagFactor(arena, &.{"one-line-order"}, "0.20");
+            if (self.hash_tags.len > 0) tag_expr = try std.fmt.allocPrint(arena, "{s}{s}", .{ tag_expr, try tagFactor(arena, self.hash_tags, "3.0") });
             if (self.tag_boost_percent > 0 and self.tag_words.len > 0) {
                 const weak = try std.fmt.allocPrint(arena, "{d}.{d:0>2}", .{ 1 + self.tag_boost_percent / 100, self.tag_boost_percent % 100 });
                 tag_expr = try std.fmt.allocPrint(arena, "{s}{s}", .{ tag_expr, try tagFactor(arena, self.tag_words, weak) });
@@ -1885,7 +1897,7 @@ pub const SearchPool = struct {
     }
 
     pub fn searcher(self: *SearchPool) search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = poolSearch, .info = poolInfo, .search_chunks = poolSearchChunks, .source_stats = poolSourceStats, .words = poolWords, .doc_freq = poolDocFreq, .export_page = poolExportPage } };
+        return .{ .ptr = self, .vtable = &.{ .search = poolSearch, .info = poolInfo, .visible = poolVisible, .search_chunks = poolSearchChunks, .source_stats = poolSourceStats, .words = poolWords, .doc_freq = poolDocFreq, .export_page = poolExportPage } };
     }
 
     pub fn imageSearcher(self: *SearchPool) search.ImageSearcher {
@@ -1953,6 +1965,19 @@ pub const SearchPool = struct {
         }
         unreachable;
     }
+    fn poolVisible(ptr: *anyopaque, arena: Allocator, id: doc.Id, safe: bool) search.Error!bool {
+        const self: *SearchPool = @ptrCast(@alignCast(ptr));
+        self.idle.waitUncancelable(self.io);
+        defer self.idle.post(self.io);
+        for (self.slots) |*slot| {
+            if (slot.busy.cmpxchgStrong(false, true, .acquire, .monotonic) == null) {
+                defer slot.busy.store(false, .release);
+                return SqliteIndex.visibleImpl(&slot.index, arena, id, safe);
+            }
+        }
+        unreachable;
+    }
+
     fn poolInfo(ptr: *anyopaque, arena: Allocator, id: doc.Id) search.Error!?search.Hit {
         const self: *SearchPool = @ptrCast(@alignCast(ptr));
         self.idle.waitUncancelable(self.io);
@@ -2706,6 +2731,14 @@ test "the safe-search list is applied only to searches that ask for it; the bloc
     try testing.expectEqual(@as(usize, 2), (try s.search(a, .{ .text = "raven" })).hits.len); // the ban applies; the safe list does not
     try testing.expectEqual(@as(usize, 1), (try s.search(a, .{ .text = "raven", .safe_search = true })).hits.len);
     try testing.expectEqualStrings("https://fine.example/c", (try s.search(a, .{ .text = "raven", .safe_search = true })).hits[0].url.?);
+    // Results that no search found (by meaning) are held to the same lists.
+    for (urls, [_]bool{ false, true, true }, [_]bool{ false, false, true }, 0..) |_, open_shown, safe_shown, i| {
+        var sid: [4]u8 = undefined;
+        const id = (doc.Document{ .connector = "web", .source_id = try std.fmt.bufPrint(&sid, "{d}", .{i}), .title = "t", .text = "" }).id();
+        try testing.expectEqual(open_shown, try s.visible(a, id, false));
+        try testing.expectEqual(safe_shown, try s.visible(a, id, true));
+    }
+    try testing.expect(!try s.visible(a, @splat(0), false));
     // A safe list alone (no blocklist) also works.
     var only_safe: domainlist.Lists = .{};
     _ = try only_safe.safe.add(a, "adult.example");

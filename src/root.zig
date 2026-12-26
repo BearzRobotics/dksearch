@@ -15,6 +15,7 @@ pub const langprefer = @import("langprefer.zig");
 pub const wordforms = @import("wordforms.zig");
 pub const image = @import("image.zig");
 pub const queryparse = @import("queryparse.zig");
+pub const citelink = @import("citelink.zig");
 pub const docmeta = @import("docmeta.zig");
 pub const originals = @import("originals.zig");
 pub const avmeta = @import("avmeta.zig");
@@ -35,11 +36,15 @@ pub const identity = @import("identity.zig");
 pub const fallback = @import("fallback.zig");
 pub const ollama = @import("ollama.zig");
 pub const answer = @import("answer.zig");
+pub const chats = @import("chats.zig");
 pub const vindex = @import("vindex.zig");
 pub const snippets = @import("snippets.zig");
 pub const similar = @import("similar.zig");
 pub const domainlist = @import("domainlist.zig");
 pub const safetags = @import("safetags.zig");
+pub const goodlaw = @import("goodlaw.zig");
+pub const jurisdiction = @import("jurisdiction.zig");
+pub const legaldl = @import("legaldl.zig");
 pub const listfetch = @import("listfetch.zig");
 pub const safesearch = @import("safesearch.zig");
 pub const embedjob = @import("embedjob.zig");
@@ -86,6 +91,7 @@ test {
     _ = evaluate;
     _ = image;
     _ = queryparse;
+    _ = citelink;
     _ = docmeta;
     _ = originals;
     _ = avmeta;
@@ -112,6 +118,9 @@ test {
     _ = domainlist;
     _ = safetags;
     _ = listfetch;
+    _ = jurisdiction;
+    _ = legaldl;
+    _ = goodlaw;
     _ = safesearch;
     _ = embedjob;
     _ = imagerelay;
@@ -141,6 +150,8 @@ test {
     _ = jobs;
     _ = connectors.zim;
     _ = connectors.dump;
+    _ = connectors.caselaw;
+    _ = connectors.statutes;
     if (connectors.have_wikipedia) _ = connectors.wikipedia;
     if (connectors.have_feeds) _ = connectors.feeds;
     _ = @import("htmltext.zig");
@@ -158,3 +169,6 @@ test "the vendored xml-zig library is available" {
     defer doc.deinit();
     try std.testing.expectEqualStrings("1", doc.root.child("b").?.attr("x").?);
 }
+
+/// A local HTTP server for tests of code outside this module that talks to a model server.
+pub const nettest = @import("connectors/nettest.zig");

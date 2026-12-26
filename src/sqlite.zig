@@ -33,6 +33,9 @@ const transient: c.sqlite3_destructor_type = (extern union {
     destructor: c.sqlite3_destructor_type,
 }{ .bits = std.math.maxInt(usize) }).destructor;
 
+/// How long a statement waits for another process's lock before it fails.
+pub const busy_timeout_ms = 5000;
+
 /// Opens (creating if needed) a read-write database.
 pub fn open(path: [:0]const u8) Error!*c.sqlite3 {
     var db: ?*c.sqlite3 = null;
@@ -41,6 +44,7 @@ pub fn open(path: [:0]const u8) Error!*c.sqlite3 {
         if (db) |d| _ = c.sqlite3_close(d);
         return mapRc(rc);
     }
+    _ = c.sqlite3_busy_timeout(db.?, busy_timeout_ms);
     return db.?;
 }
 
@@ -52,6 +56,7 @@ pub fn openReadOnly(path: [:0]const u8) Error!*c.sqlite3 {
         if (db) |d| _ = c.sqlite3_close(d);
         return mapRc(rc);
     }
+    _ = c.sqlite3_busy_timeout(db.?, busy_timeout_ms);
     return db.?;
 }
 
@@ -223,7 +228,7 @@ fn openMemory() !*c.sqlite3 {
 }
 
 test "vendored SQLite is the pinned version" {
-    try testing.expectEqualStrings("3.54.1", std.mem.span(c.sqlite3_libversion()));
+    try testing.expectEqualStrings("3.55.0", std.mem.span(c.sqlite3_libversion()));
 }
 
 test "FTS5 is compiled in; extension loading is not" {

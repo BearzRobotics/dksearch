@@ -291,6 +291,9 @@ pub const Searcher = struct {
         search: *const fn (ptr: *anyopaque, arena: Allocator, q: Query) Error!Page,
         /// What the index knows about one document (null if it is not there). Optional.
         info: ?*const fn (ptr: *anyopaque, arena: Allocator, id: doc.Id) Error!?Hit = null,
+        /// Whether a search with this safe-search choice may show the document (false if it is not there). For results
+        /// that are not found by a search, such as those found by meaning alone. Optional.
+        visible: ?*const fn (ptr: *anyopaque, arena: Allocator, id: doc.Id, safe: bool) Error!bool = null,
         /// The best passages of large documents, from the chunk index (see `ChunkHit`). Optional.
         search_chunks: ?*const fn (ptr: *anyopaque, arena: Allocator, q: Query, limit: u32) Error![]const ChunkHit = null,
         /// How many documents each source has and when the last one was added. Optional.
@@ -339,6 +342,12 @@ pub const Searcher = struct {
     pub fn info(self: Searcher, arena: Allocator, id: doc.Id) Error!?Hit {
         const f = self.vtable.info orelse return null;
         return f(self.ptr, arena, id);
+    }
+
+    /// See `VTable.visible`. A searcher that cannot say shows nothing under safe search.
+    pub fn visible(self: Searcher, arena: Allocator, id: doc.Id, safe: bool) Error!bool {
+        const f = self.vtable.visible orelse return !safe;
+        return f(self.ptr, arena, id, safe);
     }
 
     pub fn search(self: Searcher, arena: Allocator, q: Query) Error!Page {

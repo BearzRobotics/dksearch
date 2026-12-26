@@ -19,6 +19,8 @@ pub const Route = struct {
     content_type: []const u8 = "text/html; charset=utf-8",
     body: []const u8 = "",
     location: ?[]const u8 = null,
+    /// Answer a `Range: bytes=N-` request with 206 and the rest of the body.
+    ranges: bool = false,
     /// Stall this long before answering (to test the deadline).
     stall_ms: i64 = 0,
     /// Sent as `ETag`; a request with the same `If-None-Match` is answered 304 without a body.
@@ -122,8 +124,10 @@ pub const TestServer = struct {
         const path = parts.next() orelse return;
         var agent: []const u8 = "";
         var if_none_match: ?[]const u8 = null;
+        var from: usize = 0;
         while (lines.next()) |l| {
             if (std.ascii.startsWithIgnoreCase(l, "user-agent:")) agent = std.mem.trim(u8, l[11..], " ");
+            if (std.ascii.startsWithIgnoreCase(l, "range: bytes=")) from = std.fmt.parseInt(usize, std.mem.trim(u8, l["range: bytes=".len..], " -"), 10) catch 0;
             if (std.ascii.startsWithIgnoreCase(l, "if-none-match:")) if_none_match = std.mem.trim(u8, l["if-none-match:".len..], " ");
         }
         {
@@ -146,8 +150,9 @@ pub const TestServer = struct {
             return;
         };
         const refused = rt.refuse_first > 0 and s.count(path) <= rt.refuse_first;
-        const status: u16 = if (refused) 429 else rt.status;
-        const body: []const u8 = if (refused) "" else rt.body;
+        const partial = rt.ranges and from > 0 and from < rt.body.len;
+        const status: u16 = if (refused) 429 else if (partial) 206 else rt.status;
+        const body: []const u8 = if (refused) "" else if (partial) rt.body[from..] else rt.body;
         try w.interface.print("HTTP/1.1 {d} X\r\ncontent-type: {s}\r\ncontent-length: {d}\r\nconnection: close\r\n", .{ status, rt.content_type, body.len });
         if (refused) if (rt.retry_after) |ra| try w.interface.print("retry-after: {s}\r\n", .{ra});
         if (rt.etag) |tag| try w.interface.print("etag: {s}\r\n", .{tag});

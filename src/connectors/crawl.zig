@@ -21,6 +21,8 @@
 //! converter as feed entries.
 
 const std = @import("std");
+const officetext = @import("../officetext.zig");
+const ziparchive = @import("../ziparchive.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const http = std.http;
@@ -47,6 +49,9 @@ pub const min_delay_ms: u32 = 100;
 pub const max_delay_ms: u32 = 3_600_000;
 pub const default_max_page_bytes: u32 = 2 * 1024 * 1024;
 pub const hard_max_page_bytes: u32 = 32 * 1024 * 1024;
+/// The same for a PDF or office file, where those are read (`pdf_text`, `office`).
+pub const default_max_document_bytes: u32 = 16 * 1024 * 1024;
+pub const hard_max_document_bytes: u32 = 64 * 1024 * 1024;
 pub const default_max_depth: u32 = 3;
 pub const hard_max_depth: u32 = 10;
 pub const default_max_pages: u32 = 1000;
@@ -94,7 +99,7 @@ const max_mediawiki_calls = 200;
 const feed_cap = 100;
 const accept_robots = "text/plain";
 
-const allowed_options = [_][]const u8{ "user_agent", "seeds_file", "delay_ms", "max_page_bytes", "max_depth", "max_pages", "follow_external", "allow_private_addresses", "max_hosts", "max_pages_per_host", "timeout_seconds", "ca_bundle", "language", "workers", "window", "validators_file", "tor_socks", "i2p_proxy", "hidden_links", "allow_unbanned_onions", "seeds_sections", "seeds_skip", "recrawl_adaptive", "recrawl_min_hours", "recrawl_max_days", "index_images", "max_images_per_page", "report_file", "robots_sitemaps", "use_feeds", "mediawiki", "mediawiki_max_pages", "render_command", "render_args", "render_hosts", "render_timeout_seconds", "render_max_pages", "watch_seeds" };
+const allowed_options = [_][]const u8{ "user_agent", "seeds_file", "delay_ms", "max_page_bytes", "max_depth", "max_pages", "follow_external", "allow_private_addresses", "max_hosts", "max_pages_per_host", "timeout_seconds", "ca_bundle", "language", "workers", "window", "validators_file", "tor_socks", "i2p_proxy", "hidden_links", "allow_unbanned_onions", "seeds_sections", "seeds_skip", "recrawl_adaptive", "recrawl_min_hours", "recrawl_max_days", "index_images", "max_images_per_page", "report_file", "robots_sitemaps", "use_feeds", "mediawiki", "mediawiki_max_pages", "render_command", "render_args", "render_hosts", "render_timeout_seconds", "render_max_pages", "watch_seeds", "office", "pdf_text", "max_document_bytes" };
 
 // ------------------------------------------------------------ validation
 
@@ -195,6 +200,9 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
     try boolOption(source, "allow_unbanned_onions", diag);
     try boolOption(source, "recrawl_adaptive", diag);
     try boolOption(source, "index_images", diag);
+    try boolOption(source, "office", diag);
+    try boolOption(source, "pdf_text", diag);
+    try intOption(source, "max_document_bytes", 1, hard_max_document_bytes, diag);
     try boolOption(source, "robots_sitemaps", diag);
     try boolOption(source, "use_feeds", diag);
     try boolOption(source, "mediawiki", diag);
@@ -277,6 +285,11 @@ pub const CrawlConnector = struct {
     /// Record the pictures of each stored page as small documents (address, alt text, page), not the pictures themselves
     /// (`index_images`); at most `max_images_per_page` of each page.
     index_images: bool,
+    /// Read `.docx`, `.odt` and `.epub` files found on a site (`office = true`).
+    office: bool = false,
+    /// Read PDF files with the external `pdftotext` program (`pdf_text = true`).
+    pdf_text: bool = false,
+    max_document_bytes: u32 = default_max_document_bytes,
     max_images_per_page: u32,
     recrawl_adaptive: bool,
     recrawl_min_s: u32,
@@ -369,6 +382,9 @@ pub const CrawlConnector = struct {
             .i2p = if (source.optionString("i2p_proxy")) |v| hidden.parseProxy(v) else null,
             .hidden_links = source.optionBool("hidden_links") orelse false,
             .index_images = source.optionBool("index_images") orelse false,
+            .office = source.optionBool("office") orelse false,
+            .pdf_text = source.optionBool("pdf_text") orelse false,
+            .max_document_bytes = @intCast(source.optionInt("max_document_bytes") orelse default_max_document_bytes),
             .max_images_per_page = @intCast(source.optionInt("max_images_per_page") orelse 12),
             .recrawl_adaptive = source.optionBool("recrawl_adaptive") orelse false,
             .recrawl_min_s = @intCast((source.optionInt("recrawl_min_hours") orelse 6) * 3600),
@@ -376,6 +392,28 @@ pub const CrawlConnector = struct {
             .seeds_sections = if (source.optionString("seeds_sections")) |v| try gpa.dupe(u8, v) else null,
             .seeds_skip = if (source.optionString("seeds_skip")) |v| try gpa.dupe(u8, v) else null,
         };
+    }
+
+    /// The kind of file a response of this media type is, if this source reads that kind.
+    fn documentKind(self: *const CrawlConnector, media: []const u8) ?FileKind {
+        if (self.pdf_text and std.mem.eql(u8, media, "application/pdf")) return .pdf;
+        if (self.office) for (std.enums.values(officetext.Kind)) |k| {
+            if (std.mem.eql(u8, media, k.contentType())) return .{ .office = k };
+        };
+        return null;
+    }
+
+    /// The kind of file an address names by its ending, if this source reads that kind.
+    fn documentAt(self: *const CrawlConnector, address: []const u8) ?FileKind {
+        const path = address[0 .. std.mem.indexOfAny(u8, address, "?#") orelse address.len];
+        if (self.pdf_text and std.ascii.endsWithIgnoreCase(path, ".pdf")) return .pdf;
+        if (self.office) if (officetext.kindOf(path)) |k| return .{ .office = k };
+        return null;
+    }
+
+    /// Whether a link is not worth asking for: a kind of file this source does not read.
+    fn skipsPath(self: *const CrawlConnector, path: std.Uri.Component) bool {
+        return looksBinary(path) and self.documentAt(componentText(path)) == null;
     }
 
     /// How to reach `host`: directly, through the configured Tor or I2P proxy for a name of those networks, or null
@@ -420,6 +458,11 @@ pub const CrawlConnector = struct {
         const self: *CrawlConnector = @ptrCast(@alignCast(ptr));
         var run_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer run_arena.deinit();
+
+        if (self.pdf_text and !files.pdftotextWorks(self.gpa, self.io)) {
+            std.debug.print("crawl source \"{s}\": pdf_text = true needs the pdftotext program (on Ubuntu: sudo apt install poppler-utils), and it could not be run\n", .{self.name});
+            return error.SourceFailed;
+        }
 
         const seeds = self.readSeeds(run_arena.allocator()) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -895,6 +938,8 @@ const Url = struct {
 /// host points into `text`; it is lowercased by `hostKey` where compared.
 fn parseUrl(text: []const u8) ?Url {
     if (text.len > 4096) return null;
+    // A line break in a link would be written into the request as more headers, or a second request.
+    for (text) |ch| if (std.ascii.isControl(ch)) return null;
     const uri = std.Uri.parse(text) catch return null;
     const https = std.ascii.eqlIgnoreCase(uri.scheme, "https");
     if (!https and !std.ascii.eqlIgnoreCase(uri.scheme, "http")) return null;
@@ -1370,13 +1415,23 @@ const Run = struct {
     /// `listed` is true for a page the administrator named (a seed or a sitemap
     /// entry): such a site is always allowed; `max_hosts` bounds only sites
     /// reached by following links and redirects.
-    fn hostFor(self: *Run, u: Url, listed: bool) error{ OutOfMemory, Canceled, TooManyHosts }!*Host {
+    fn hostFor(self: *Run, u: Url, listed: bool, foreign: bool) error{ OutOfMemory, Canceled, TooManyHosts, PrivateAddress }!*Host {
         const io = self.conn.io;
         const origin = try originOf(self.arena, u);
         self.sh.mutex.lockUncancelable(io);
         if (self.sh.hosts.get(origin)) |h| {
             self.sh.mutex.unlock(io);
             return h; // its rules are ready once its lock can be taken (see `Host.lock`)
+        }
+        // Before anything is sent there, robots.txt included: a site nobody listed must not be in the private network.
+        if (foreign) {
+            self.sh.mutex.unlock(io);
+            if (resolvesToPrivate(io, u.host)) return error.PrivateAddress;
+            self.sh.mutex.lockUncancelable(io);
+            if (self.sh.hosts.get(origin)) |h| {
+                self.sh.mutex.unlock(io);
+                return h;
+            }
         }
         if (!listed and self.sh.hosts.count() >= self.conn.max_hosts) {
             self.sh.mutex.unlock(io);
@@ -1467,7 +1522,10 @@ const Run = struct {
             const u = parseUrl(url) orelse return self.skip(.limit);
             // A banned site is not contacted at all (not even for its robots.txt), seed or link.
             if (domainlist.global) |l| if (l.blocked.matches(u.host)) return self.skip(.banned);
-            const host = self.hostFor(u, listed and hops == 0) catch |e| switch (e) {
+            const foreign = !self.conn.allow_private and !sameSite(u.host, site_host) and
+                if (self.conn.routeFor(u.host)) |route| route == .direct else false;
+            const host = self.hostFor(u, listed and hops == 0, foreign) catch |e| switch (e) {
+                error.PrivateAddress => return self.skip(.limit),
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Canceled => return .stopped,
                 error.TooManyHosts => return self.skip(.limit),
@@ -1788,7 +1846,7 @@ const Run = struct {
             _ = self.sh.not_due.fetchAdd(1, .monotonic);
             return .skipped;
         };
-        const got = switch (try self.get(a, t.url, t.site, accept_pages, self.conn.max_page_bytes, t.root, cond)) {
+        const got = switch (try self.get(a, t.url, t.site, accept_pages, if (self.conn.documentAt(t.url) != null) self.conn.max_document_bytes else self.conn.max_page_bytes, t.root, cond)) {
             .stopped => return .stopped,
             .skipped => return .skipped,
             .unchanged => {
@@ -1827,7 +1885,7 @@ const Run = struct {
                 continue;
             }
             const tu = parseUrl(target) orelse continue;
-            if (!self.mayVisit(t.site, tu.host) or looksBinary(tu.uri.path)) continue;
+            if (!self.mayVisit(t.site, tu.host) or self.conn.skipsPath(tu.uri.path)) continue;
             const keep = (try self.firstVisit(target)) orelse continue;
             try out.append(gpa, .{ .url = keep, .depth = t.depth + 1, .seed = t.seed, .site = t.site });
         }
@@ -1843,7 +1901,7 @@ const Run = struct {
     /// fetching as pages (robots.txt, delay, backoff): a wiki that does not allow its API to crawlers is left to its links.
     fn mediawikiPages(self: *Run, a: Allocator, t: CrawlConnector.Task, page_url: []const u8, edit_uri: ?[]const u8, out: *std.ArrayList(CrawlConnector.Task)) error{OutOfMemory}!void {
         const u = parseUrl(page_url) orelse return;
-        const host = self.hostFor(u, true) catch return;
+        const host = self.hostFor(u, true, false) catch return;
         if (host.mediawiki_done.swap(true, .acq_rel)) return;
         const origin = try originOf(a, u);
         const hint: ?[]const u8 = if (edit_uri) |e| try mediawiki.apiFromEditUri(a, page_url, e) else null;
@@ -1909,7 +1967,7 @@ const Run = struct {
     /// site: they join the next level as pages at the depth limit. A feed on another site is not read.
     fn feedPages(self: *Run, a: Allocator, t: CrawlConnector.Task, page_url: []const u8, feeds: []const []const u8, out: *std.ArrayList(CrawlConnector.Task)) error{OutOfMemory}!void {
         const u = parseUrl(page_url) orelse return;
-        const host = self.hostFor(u, true) catch return;
+        const host = self.hostFor(u, true, false) catch return;
         if (host.feeds_done.swap(true, .acq_rel)) return;
         var chosen: ?[]const u8 = null;
         for (feeds) |f| {
@@ -1937,7 +1995,7 @@ const Run = struct {
                 continue;
             }
             const tu = parseUrl(target) orelse continue;
-            if (!sameSite(tu.host, t.site) or looksBinary(tu.uri.path)) continue;
+            if (!sameSite(tu.host, t.site) or self.conn.skipsPath(tu.uri.path)) continue;
             const keep = (try self.firstVisit(target)) orelse continue;
             try out.append(self.conn.gpa, .{ .url = keep, .depth = self.conn.max_depth, .seed = t.seed, .site = t.site });
         }
@@ -1947,7 +2005,7 @@ const Run = struct {
     /// as pages at the depth limit (fetched, their links not followed).
     fn robotsSitemaps(self: *Run, a: Allocator, t: CrawlConnector.Task, page_url: []const u8, out: *std.ArrayList(CrawlConnector.Task)) error{OutOfMemory}!void {
         const u = parseUrl(page_url) orelse return;
-        const host = self.hostFor(u, true) catch return;
+        const host = self.hostFor(u, true, false) catch return;
         if (host.sitemaps_done.swap(true, .acq_rel)) return;
         var pages: std.ArrayList([]const u8) = .empty;
         var n_files: u32 = 0;
@@ -2068,10 +2126,47 @@ const Run = struct {
         return true;
     }
 
+    /// A PDF or office file: its text, under its own title or else its file name. It has no links to follow.
+    fn storeFile(self: *Run, a: Allocator, url: []const u8, body: []const u8, file_kind: FileKind) error{OutOfMemory}!Stored {
+        const found = (try fileText(a, self.conn, body, file_kind)) orelse return .{ .result = self.reject(.no_text) };
+        const u = parseUrl(url).?;
+        const path = componentText(u.uri.path);
+        const name = path[if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| i + 1 else 0..];
+        const d: doc.Document = .{
+            .connector = self.conn.name,
+            .source_id = url,
+            .canonical_url = url,
+            .source_dataset = u.host,
+            // A download's address is often a code, so the first line of its text is a better name than that.
+            .title = found.title orelse firstLine(found.text) orelse if (name.len > 0 and std.unicode.utf8ValidateSlice(name)) name else null,
+            .text = found.text,
+            .author = found.author,
+            .language = self.conn.language orelse found.language orelse langprefer.languageOfText(found.text),
+            .content_type = switch (file_kind) {
+                .pdf => "application/pdf",
+                .office => |k| k.contentType(),
+            },
+            .rights = .{
+                .attribution = try std.fmt.allocPrint(a, "Fetched from {s}", .{u.host}),
+                .access_notes = "Page content belongs to its publisher; check its terms before reuse.",
+                .redistribution = .unknown,
+            },
+        };
+        self.sink.submit(d) catch |e| switch (e) {
+            error.Rejected => return .{ .result = .skipped },
+            error.Stopped => return .{ .result = .stopped },
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        _ = self.control.submitted.fetchAdd(1, .monotonic);
+        _ = self.sh.stored.fetchAdd(1, .monotonic);
+        return .{ .result = .stored };
+    }
+
     const Stored = struct { result: Result, links: []const []const u8 = &.{}, feeds: []const []const u8 = &.{}, generator: ?[]const u8 = null, edit_uri: ?[]const u8 = null };
 
     fn store(self: *Run, a: Allocator, url: []const u8, got: fetch.Response) error{OutOfMemory}!Stored {
         const ct = parseContentType(got.content_type);
+        if (self.conn.documentKind(ct.media)) |file_kind| return self.storeFile(a, url, got.body, file_kind);
         const is_html = ct.media.len == 0 or std.mem.eql(u8, ct.media, "text/html") or std.mem.eql(u8, ct.media, "application/xhtml+xml");
         if (!is_html and !std.mem.eql(u8, ct.media, "text/plain")) return .{ .result = self.reject(.wrong_type) };
 
@@ -2192,6 +2287,74 @@ const SitemapHandler = struct {
 };
 
 /// Links to files that are not pages are not worth a request.
+/// The first line of `text` that reads as a heading: 4 to 120 bytes with a few letters in it.
+fn firstLine(text: []const u8) ?[]const u8 {
+    var lines = std.mem.tokenizeAny(u8, text, "\r\n\x0c");
+    var looked: u32 = 0;
+    while (lines.next()) |raw| : (looked += 1) {
+        if (looked >= 5) break;
+        const line = std.mem.trim(u8, raw, " \t#*_");
+        if (line.len < 4 or line.len > 120) continue;
+        var letters: u32 = 0;
+        for (line) |c| if (std.ascii.isAlphabetic(c) or c >= 0x80) {
+            letters += 1;
+        };
+        if (letters >= 4) return line;
+    }
+    return null;
+}
+
+const FileKind = union(enum) { pdf, office: officetext.Kind };
+
+const FileText = struct { text: []const u8, title: ?[]const u8 = null, author: ?[]const u8 = null, language: ?[]const u8 = null };
+
+/// The text of a fetched PDF or office file, or null when there is none to be had (damaged, encrypted, scanned).
+/// Both readers want a file, so the body is written to a private temporary one and removed again.
+fn fileText(a: Allocator, conn: *CrawlConnector, body: []const u8, file_kind: FileKind) error{OutOfMemory}!?FileText {
+    const io = conn.io;
+    var random: [16]u8 = undefined;
+    io.random(&random);
+    const temp = try std.fmt.allocPrint(a, "/tmp/dksearch-fetched-{x}", .{&random});
+    const cwd = Io.Dir.cwd();
+    var file = cwd.createFile(io, temp, .{ .exclusive = true, .read = true, .permissions = .fromMode(0o600) }) catch return null;
+    defer cwd.deleteFile(io, temp) catch {};
+    defer file.close(io);
+    file.writeStreamingAll(io, body) catch return null;
+    const most = conn.max_document_bytes;
+    var out: FileText = switch (file_kind) {
+        .pdf => blk: {
+            const r = std.process.run(a, io, .{
+                .argv = &.{ "pdftotext", "-enc", "UTF-8", "-layout", "-q", temp, "-" },
+                .stdout_limit = .limited(most),
+                .stderr_limit = .limited(64 * 1024),
+                .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },
+            }) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => null,
+            };
+            if (!r.term.success()) return null;
+            break :blk .{ .text = std.mem.trim(u8, r.stdout, " \t\r\n\x0c") };
+        },
+        .office => |k| blk: {
+            var archive: ziparchive.Archive = undefined;
+            archive.open(a, io, file) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => null,
+            };
+            const got = officetext.extract(a, &archive, k, most) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => null,
+            };
+            break :blk .{ .text = got.text, .title = got.title, .author = got.author, .language = got.language };
+        },
+    };
+    if (out.text.len == 0 or !std.unicode.utf8ValidateSlice(out.text)) return null;
+    if (out.title) |t| if (!std.unicode.utf8ValidateSlice(t)) {
+        out.title = null;
+    };
+    return out;
+}
+
 fn looksBinary(path: std.Uri.Component) bool {
     const text = componentText(path);
     const dot = std.mem.lastIndexOfScalar(u8, text, '.') orelse return false;
@@ -3821,4 +3984,60 @@ test "distinctSites counts the sites among the pages taken next, so a tail of on
     for (&wide, 0..) |*t, i| t.* = .{ .url = "https://x/", .depth = 1, .seed = 0, .site = hosts[i % 3] };
     try testing.expectEqual(@as(usize, 3), CrawlConnector.distinctSites(&wide));
     try testing.expectEqual(@as(usize, 0), CrawlConnector.distinctSites(&.{}));
+}
+
+test "a link with a line break in it is not an address" {
+    try testing.expect(parseUrl("http://example.org/a\r\nHost: other") == null);
+    try testing.expect(parseUrl("http://example.org/a\n") == null);
+    try testing.expect(parseUrl("http://example.org/a") != null);
+}
+
+test "office files and PDFs found by a crawl are read when asked for" {
+    var srv: nettest.TestServer = undefined;
+    try srv.start(&.{
+        .{ .path = "/robots.txt", .content_type = "text/plain", .body = "User-agent: *\nAllow: /\n" },
+        .{ .path = "/a", .body = "<p>index <a href=\"/minutes.docx\">minutes</a> <a href=\"/bad.docx\">bad</a></p>" },
+        .{ .path = "/minutes.docx", .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = @embedFile("../testdata/office/sample.docx") },
+        .{ .path = "/bad.docx", .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = "not a zip" },
+    });
+    defer srv.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ub: [96]u8 = undefined;
+    for ([_]bool{ false, true }) |office| {
+        var conn = try testConnector(&tmp, srv.url(&ub, "/a"), "dksearch-test/1.0 (+https://example.org/bot)");
+        defer conn.deinit();
+        conn.max_depth = 1;
+        conn.office = office;
+        var got: Collect = .{};
+        defer got.deinit();
+        var ctl: api.Control = .{};
+        _ = try conn.connector().run(got.sink(), &ctl, null);
+        try testing.expectEqual(@as(usize, if (office) 2 else 1), got.ids.items.len);
+        if (office) try testing.expect(got.texts.items[1].len > 0);
+    }
+}
+
+test "a fetched PDF is read with pdftotext, and a damaged one is left out" {
+    if (!files.pdftotextWorks(testing.allocator, testing.io)) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var conn = try testConnector(&tmp, "http://127.0.0.1:1/", "dksearch-test/1.0 (+https://example.org/bot)");
+    defer conn.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    // The smallest PDF with a line of text; pdftotext rebuilds the table of offsets it leaves out.
+    const stream = "BT /F1 12 Tf 20 100 Td (Parking permits) Tj ET";
+    const pdf = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n" ++
+        std.fmt.comptimePrint("4 0 obj<</Length {d}>>stream\n{s}\nendstream endobj\n", .{ stream.len, stream }) ++
+        "5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+    const got = (try fileText(a, &conn, pdf, .pdf)).?;
+    try testing.expectEqualStrings("Parking permits", got.text);
+    try testing.expect((try fileText(a, &conn, "%PDF-1.4 nothing", .pdf)) == null);
+}
+
+test "a PDF without a title is named by its first real line" {
+    try testing.expectEqualStrings("A Juror's Handbook", firstLine("\x0c  3\n\n   A Juror's Handbook   \nPage one.").?);
+    try testing.expect(firstLine("1\n2\n3\n4\n5\nToo late to count") == null);
 }

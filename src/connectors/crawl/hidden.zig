@@ -120,7 +120,7 @@ pub fn run(io: Io, arena: Allocator, req: fetch.Request, via: Via) fetch.Failure
             const semi = std.mem.indexOfScalar(u8, size_line, ';') orelse size_line.len;
             const size = std.fmt.parseInt(usize, std.mem.trim(u8, size_line[0..semi], " "), 16) catch return error.BadResponse;
             if (size == 0) break;
-            if (body.items.len + size > req.max_body_bytes) return error.TooLarge;
+            if (size > req.max_body_bytes - body.items.len) return error.TooLarge;
             const at = body.items.len;
             body.resize(arena, at + size) catch return error.OutOfMemory;
             r.readSliceAll(body.items[at..]) catch return error.Network;

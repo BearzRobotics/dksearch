@@ -60,6 +60,8 @@ Standing rules that shape every item: the core stays lexical and works with no A
 
 ## Then
 
+- **Two-factor sign-in (optional, off by default):** a six-digit code for the owner login and the admin password, using `deatil/zig-totp` to make and check codes. API keys are unchanged. dksearch writes the rest: backup codes, refusing a code already used, a command on the server to turn it off when a phone is lost. As read on 2026-12-26, the library's `generate` makes the secret from a fixed seed unless one is passed, and it does not compare codes in constant time: make the secret from the system's secure random source, and report both to the author (the first privately if possible).
+- **Sign-in with an organisation's account (OpenID Connect, optional, off by default):** dksearch as the client only, using `pedronaugusto/clearance` with its libraries (`aegis`, `strand`, `cloak`, `uplink`) vendored at pinned versions; bugs are reported upstream. The admin decides which users or groups see which collections; anyone not mapped sees what an anonymous visitor sees. Not yet built or audited; it is young (0.x), so check it again before starting.
 - **Management:** saved searches and opt-in statistics (no query logging by default).
 - **Playing media in the browser:** an embedded player in the viewer, with HTTP range requests and streaming for original files (today an original is sent whole, up to 64 MiB), and a start time taken from the result.
 - **Speech-to-text (opt-in):** transcribe spoken-word audio and video with an external program (whisper.cpp or faster-whisper), producing timestamped chunks so a result can start playback at the right moment. Off by default; slow on a CPU, so tried on a sample first.

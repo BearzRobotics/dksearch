@@ -56,6 +56,7 @@ const Work = struct {
             return;
         };
         defer self.d.gpa.free(text);
+        if (std.mem.startsWith(u8, text, doc.book_picture_marker)) return;
         const t = self.d.settings.documentText(a, rec.meta.title, text) catch return error.OutOfMemory;
         if (std.mem.trim(u8, t, " \t\r\n").len == 0) return;
         self.ids.append(a, rec.id) catch return error.OutOfMemory;

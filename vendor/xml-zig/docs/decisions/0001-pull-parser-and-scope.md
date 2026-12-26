@@ -25,7 +25,7 @@ all of them, as `toml-zig` and `regex-zig` do for their formats.
    subsets are never fetched, and nothing is validated. This removes the whole family of
    entity-expansion ("billion laughs") and external-entity attacks instead of limiting them, and
    it costs the documents that rely on declared entities. Wikipedia dumps, `docx`, `odt`, RSS and Atom do not.
-4. **UTF-8 inside, UTF-8, UTF-16 and ISO-8859-1 outside.** The parser works on UTF-8 bytes. UTF-16 and
+4. **UTF-8 inside, UTF-8, UTF-16 and ISO-8859-1 outside** (windows-1252 added in 0.3.0, decision 0002). The parser works on UTF-8 bytes. UTF-16 and
    ISO-8859-1 documents are converted as they are read (a small decoder behind `peek`/`take`, detected from the
    byte order mark, the first bytes, or the declaration), so the parser itself does not change. Other
    encodings are refused with a clear error rather than mishandled.
@@ -34,9 +34,9 @@ all of them, as `toml-zig` and `regex-zig` do for their formats.
 
 ## Consequences
 
-- The reader is a single file of under 800 lines (tests included) and has no state beyond the current token and the open-element stack.
-- Speed is close to Expat's on a 100 MB sample (see `ai/SPEC.md`), measured, not assumed.
-- Conformance is checked against cases written from the specification; the W3C suite has not been run.
+- The reader is a single file and has no state beyond the current token and the open elements (their names and namespace declarations).
+- Speed was close to Expat's on a 100 MB sample of a Wikipedia dump when 0.1.0 was measured (see `ai/SPEC.md`); the comparison has not been repeated for later versions.
+- Conformance is checked against cases written from the specification and, since 0.1.0, the W3C suite (see `ai/SPEC.md`).
 
 ## References
 

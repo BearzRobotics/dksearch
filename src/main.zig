@@ -199,6 +199,7 @@ fn run(init: std.process.Init) u8 {
 
     if (eq(first, "api-key")) return apiKeyCmd(io, gpa, &args);
     if (eq(first, "models")) return modelsCmd(io, gpa, &args);
+    if (eq(first, "download")) return downloadCmd(io, gpa, &args);
     if (eq(first, "fetch-banlist")) return fetchBanlistCmd(io, gpa, &args);
     if (eq(first, "find-image")) return findImageCmd(io, gpa, &args);
     if (eq(first, "export")) return exportCmd(io, gpa, &args);
@@ -824,6 +825,85 @@ fn exportCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
     return exit_ok;
 }
 
+/// `dksearch download [NAME --dir DIR]`: public legal collections, from their publishers. Without `--yes` it only
+/// says what it would fetch.
+fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var name: ?[]const u8 = null;
+    var dir: ?[]const u8 = null;
+    var reporters: std.ArrayList([]const u8) = .empty;
+    var max_files: usize = std.math.maxInt(usize);
+    var yes = false;
+    while (args.next()) |a| {
+        if (eq(a, "--dir")) {
+            dir = args.next() orelse return usageError(io, "--dir needs a FOLDER");
+        } else if (eq(a, "--reporter")) {
+            const slug = args.next() orelse return usageError(io, "--reporter needs a NAME, such as mich-app");
+            if (!dk.legaldl.validReporter(slug)) return usageError(io, "a reporter is named like its folder at static.case.law: us, mich, mich-app");
+            reporters.append(arena, slug) catch return exit_failure;
+        } else if (eq(a, "--max-files")) {
+            max_files = std.fmt.parseInt(usize, args.next() orelse "", 10) catch return usageError(io, "--max-files needs a number");
+        } else if (eq(a, "--yes") or eq(a, "-y")) {
+            yes = true;
+        } else if (name == null and !std.mem.startsWith(u8, a, "-")) {
+            name = a;
+        } else {
+            err(io, "unknown option for download: {s}", .{a});
+            return exit_usage;
+        }
+    }
+    const wanted = name orelse {
+        for (dk.legaldl.collections) |c| out(io, "{s}\n    {s}\n    From: {s}\n    Terms: {s}\n\n", .{ c.name, c.title, c.publisher, c.licence });
+        out(io, "Fetch one with: dksearch download NAME --dir FOLDER\n", .{});
+        return exit_ok;
+    };
+    const collection = dk.legaldl.find(wanted) orelse {
+        err(io, "there is no collection named {s} (run `dksearch download` for the list)", .{wanted});
+        return exit_usage;
+    };
+    const base = dir orelse return usageError(io, "download needs --dir FOLDER");
+    if (eq(collection.name, "caselaw") and reporters.items.len == 0) return usageError(io, "case law is large: name the reporters, such as --reporter mich --reporter mich-app");
+    const folder = std.fmt.allocPrint(arena, "{s}/{s}", .{ base, collection.folder }) catch return exit_failure;
+    const items = dk.legaldl.list(gpa, io, arena, collection, collection.listing, reporters.items, .{}) catch |e| {
+        err(io, "could not list {s}: {t}", .{ collection.listing, e });
+        return exit_failure;
+    };
+    if (items.len == 0) {
+        err(io, "nothing to fetch was found at {s} (the publisher may have changed the page)", .{collection.listing});
+        return exit_failure;
+    }
+    const count = @min(items.len, max_files);
+    out(io, "{s}\nFrom: {s}\nTerms: {s}\n{d} file(s) into {s}\n", .{ collection.title, collection.publisher, collection.licence, count, folder });
+    if (!yes) {
+        for (items[0..@min(count, 10)]) |item| out(io, "    {s}\n", .{item.url});
+        if (count > 10) out(io, "    and {d} more\n", .{count - 10});
+        out(io, "Nothing was fetched. Run it again with --yes to fetch.\n", .{});
+        return exit_ok;
+    }
+    var failed: usize = 0;
+    var control: dk.connector.Control = .{};
+    for (items[0..count], 1..) |item, n| {
+        var each = std.heap.ArenaAllocator.init(gpa);
+        defer each.deinit();
+        if (dk.legaldl.fetch(gpa, io, each.allocator(), item, folder, &control, .{})) |outcome| {
+            out(io, "[{d}/{d}] {t}: {s}\n", .{ n, count, outcome, item.path });
+        } else |e| {
+            failed += 1;
+            err(io, "[{d}/{d}] {s}: {t}", .{ n, count, item.path, e });
+            if (e == error.DiskFull or e == error.OutOfMemory) return exit_failure;
+        }
+        io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return exit_failure;
+    }
+    if (failed > 0) {
+        err(io, "{d} file(s) failed; run the command again to try them", .{failed});
+        return exit_failure;
+    }
+    out(io, "Done. Add a source to your configuration, then import it:\n\n    [[source]]\n    name = \"{s}\"\n    kind = \"{s}\"\n    path = \"{s}\"\n", .{ collection.name, collection.kind, folder });
+    return exit_ok;
+}
+
 fn fetchBanlistCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
     var url: ?[]const u8 = null;
     var out_path: ?[]const u8 = null;
@@ -1276,6 +1356,11 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     if (!prepareDataDir(io, cfg.data_dir)) return exit_io;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
+    var bad_file: []const u8 = "";
+    dkhttp.brand.current = dkhttp.brand.load(io, arena_state.allocator(), cfg.branding, &bad_file) catch {
+        err(io, "[branding]: cannot use \"{s}\" (a file of at most 1 MiB; pictures: png, svg, ico, jpg, gif, webp)", .{bad_file});
+        return exit_io;
+    };
     const paths = Paths.make(arena_state.allocator(), cfg.data_dir) catch {
         err(io, "out of memory", .{});
         return exit_io;
@@ -1443,7 +1528,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         if (!std.mem.eql(u8, src.kind, "files") or !src.enabled) continue;
         if (!(src.optionBool("serve_originals") orelse false)) continue;
         const base = src.optionString("path") orelse continue;
-        origin_roots.append(gpa, .{ .connector = src.name, .base = base }) catch break;
+        origin_roots.append(gpa, .{ .connector = src.name, .base = base, .pdfs = src.optionString("pdf_dir") }) catch break;
     }
     // ZIM files are shown from the file itself unless a source says `serve_articles = false`.
     var zim_archives: std.ArrayList(dk.zimserve.Archive) = .empty;
@@ -1455,7 +1540,9 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         zim_archives.append(gpa, .{ .connector = src.name, .path = zpath }) catch break;
     }
     var zim_service: ?dk.zimserve.Service = if (zim_archives.items.len > 0) .{ .io = io, .gpa = gpa, .archives = zim_archives.items } else null;
-    var originals_service: ?dk.originals.Service = if (origin_roots.items.len > 0) .{ .io = io, .roots = origin_roots.items } else null;
+    var pictures: dk.originals.Pictures = .{ .gpa = gpa };
+    defer pictures.deinit();
+    var originals_service: ?dk.originals.Service = if (origin_roots.items.len > 0) .{ .io = io, .roots = origin_roots.items, .pictures = &pictures } else null;
     if (originals_service != null) err(io, "note: original files are served for {d} source(s) (serve_originals = true)", .{origin_roots.items.len});
 
     // Validated as a literal at load time, so this cannot fail.
@@ -1576,6 +1663,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
                 .sources = cfg.sources,
                 .backup_dir = cfg.admin_options.backup_dir,
                 .zim_dir = cfg.admin_options.zim_dir,
+                .download_dir = cfg.admin_options.download_dir,
                 .config_path = config_path,
                 .ollama_url = if (cfg.ollama) |o| o.url else dk.ollama.default_url,
                 .embeddings = if (cfg.embeddings != null) .{ .settings = embed_settings_for_jobs, .vectors_path = vec_path_for_jobs } else null,
@@ -1719,14 +1807,16 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     var answer_service: dk.answer.Service = undefined;
     if (cfg.answers.enabled) {
         ollama_client = dk.ollama.Client.init(gpa, io, if (cfg.ollama) |o| o.url else dk.ollama.default_url) catch return exit_io;
-        answer_service = .{ .client = ollama_client.?, .model = cfg.answers.model, .passages = cfg.answers.passages, .max_chars = cfg.answers.max_chars, .timeout_s = cfg.answers.timeout_s, .max_per_minute = cfg.answers.max_per_minute, .io = io };
+        answer_service = .{ .client = ollama_client.?, .model = cfg.answers.model, .passages = cfg.answers.passages, .max_chars = cfg.answers.max_chars, .timeout_s = cfg.answers.timeout_s, .max_per_minute = cfg.answers.max_per_minute, .io = io, .translate_to = if (cfg.answers.translate) cfg.answers.translate_language else null };
     }
     defer if (ollama_client) |c| c.deinit();
     var source_stats = dk.sourcestats.Cache.init(gpa, io);
     defer source_stats.deinit();
     var retrieve_cache = dk.retrievecache.Cache.init(gpa, io, @as(usize, cfg.search.retrieve_cache_mb) * 1024 * 1024);
     defer retrieve_cache.deinit();
-    dkhttp.server.servePublic(gpa, io, &listener, searcher, .{ .owner = if (owner_state != null) &owner_state.? else null, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store }, if (public_log) |*l| l else null, limits, &stats, &stop_control) catch |e| {
+    var throttle: dkhttp.handler.Throttle = .{ .per_minute = cfg.access.anonymous_costly_per_minute, .io = io };
+    var chat_store: dk.chats.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.chats.dir_name }) catch return exit_io };
+    dkhttp.server.servePublic(gpa, io, &listener, searcher, .{ .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store }, if (public_log) |*l| l else null, limits, &stats, &stop_control) catch |e| {
         err(io, "server stopped: {t}", .{e});
         result = exit_failure;
     };

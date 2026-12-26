@@ -108,6 +108,21 @@ pub const commands = [_]Command{
         ,
     },
     .{
+        .name = "download",
+        .synopsis = "download [NAME --dir FOLDER [--reporter NAME]... [--max-files N] [--yes]]",
+        .summary = "Fetch public legal collections from their publishers",
+        .detail =
+        \\Without arguments, lists what can be fetched and under what terms: uscode (the U.S.
+        \\Code), michigan-laws (the Michigan Compiled Laws) and caselaw (the Caselaw Access
+        \\Project; name each reporter with --reporter). Without --yes it only says what it
+        \\would fetch. Files go in their own folder under --dir. A run that stops is resumed
+        \\where it left off; files already complete are not fetched again. Nothing is
+        \\downloaded unless you run this.
+        \\Example: download uscode --dir /srv/law --yes
+        \\
+        ,
+    },
+    .{
         .name = "fetch-banlist",
         .synopsis = "fetch-banlist --url URL --out FILE --yes",
         .summary = "Download a list of banned domains from an address you name",

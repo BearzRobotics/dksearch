@@ -52,6 +52,7 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
             .{ .table = "search", .key = "recency_half_life_days", .label = "Ranking: half-life (days)", .type = .number, .min = 1, .max = 36500, .default = "365", .help = "The newer-first boost halves for every this many days of age." },
             .{ .table = "search", .key = "stop_words_file", .label = "Stop words file", .type = .text, .placeholder = "/path/to/stopwords.txt", .help = "One word per line (or several, separated by spaces or commas); those words are left out of searches unless nothing else is left. Applied when the query is read, so no rebuild is needed. Empty: off." },
             .{ .table = "search", .key = "synonyms_file", .label = "Synonyms file", .type = .text, .placeholder = "/path/to/synonyms.txt", .help = "One group per line, members separated by commas (car, auto, automobile): a word of a search then also matches the others. Empty: off." },
+            .{ .table = "search", .key = "translate_url", .label = "Translation link", .type = .text, .placeholder = "https://translate.google.com/translate?sl=auto&tl=en&u={url}", .default = "", .help = "Adds a Translate link to web results. {url} is replaced by the page's address, which the service then learns when a visitor clicks. tl=en is the language translated into. Empty: no link. Applies at the next start." },
             .{ .table = "search", .key = "default_collection", .label = "Default collection", .type = .text, .default = "", .help = "A collection (see the Access page) the search page searches when the visitor has not ticked any source; the page offers a link to search everything. Empty: everything. The API is not affected. Applies at the next start." },
             .{ .table = "search", .key = "peer_cache_seconds", .label = "Peer answer cache (seconds)", .type = .number, .min = 0, .max = 3600, .default = "30", .help = "How long a peer's good answer is reused when the same question is asked again, so repeating or paging a search does not ask the peers again. 0 turns it off. Applies at the next start." },
             .{ .table = "search", .key = "trusted_first", .label = "Trusted sources first", .type = .flag, .default = "false", .help = "Results of sources whose boost (see the sources' settings) is at least the value below come before all the others, each group in its own order of relevance; the long tail comes after. A request can choose with trusted=1 or trusted=0. Applies at the next start." },
@@ -70,6 +71,21 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
         },
     },
     .{
+        .title = "Name and look",
+        .note = "What visitors see on the search, chat, help and admin pages. Files are read when the server starts.",
+        .fields = &.{
+            .{ .table = "branding", .key = "name", .label = "Name", .type = .text, .default = "dksearch", .help = "What your search engine is called." },
+            .{ .table = "branding", .key = "footer", .label = "Footer line", .type = .text, .help = "Plain text at the foot of the pages." },
+            .{ .table = "branding", .key = "logo", .label = "Logo file", .type = .text, .placeholder = "/etc/dksearch/logo.svg", .help = "A picture on this machine (png, svg, ico, jpg, gif, webp; at most 1 MiB), shown in place of the name." },
+            .{ .table = "branding", .key = "favicon", .label = "Tab icon file", .type = .text, .placeholder = "/etc/dksearch/favicon.ico", .help = "The small picture on the browser tab." },
+            .{ .table = "branding", .key = "theme", .label = "Theme", .type = .choice, .choices = &.{ "auto", "light", "dark", "sepia", "contrast" }, .default = "auto", .help = "auto follows the visitor's light or dark setting." },
+            .{ .table = "branding", .key = "accent", .label = "Accent colour", .type = .text, .placeholder = "#1a5fb4", .help = "Links and buttons, as #rgb or #rrggbb." },
+            .{ .table = "branding", .key = "background", .label = "Background colour", .type = .text, .placeholder = "#ffffff", .help = "" },
+            .{ .table = "branding", .key = "text", .label = "Text colour", .type = .text, .placeholder = "#1b1f23", .help = "" },
+            .{ .table = "branding", .key = "css_file", .label = "Extra style file", .type = .text, .placeholder = "/etc/dksearch/extra.css", .help = "Your own CSS, applied after the built-in rules." },
+        },
+    },
+    .{
         .title = "Public server",
         .note = "The search page and API. Changing the address or port moves the server; make sure you can still reach it.",
         .fields = &.{
@@ -82,6 +98,21 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
         },
     },
     .{
+        .title = "Translation on this server",
+        .note = "Translates a document on its page with the answer model, so nothing leaves this machine. Needs answers to be turned on (AI models page). Applies at the next start.",
+        .fields = &.{
+            .{ .table = "answers", .key = "translate", .label = "Offer translation", .type = .flag, .default = "false", .help = "Adds a Translate link to document pages. Machine translation can be wrong, legal terms especially." },
+            .{ .table = "answers", .key = "translate_language", .label = "Translate into", .type = .text, .placeholder = "English", .default = "English", .help = "The language's name." },
+        },
+    },
+    .{
+        .title = "Saved chats",
+        .note = "Applies at the next start. Needs answers to be turned on, and an owner password to sign in with.",
+        .fields = &.{
+            .{ .table = "answers", .key = "save_chats", .label = "Keep my chats", .type = .flag, .default = "false", .help = "Saves the signed-in owner's conversations on this server, to reopen, rename or delete from the chat page. Visitors' questions are never saved." },
+        },
+    },
+    .{
         .title = "Administration",
         .note = "This panel. Turning actions off makes it read-only, and then it cannot change anything, including this page.",
         .fields = &.{
@@ -89,6 +120,7 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
             .{ .table = "admin", .key = "session_max_hours", .label = "Longest session (hours)", .type = .number, .min = 1, .max = 720, .default = "8", .help = "" },
             .{ .table = "admin", .key = "cookie_secure", .label = "Secure cookie", .type = .flag, .default = "false", .help = "Turn on when a proxy serves this panel over HTTPS." },
             .{ .table = "admin", .key = "backup_dir", .label = "Backup folder", .type = .text, .placeholder = "/var/backups/dksearch", .help = "Where the Maintenance page may write backups. Empty: backups from here are off." },
+            .{ .table = "admin", .key = "download_dir", .label = "Legal downloads folder", .type = .text, .placeholder = "/var/lib/dksearch/downloads", .help = "Where the Legal downloads page may put what it fetches. Empty: downloads from here are off." },
         },
     },
 };

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Unicode property lookup over the generated tables in unicode_tables.zig.
 //!
 //! A table is a flat, sorted list of inclusive (lo, hi) scalar-value pairs.
@@ -50,6 +51,17 @@ pub fn contains(t: Table, cp: u21) bool {
 pub fn isWord(cp: u21) bool {
     if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
     return contains(word, cp);
+}
+
+/// True for a character PCRE2's \w matches with UCP set: a letter, a number,
+/// a non-spacing mark or connector punctuation.
+pub fn isUcpWord(cp: u21) bool {
+    if (cp < 0x80) return std.ascii.isAlphanumeric(@intCast(cp)) or cp == '_';
+    if (!enabled) return false;
+    for ([_]Table{ tables.general_category.get("l").?, tables.general_category.get("n").?, tables.general_category.get("mn").?, tables.general_category.get("pc").? }) |t| {
+        if (contains(t, cp)) return true;
+    }
+    return false;
 }
 
 // ---- simple case folding ---------------------------------------------------

@@ -35,8 +35,41 @@ const ziparchive = @import("../ziparchive.zig");
 pub const kind = "files";
 pub const default_max_file_bytes: u32 = 4 * 1024 * 1024;
 pub const hard_max_file_bytes: u32 = 64 * 1024 * 1024;
+/// Markdown is read up to this size, because a converted book with its pictures inline is mostly pictures. They are
+/// taken out before `max_file_bytes` is applied to the text.
+pub const max_markdown_read_bytes: u32 = 512 * 1024 * 1024;
 const checkpoint_every = 100;
-const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images" };
+pub const default_markdown_image_min_px = 200;
+const max_pictures_per_book = 5000;
+/// Between a book's id and a picture's number. No real file has this path: a file has nothing below it.
+const picture_separator = "/@img/";
+
+/// The lines just before and after picture `n` in the stored text, where a converter puts a caption.
+fn captionOf(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u8 {
+    const ref = try std.fmt.allocPrint(a, "![](dkimg:{d})", .{n});
+    const at = std.mem.indexOf(u8, text, ref) orelse return "";
+    var before: []const u8 = "";
+    var lines = std.mem.splitBackwardsScalar(u8, text[0..at], '\n');
+    while (lines.next()) |line| if (std.mem.trim(u8, line, " \t\r").len > 0) {
+        before = line;
+        break;
+    };
+    var after: []const u8 = "";
+    var next = std.mem.splitScalar(u8, text[at + ref.len ..], '\n');
+    while (next.next()) |line| if (std.mem.trim(u8, line, " \t\r").len > 0) {
+        after = line;
+        break;
+    };
+    var out: std.ArrayList(u8) = .empty;
+    for ([_][]const u8{ before, after }) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r#");
+        // A long line is running text, not a caption; another picture or a page mark says nothing.
+        if (line.len == 0 or line.len > 300 or std.mem.startsWith(u8, line, "![") or std.mem.startsWith(u8, line, "<!--")) continue;
+        try out.print(a, "{s}\n", .{line});
+    }
+    return out.items;
+}
+const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir" };
 
 /// Checks a source's options without touching the filesystem.
 pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!void {
@@ -79,7 +112,17 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             },
         }
     }
-    inline for (.{ "serve_originals", "pdf_text", "media", "office", "html", "code", "images" }) |bool_key| {
+    if (source.option("pdf_dir")) |v| switch (v) {
+        .string => |p| if (p.len == 0) {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].pdf_dir", .{source.name}) catch "pdf_dir", "must not be empty", .{});
+            return error.InvalidValue;
+        },
+        else => {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].pdf_dir", .{source.name}) catch "pdf_dir", "expected string", .{});
+            return error.WrongType;
+        },
+    };
+    inline for (.{ "serve_originals", "pdf_text", "media", "office", "html", "code", "images", "markdown_images" }) |bool_key| {
         if (source.option(bool_key)) |v| switch (v) {
             .boolean => {},
             else => {
@@ -88,7 +131,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             },
         };
     }
-    inline for (.{ .{ "max_pdf_bytes", 1, max_pdf_file_bytes }, .{ "pdf_timeout_seconds", 1, 3600 } }) |opt| {
+    inline for (.{ .{ "max_pdf_bytes", 1, max_pdf_file_bytes }, .{ "pdf_timeout_seconds", 1, 3600 }, .{ "markdown_image_min_px", 1, 10_000 } }) |opt| {
         if (source.option(opt[0])) |v| {
             const key = std.fmt.bufPrint(&kbuf, "source[{s}]." ++ opt[0], .{source.name}) catch opt[0];
             switch (v) {
@@ -167,6 +210,15 @@ pub const FilesConnector = struct {
     /// its EXIF description and camera data, and a perceptual fingerprint for finding the same picture again. Nothing is
     /// stored of the picture itself; the original is shown from its file when `serve_originals` is on.
     images: bool,
+    /// Pictures embedded in Markdown files are indexed as pictures of their own.
+    markdown_images: bool = true,
+    /// Pictures with a shorter side than this (icons, rules, scanning specks) are not.
+    markdown_image_min_px: u32 = default_markdown_image_min_px,
+    /// The Markdown file just read, as it is on disk, when it may hold pictures. Lives as long as the file's arena.
+    markdown_raw: ?[]const u8 = null,
+    /// For pruning: the book asked about last and which of its pictures are indexed (both owned).
+    pruned_book: ?[]u8 = null,
+    pruned_kept: std.DynamicBitSetUnmanaged = .{},
     /// Subtitle and lyrics files of this run, found next to their media (set by `run`).
     sidecars: SidecarMap = .empty,
     /// Backs the checkpoint handed back in an `Outcome`.
@@ -195,6 +247,8 @@ pub const FilesConnector = struct {
             .html = source.optionBool("html") orelse false,
             .code = source.optionBool("code") orelse false,
             .images = source.optionBool("images") orelse false,
+            .markdown_images = source.optionBool("markdown_images") orelse true,
+            .markdown_image_min_px = @intCast(source.optionInt("markdown_image_min_px") orelse default_markdown_image_min_px),
         };
     }
 
@@ -203,6 +257,8 @@ pub const FilesConnector = struct {
         self.gpa.free(self.root);
         if (self.language) |l| self.gpa.free(l);
         self.checkpoint_buf.deinit(self.gpa);
+        if (self.pruned_book) |b| self.gpa.free(b);
+        self.pruned_kept.deinit(self.gpa);
         self.* = undefined;
     }
 
@@ -216,6 +272,9 @@ pub const FilesConnector = struct {
         const self: *FilesConnector = @ptrCast(@alignCast(ptr));
         const root = Io.Dir.cwd().statFile(self.io, self.root, .{}) catch return .unknown;
         if (root.kind != .directory) return .unknown;
+        // An empty root is what an unmounted drive looks like: pruning then would remove every document.
+        if (emptyDir(self.io, self.root)) return .unknown;
+        if (std.mem.indexOf(u8, source_id, picture_separator)) |at| return self.pictureExists(source_id[0..at], source_id[at + picture_separator.len ..]);
         const path = std.fmt.allocPrint(self.gpa, "{s}/{s}", .{ self.root, source_id }) catch return .unknown;
         defer self.gpa.free(path);
         const st = Io.Dir.cwd().statFile(self.io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
@@ -223,6 +282,96 @@ pub const FilesConnector = struct {
             else => return .unknown,
         };
         return if (st.kind == .file) .present else .gone;
+    }
+
+    /// A picture is gone when its book is, or no longer has a picture of that number worth indexing.
+    fn pictureExists(self: *FilesConnector, rel: []const u8, number: []const u8) api.Presence {
+        if (!self.markdown_images) return .gone;
+        const n = std.fmt.parseInt(usize, number, 10) catch return .unknown;
+        const book = exists(self, rel);
+        if (book != .present) return book;
+        if (!dk_image.available) return .unknown;
+        if (self.pruned_book == null or !std.mem.eql(u8, self.pruned_book.?, rel)) {
+            self.scanKept(rel) catch return .unknown;
+        }
+        return if (n < self.pruned_kept.bit_length and self.pruned_kept.isSet(n)) .present else .gone;
+    }
+
+    fn scanKept(self: *FilesConnector, rel: []const u8) !void {
+        if (self.pruned_book) |b| self.gpa.free(b);
+        self.pruned_book = null;
+        const path = try std.fmt.allocPrint(self.gpa, "{s}/{s}", .{ self.root, rel });
+        defer self.gpa.free(path);
+        const raw = try Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(max_markdown_read_bytes));
+        defer self.gpa.free(raw);
+        const spans = try retrieve.inlineImageSpans(self.gpa, raw);
+        defer self.gpa.free(spans);
+        try self.pruned_kept.resize(self.gpa, spans.len, false);
+        self.pruned_kept.unsetAll();
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        for (spans, 0..) |span, n| {
+            _ = scratch.reset(.retain_capacity);
+            if (try self.bigEnough(scratch.allocator(), raw, span) != null) self.pruned_kept.set(n);
+        }
+        self.pruned_book = try self.gpa.dupe(u8, rel);
+    }
+
+    const Picture = struct { image: retrieve.Image, width: u32, height: u32 };
+
+    fn bigEnough(self: *FilesConnector, scratch: Allocator, raw: []const u8, span: retrieve.Span) Allocator.Error!?Picture {
+        const image = try retrieve.nthInlineImage(scratch, raw[span.start..][0..span.len], 0) orelse return null;
+        const inf = dk_image.info(image.bytes) catch return null;
+        if (@min(inf.width, inf.height) < self.markdown_image_min_px) return null;
+        return .{ .image = image, .width = inf.width, .height = inf.height };
+    }
+
+    /// Submits the pictures embedded in the Markdown file `book` was read from, one record each.
+    fn submitPictures(self: *FilesConnector, sink: api.Sink, control: *api.Control, raw: []const u8, book: doc.Document) api.Sink.Error!void {
+        if (!dk_image.available) return;
+        const spans = try retrieve.inlineImageSpans(self.gpa, raw);
+        defer self.gpa.free(spans);
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        const book_hex = std.fmt.bytesToHex(doc.idFromSource(book.connector, book.source_id), .lower);
+        const title = book.title orelse book.source_id;
+        var made: usize = 0;
+        for (spans, 0..) |span, n| {
+            if (control.isCancelled() or made >= max_pictures_per_book) return;
+            _ = scratch.reset(.retain_capacity);
+            const a = scratch.allocator();
+            const picture = try self.bigEnough(a, raw, span) orelse continue;
+            const hash = dk_image.dhash(a, picture.image.bytes) catch continue;
+            const hex = try a.dupe(u8, &dk_image.toHex(hash));
+            const caption = try captionOf(a, book.text orelse "", n);
+            const shape: []const u8 = if (picture.width > picture.height) "landscape" else if (picture.width < picture.height) "portrait" else "square";
+            const extras = [_]doc.Extra{
+                .{ .key = "tag", .value = "image" },
+                .{ .key = "tag", .value = shape },
+                .{ .key = "resolution", .value = try std.fmt.allocPrint(a, "{d}x{d}", .{ picture.width, picture.height }) },
+                .{ .key = "phash", .value = hex },
+                .{ .key = "file_size", .value = try std.fmt.allocPrint(a, "{d}", .{picture.image.bytes.len}) },
+            };
+            sink.submit(.{
+                .connector = self.name,
+                .source_id = try std.fmt.allocPrint(a, "{s}" ++ picture_separator ++ "{d}", .{ book.source_id, n }),
+                // The number is the one of the `dkimg:N` reference in the book's stored text.
+                .canonical_url = try std.fmt.allocPrint(a, "{s}#image={d}", .{ book.canonical_url.?, n }),
+                .title = try std.fmt.allocPrint(a, "{s} (picture {d})", .{ title, n + 1 }),
+                .text = try std.fmt.allocPrint(a, doc.book_picture_marker ++ "{s}Picture: {d} x {d} pixels, {s}\nPage: /doc/{s}\nFrom the page: {s}\n", .{ caption, picture.width, picture.height, shape, &book_hex, title }),
+                .language = self.language,
+                .content_type = picture.image.mime,
+                .modified_at = book.modified_at,
+                // A changed picture of the same size would otherwise pass for the same record.
+                .revision = hex,
+                .extra = &extras,
+            }) catch |e| switch (e) {
+                error.Rejected => continue,
+                else => return e,
+            };
+            made += 1;
+            _ = control.submitted.fetchAdd(1, .monotonic);
+        }
     }
 
     fn info(_: *anyopaque) api.Info {
@@ -277,6 +426,7 @@ pub const FilesConnector = struct {
             if (self.pdf_text and self.pdf_workers > 1 and hasExtension(rel, ".pdf") and !self.pdf_cache.contains(rel)) {
                 self.prefetchPdfs(arena, io, base_abs, paths, path_index, resume_from);
             }
+            self.markdown_raw = null;
             switch (self.readOne(file_arena, io, dir, base_abs, rel)) {
                 .skip => {},
                 .no_text => control.rejectAt(.no_text, rel),
@@ -288,6 +438,11 @@ pub const FilesConnector = struct {
                         error.OutOfMemory => return error.OutOfMemory,
                     };
                     _ = control.submitted.fetchAdd(1, .monotonic);
+                    if (self.markdown_raw) |raw| self.submitPictures(sink, control, raw, d) catch |e| switch (e) {
+                        error.Rejected => {},
+                        error.Stopped => return self.stopped(done),
+                        error.OutOfMemory => return error.OutOfMemory,
+                    };
                 },
                 .out_of_memory => return error.OutOfMemory,
             }
@@ -403,7 +558,7 @@ pub const FilesConnector = struct {
         // Markdown from converters (Docling, ...) can carry its pictures inline as base64, which is most of the file
         // and no use to a search. They are replaced by short references (`![](dkimg:N)`) that the viewer and the
         // retrieval API can resolve against the original file, and the size limit applies to what is left.
-        const read_limit: u32 = if (is_md) hard_max_file_bytes else self.max_file_bytes;
+        const read_limit: u32 = if (is_md) max_markdown_read_bytes else self.max_file_bytes;
         if (st.size > read_limit) return .refused;
         if (st.size == 0) return .skip;
 
@@ -412,8 +567,11 @@ pub const FilesConnector = struct {
             else => return .refused,
         };
         if (text.len > read_limit) return .refused; // grew while reading
+        // A converted book may carry a stray NUL from a damaged PDF; one byte is no reason to lose the book.
+        if (is_md and std.mem.indexOfScalar(u8, text, 0) != null) text = std.mem.replaceOwned(u8, arena, text, "\x00", "") catch return .out_of_memory;
         if (!std.unicode.utf8ValidateSlice(text) or std.mem.indexOfScalar(u8, text, 0) != null) return .refused;
         if (is_md) {
+            if (self.markdown_images) self.markdown_raw = text;
             text = retrieve.replaceInlineImages(arena, text) catch return .out_of_memory;
             if (text.len > self.max_file_bytes) return .refused;
             if (text.len == 0) return .skip;
@@ -770,7 +928,7 @@ fn runPdfJob(job: *PdfJob) void {
 }
 
 /// True if the `pdftotext` program (poppler-utils) can be run.
-fn pdftotextWorks(gpa: Allocator, io: Io) bool {
+pub fn pdftotextWorks(gpa: Allocator, io: Io) bool {
     const r = std.process.run(gpa, io, .{ .argv = &.{ "pdftotext", "-v" }, .stdout_limit = .limited(4096), .stderr_limit = .limited(4096) }) catch return false;
     gpa.free(r.stdout);
     gpa.free(r.stderr);
@@ -913,6 +1071,13 @@ fn skipCodeDir(name: []const u8) bool {
     return false;
 }
 
+fn emptyDir(io: Io, path: []const u8) bool {
+    var d = Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return true;
+    defer d.close(io);
+    var it = d.iterate();
+    return (it.next(io) catch return true) == null;
+}
+
 fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.ArrayList([]const u8)) !([][]const u8) {
     const pdf = want.pdf;
     const media = want.media;
@@ -924,7 +1089,12 @@ fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.A
         switch (entry.kind) {
             .directory => {
                 if (want.code and skipCodeDir(entry.basename)) continue;
-                try walker.enter(io, entry);
+                // A folder that cannot be opened (lost+found) is skipped; it must not end the whole import.
+                walker.enter(io, entry) catch |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Canceled => return error.Canceled,
+                    else => std.debug.print("files source: cannot open the folder \"{s}\" ({t}); skipped\n", .{ entry.path, e }),
+                };
             },
             .file => {
                 const wanted = hasExtension(entry.path, ".txt") or hasExtension(entry.path, ".md") or
@@ -1737,4 +1907,77 @@ test "pdfinfo output becomes document properties" {
     try testing.expectEqualStrings("Imaginary PDF 2", info.custom[0].value);
     const none = try parsePdfInfo(a, "Pages: 2\nTitle:\n", "body");
     try testing.expect(none.title == null and none.keywords.len == 0);
+}
+
+test "an empty folder says nothing about what is gone; a NUL byte does not lose a Markdown book" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var pb: [200]u8 = undefined;
+    const source = try treeSource(&tmp, &pb, &.{});
+    defer testing.allocator.free(source.options);
+    var fc = try FilesConnector.init(testing.allocator, testing.io, source);
+    defer fc.deinit();
+    // An unmounted drive looks like this: pruning must not take it to mean every file was deleted.
+    try testing.expectEqual(api.Presence.unknown, fc.connector().exists("book.md"));
+
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "book.md", .data = "# Book\n\nAbout \x00otters." });
+    var e: E2e = undefined;
+    try e.init();
+    defer e.deinit();
+    var ctl: api.Control = .{};
+    const r = try runner.runImport(e.arena.allocator(), &e.state, &e.pipe, fc.connector(), "notes", &ctl, E2e.now);
+    try testing.expectEqual(@as(u64, 1), r.submitted);
+    try testing.expectEqual(@as(usize, 1), try e.hits("otters"));
+    try testing.expectEqual(api.Presence.gone, fc.connector().exists("other.md"));
+}
+
+test "a Markdown book that is large only because of its pictures is indexed" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var pb: [200]u8 = undefined;
+    const source = try treeSource(&tmp, &pb, &.{.{ .key = "max_file_bytes", .value = .{ .integer = 200 } }});
+    defer testing.allocator.free(source.options);
+    const picture = "![Image](data:image/png;base64," ++ @as([4000]u8, @splat('A')) ++ ")";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "book.md", .data = "# Book\n\nAbout otters.\n\n" ++ picture ++ "\n" });
+    var fc = try FilesConnector.init(testing.allocator, testing.io, source);
+    defer fc.deinit();
+    var e: E2e = undefined;
+    try e.init();
+    defer e.deinit();
+    var ctl: api.Control = .{};
+    const r = try runner.runImport(e.arena.allocator(), &e.state, &e.pipe, fc.connector(), "notes", &ctl, E2e.now);
+    try testing.expectEqual(@as(u64, 1), r.submitted);
+    try testing.expectEqual(@as(usize, 1), try e.hits("otters"));
+}
+
+test "pictures embedded in a Markdown book are indexed; small ones are not; prune follows the book" {
+    if (!dk_image.available) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const png = @embedFile("../testdata/media/photo.png");
+    const size = try dk_image.info(png);
+    const encoded = std.base64.standard.Encoder.encode(try a.alloc(u8, std.base64.standard.Encoder.calcSize(png.len)), png);
+    // The second "picture" is not one, as with a picture too small to matter: it keeps its number and gets no record.
+    const md = try std.fmt.allocPrint(a, "# Ponds\n\n![](data:image/png;base64,{s})\n\nFigure 1. A heron.\n\n![](data:image/gif;base64,R0lG)\n", .{encoded});
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "book.md", .data = md });
+    var pb: [200]u8 = undefined;
+    const source = try treeSource(&tmp, &pb, &.{.{ .key = "markdown_image_min_px", .value = .{ .integer = @min(size.width, size.height) } }});
+    defer testing.allocator.free(source.options);
+    var fc = try FilesConnector.init(testing.allocator, testing.io, source);
+    defer fc.deinit();
+    var e: E2e = undefined;
+    try e.init();
+    defer e.deinit();
+    var ctl: api.Control = .{};
+    const r = try runner.runImport(e.arena.allocator(), &e.state, &e.pipe, fc.connector(), "notes", &ctl, E2e.now);
+    try testing.expectEqual(@as(u64, 2), r.submitted);
+    try testing.expectEqual(@as(u64, 2), try e.idx.count());
+    try testing.expectEqual(api.Presence.present, fc.connector().exists("book.md/@img/0"));
+    try testing.expectEqual(api.Presence.gone, fc.connector().exists("book.md/@img/1"));
+    try testing.expectEqual(api.Presence.gone, fc.connector().exists("lost.md/@img/0"));
+    const near = try e.idx.imageSearcher().near(e.arena.allocator(), try dk_image.dhash(a, png), 2, 10);
+    try testing.expectEqual(@as(usize, 1), near.hits.len);
 }

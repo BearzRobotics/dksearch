@@ -34,6 +34,15 @@ pub fn validModelName(name: []const u8) bool {
     return name[0] != '-' and name[0] != '/' and std.mem.indexOf(u8, name, "..") == null;
 }
 
+/// Takes an answer's words as the model writes them. An error stops the model (the reader has gone).
+pub const Sink = struct {
+    ctx: *anyopaque,
+    write: *const fn (ctx: *anyopaque, piece: []const u8) error{Gone}!void,
+};
+
+/// The most of a streamed answer that is kept, as for one that is not streamed.
+const max_answer_bytes = 64 * 1024;
+
 pub const Client = struct {
     gpa: Allocator,
     io: Io,
@@ -140,16 +149,93 @@ pub const Client = struct {
         _ = try self.call(arena, "/api/delete", .{ .method = .DELETE, .body = body });
     }
 
+    /// Ollama's own default context (4096 tokens on a card under 24 GB) silently cuts off the passages of a long
+    /// question.
+    const answer_context_tokens: u32 = 8192;
+
     /// One answer from `model` to the `system` and `user` messages, without streaming.
     pub fn chat(self: *Client, arena: Allocator, model: []const u8, system: []const u8, user: []const u8, timeout_s: u32) Error![]const u8 {
         if (!validModelName(model)) return error.Refused;
         const Msg = struct { role: []const u8, content: []const u8 };
         const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user } };
-        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = false, .options = .{ .temperature = 0.2 } }, .{})});
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = false, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{})});
         const answer = try self.call(arena, "/api/chat", .{ .body = body, .timeout_s = timeout_s, .max_bytes = 4 * 1024 * 1024 });
         return parseChat(arena, answer);
     }
+
+    /// Like `chat`, but the words are given to `sink` as they come. `timeout_s` is for the whole answer.
+    pub fn chatStream(self: *Client, arena: Allocator, model: []const u8, system: []const u8, user: []const u8, timeout_s: u32, sink: Sink) Error![]const u8 {
+        if (!have_http) return error.NotAvailable;
+        if (!validModelName(model)) return error.Refused;
+        const Msg = struct { role: []const u8, content: []const u8 };
+        const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user } };
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = true, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{})});
+        var buffer: [2]StreamTask = undefined;
+        var select: Io.Select(StreamTask) = .init(self.io, &buffer);
+        select.concurrent(.done, streamCall, .{ self, arena, body, sink }) catch return error.Unreachable;
+        select.concurrent(.timeout, wait, .{ self.io, timeout_s }) catch {
+            select.cancelDiscard();
+            return error.Unreachable;
+        };
+        const first = select.await() catch {
+            select.cancelDiscard();
+            return error.Cancelled;
+        };
+        select.cancelDiscard();
+        return switch (first) {
+            .done => |r| r,
+            .timeout => error.Unreachable,
+        };
+    }
+
+    const StreamTask = union(enum) { done: Error![]const u8, timeout: void };
+
+    fn wait(io: Io, seconds: u32) void {
+        io.sleep(.fromSeconds(seconds), .awake) catch {};
+    }
+
+    fn streamCall(self: *Client, arena: Allocator, body: []const u8, sink: Sink) Error![]const u8 {
+        const url = try std.fmt.allocPrint(arena, "{s}/api/chat", .{self.base});
+        const uri = std.Uri.parse(url) catch return error.Unreachable;
+        var request = self.http.request(.POST, uri, .{
+            .redirect_behavior = .unhandled,
+            .headers = .{ .user_agent = .{ .override = "dksearch-ollama/0.1" }, .content_type = .{ .override = "application/json" }, .accept_encoding = .{ .override = "identity" } },
+        }) catch return error.Unreachable;
+        defer request.deinit();
+        const sent = try arena.dupe(u8, body);
+        request.sendBodyComplete(sent) catch return error.Unreachable;
+        var response = request.receiveHead(&.{}) catch return error.Unreachable;
+        if (response.head.status != .ok) return error.Refused;
+        // A line is one small object, but the last carries the whole context.
+        const transfer = try arena.alloc(u8, 256 * 1024);
+        return readStream(arena, response.reader(transfer), sink);
+    }
 };
+
+/// Reads Ollama's streamed reply, one JSON object a line, handing each piece to `sink`. Returns the whole text.
+pub fn readStream(arena: Allocator, reader: *Io.Reader, sink: Sink) Error![]const u8 {
+    var whole: std.ArrayList(u8) = .empty;
+    var line_arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
+    defer line_arena.deinit();
+    while (true) {
+        const line = reader.takeDelimiter('\n') catch return error.BadAnswer;
+        const text = std.mem.trim(u8, line orelse return error.BadAnswer, " \r");
+        if (text.len == 0) continue;
+        _ = line_arena.reset(.retain_capacity);
+        const root = std.json.parseFromSliceLeaky(std.json.Value, line_arena.allocator(), text, .{}) catch return error.BadAnswer;
+        const obj = switch (root) {
+            .object => |x| x,
+            else => return error.BadAnswer,
+        };
+        if (obj.get("error") != null) return error.Refused;
+        if (obj.get("message")) |m| if (m == .object) if (m.object.get("content")) |c| if (c == .string and c.string.len > 0) {
+            if (whole.items.len + c.string.len > max_answer_bytes) return whole.items;
+            try whole.appendSlice(arena, c.string);
+            sink.write(sink.ctx, c.string) catch return error.Cancelled;
+        };
+        if (obj.get("done")) |d| if (d == .bool and d.bool) return whole.items;
+    }
+}
 
 pub fn parseTags(arena: Allocator, body: []const u8) Error![]const Model {
     const root = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch return error.BadAnswer;
@@ -271,4 +357,25 @@ test "the client lists models, pulls and removes one, and says when nothing answ
     var cancelled: connector.Control = .{};
     cancelled.cancelled.store(true, .monotonic);
     try testing.expectError(error.Cancelled, c2.pull(a, "m", &cancelled));
+}
+
+test "a streamed reply is handed on piece by piece and put together" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const Got = struct {
+        text: std.ArrayList(u8) = .empty,
+        arena: Allocator,
+        fn take(ctx: *anyopaque, piece: []const u8) error{Gone}!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.text.print(self.arena, "{s}|", .{piece}) catch return error.Gone;
+        }
+    };
+    var got: Got = .{ .arena = a };
+    var reader: Io.Reader = .fixed("{\"message\":{\"content\":\"The \"},\"done\":false}\n{\"message\":{\"content\":\"ravens.\"}}\n{\"done\":true}\n");
+    try testing.expectEqualStrings("The ravens.", try readStream(a, &reader, .{ .ctx = &got, .write = Got.take }));
+    try testing.expectEqualStrings("The |ravens.|", got.text.items);
+    // Cut off before the end is not an answer.
+    var cut: Io.Reader = .fixed("{\"message\":{\"content\":\"The \"}}\n");
+    try testing.expectError(error.BadAnswer, readStream(a, &cut, .{ .ctx = &got, .write = Got.take }));
 }

@@ -39,7 +39,11 @@ The server process stayed under 35 MB resident with 20,000 documents indexed.
 
 ## What this found
 
-The first run showed throughput flat at about 57 queries/s however many clients there were: all searches shared one SQLite connection, which SQLite serialises. `serve` now searches on a pool of min(CPUs, 8) read-only connections (WAL mode allows concurrent readers), which restored scaling with unchanged per-query latency (a first version that spun while waiting for a free connection was replaced by a semaphore wait after review, which also cut the 16-client tail latency). Generating snippets was not the cost (tested: moving it out of the ranking query saved under 20%); scoring every matching document is, which is inherent to BM25 ranking over very common terms.
+The first run showed throughput flat at about 57 queries/s however many clients there were: all searches shared one SQLite connection, which SQLite serialises.
+
+`serve` now searches on a pool of min(CPUs, 8) read-only connections (WAL mode allows concurrent readers), which restored scaling with unchanged per-query latency (a first version that spun while waiting for a free connection was replaced by a semaphore wait after review, which also cut the 16-client tail latency).
+
+Generating snippets was not the cost (tested: moving it out of the ranking query saved under 20%); scoring every matching document is, which is inherent to BM25 ranking over very common terms.
 
 ## A real dump: Simple English Wikipedia (2026-11-15)
 
@@ -66,7 +70,9 @@ Search over HTTP on loopback, 3,000 queries per row from a Python client: single
 
 Caches were warm (the whole data set fits in the page cache). The tail comes from multi-word queries on very common words.
 
-**A bug this found:** the first import failed with `SourceFailed` after 112,946 articles although the dump was intact (`bzip2 -t`). A bzip2 stream's last output byte had fallen exactly at the end of the read buffer, so the decoder returned zero bytes for the stream end and the connector took that for the end of the file. The 20,000-article synthetic dump never hit it (about one stream in 64,000 does). Fixed (`1a427a0`), with a test that sweeps every buffer size; the fresh import above ran in one pass after the fix. Resuming the failed run had also worked, which is how the cause was narrowed down.
+**A bug this found:** the first import failed with `SourceFailed` after 112,946 articles although the dump was intact (`bzip2 -t`). A bzip2 stream's last output byte had fallen exactly at the end of the read buffer, so the decoder returned zero bytes for the stream end and the connector took that for the end of the file.
+
+The 20,000-article synthetic dump never hit it (about one stream in 64,000 does). Fixed (`1a427a0`), with a test that sweeps every buffer size; the fresh import above ran in one pass after the fix. Resuming the failed run had also worked, which is how the cause was narrowed down.
 
 The English Wikipedia is about 20 times the size of this dump in text. The numbers scale roughly linearly in what was measured here (import time, `index.db` about 2 times the text), which would put it at an hour or so for import and tens of GB of index; that is still a guess, and the free space on this machine's drive (95 GB) was too small to try.
 
@@ -111,7 +117,9 @@ Typo-tolerant search on the 297,447-document playground index (index.db 844 MB):
 
 ## Extrapolation from the synthetic data (a guess, not a measurement)
 
-English Wikipedia's article text is on the order of 20 GB. Scaling the numbers above linearly gives roughly an hour of CPU for an import, an index of about twice the text size (tens of GB), compressed content of a few GB, and a `state.db` that would be several GB with the current per-record rights text. Real text has a larger vocabulary and longer articles, so treat every one of these as a rough order of magnitude and measure with a real dump before planning hardware.
+English Wikipedia's article text is on the order of 20 GB. Scaling the numbers above linearly gives roughly an hour of CPU for an import, an index of about twice the text size (tens of GB), compressed content of a few GB, and a `state.db` that would be several GB with the current per-record rights text.
+
+Real text has a larger vocabulary and longer articles, so treat every one of these as a rough order of magnitude and measure with a real dump before planning hardware.
 
 ## Not measured
 

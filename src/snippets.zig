@@ -42,6 +42,17 @@ pub const Term = struct {
     prefix: bool = false,
 };
 
+/// The text without the lines a PDF converter leaves behind (`<!-- page break -->`, `<!-- image -->`), for showing:
+/// the stored text keeps them, since page numbers are counted from them.
+pub fn withoutMarkers(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.indexOf(u8, text, "<!-- ") == null) return text;
+    var out = text;
+    for ([_][]const u8{ "<!-- page break -->", "<!-- image -->" }) |marker| {
+        out = try std.mem.replaceOwned(u8, arena, out, marker, " ");
+    }
+    return out;
+}
+
 /// The words in an excerpt, as FTS5's own `snippet()` makes (a window of 16 words).
 pub const window_words = 16;
 /// How much of a text is looked through for the best excerpt.
@@ -59,8 +70,9 @@ const Word = struct { start: u32, end: u32, term: i8 };
 /// and `search.match_end`; `…` marks a cut; runs of white space become one space. With no match the text starts the
 /// excerpt. Null for a text with no words.
 pub fn bestExcerpt(arena: Allocator, text_in: []const u8, terms: []const Term) Allocator.Error!?[]const u8 {
-    var text = text_in[0..@min(text_in.len, max_scan_bytes)];
-    while (text.len > 0 and text.len < text_in.len and (text[text.len - 1] & 0xC0) == 0x80) text = text[0 .. text.len - 1];
+    var scanned = text_in[0..@min(text_in.len, max_scan_bytes)];
+    while (scanned.len > 0 and scanned.len < text_in.len and (scanned[scanned.len - 1] & 0xC0) == 0x80) scanned = scanned[0 .. scanned.len - 1];
+    const text = try withoutMarkers(arena, scanned);
     if (text.len == 0) return null;
     const nterms = @min(terms.len, max_terms);
 
@@ -161,8 +173,9 @@ fn appendGap(arena: Allocator, out: *std.ArrayList(u8), gap: []const u8) Allocat
 /// apart from each other and from `skip` (the excerpt already shown, with its markers; null for none). Matches are
 /// bracketed with `search.match_start`/`match_end` like every snippet. Best-first is not attempted: they come in the
 /// order of the text.
-pub fn more(arena: Allocator, text: []const u8, terms: []const []const u8, skip: ?[]const u8, max: usize) Allocator.Error![]const []const u8 {
-    if (max == 0 or terms.len == 0 or text.len == 0 or text.len > max_text_bytes) return &.{};
+pub fn more(arena: Allocator, text_in: []const u8, terms: []const []const u8, skip: ?[]const u8, max: usize) Allocator.Error![]const []const u8 {
+    if (max == 0 or terms.len == 0 or text_in.len == 0 or text_in.len > max_text_bytes) return &.{};
+    const text = try withoutMarkers(arena, text_in);
     const lower = try std.ascii.allocLowerString(arena, text);
     // Where the excerpt already shown sits in the text (its first words, without markers).
     var taken: std.ArrayList(usize) = .empty;
@@ -327,4 +340,14 @@ test "bestExcerpt: matched words that follow each other share one bracket, as a 
     try testing.expect(std.mem.indexOf(u8, got, "\x02truth universally\x03") != null);
     const apart = (try bestExcerpt(a, "truth, and then universally", &.{ .{ .text = "truth" }, .{ .text = "universally" } })).?;
     try testing.expect(std.mem.indexOf(u8, apart, "\x02truth\x03,") != null and std.mem.indexOf(u8, apart, "\x02universally\x03") != null);
+}
+
+test "a converter's page breaks do not show in excerpts" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const text = "The jury decides.\n\n<!-- page break -->\n\nThe judge instructs <!-- image --> the jury.";
+    const best = (try bestExcerpt(a, text, &.{.{ .text = "jury" }})).?;
+    try testing.expect(std.mem.indexOf(u8, best, "<!--") == null and std.mem.indexOf(u8, best, "break") == null);
+    for (try more(a, text, &.{"judge"}, null, 2)) |m| try testing.expect(std.mem.indexOf(u8, m, "<!--") == null);
 }

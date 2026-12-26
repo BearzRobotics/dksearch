@@ -106,14 +106,14 @@ pub const OwnerLogin = struct {
                 self.window_end_ns = t + 60 * std.time.ns_per_s;
             }
             if (self.failures >= 5) return .throttled;
+            // Counted before the slow check, so that requests sent at once cannot all get past the limit.
+            self.failures += 1;
         }
         const ok = self.secret.verifyPassword(self.gpa, self.io, password);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (!ok) {
-            self.failures += 1;
-            return .wrong;
-        }
+        if (!ok) return .wrong;
+        self.failures -|= 1;
         const max_age: u32 = self.days * 86400;
         const expiry = self.wall() + max_age;
         var v: [value_len]u8 = undefined;

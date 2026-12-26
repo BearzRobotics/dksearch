@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! The inline parser: turns the raw text of a paragraph or heading into
 //! emphasis, links, code spans and so on. It follows the CommonMark spec's
 //! appendix "A parsing strategy" (delimiter stack for emphasis, bracket stack
@@ -15,6 +16,28 @@ const Node = ast.Node;
 
 pub const Ref = struct { destination: []const u8, title: []const u8 };
 pub const RefMap = std.StringHashMapUnmanaged(Ref);
+
+/// Most characters inside the brackets of a link label (CommonMark 6.3).
+pub const max_label_chars = 999;
+
+/// Whether `inner`, the text between a label's brackets, is short enough.
+fn labelFits(inner: []const u8) bool {
+    if (inner.len <= max_label_chars) return true;
+    var chars: usize = 0;
+    // Every byte that does not continue a UTF-8 sequence starts a character.
+    for (inner) |c| chars += @intFromBool((c & 0xc0) != 0x80);
+    return chars <= max_label_chars;
+}
+
+/// Deepest parentheses accepted in a bare link destination. CommonMark lets an
+/// implementation limit them (to no less than three); cmark uses 32. Without a
+/// limit, repeated `[a](` takes quadratic time.
+pub const max_paren_depth = 32;
+
+/// Every use of a reference repeats its destination and title in the output,
+/// so their total is limited (otherwise output grows with the product of the
+/// definition's length and the number of uses). This is the smallest limit.
+pub const min_ref_expansion = 100_000;
 
 const Delim = struct {
     cc: u8,
@@ -40,21 +63,27 @@ const Bracket = struct {
 const Inl = struct {
     a: Allocator,
     refs: *const RefMap,
+    /// Null only where no nodes are made (`parseReference`).
+    nodes: ?*ast.NodeBudget = null,
+    /// Bytes that references may still add. Past it they stay text.
+    ref_budget: ?*usize = null,
     ext: opts.Extensions = .{},
     footnotes: ?*const std.StringHashMapUnmanaged(*Node) = null,
     subject: []const u8,
     pos: usize = 0,
+    html_misses: scan.Misses = .{},
     delims: ?*Delim = null,
     brackets: ?*Bracket = null,
+    /// Brackets that start at or before this index no longer need deactivating
+    /// (a link was found after them, so it was done then).
+    inactive_up_to: ?usize = null,
 
     fn peek(self: *const Inl) ?u8 {
         return if (self.pos < self.subject.len) self.subject[self.pos] else null;
     }
 
     fn newNode(self: *Inl, kind: ast.Kind) Allocator.Error!*Node {
-        const n = try self.a.create(Node);
-        n.* = .{ .kind = kind };
-        return n;
+        return self.nodes.?.create(self.a, .{ .kind = kind });
     }
 
     fn newText(self: *Inl, s: []const u8) Allocator.Error!*Node {
@@ -104,13 +133,16 @@ const Inl = struct {
     }
 
     fn parseNewline(self: *Inl, block: *Node) Allocator.Error!bool {
+        // Spaces typed at the end of the line. Ones written as `&#32;` are text
+        // and do not count.
+        var spaces: usize = 0;
+        while (spaces < self.pos and self.subject[self.pos - 1 - spaces] == ' ') spaces += 1;
         self.pos += 1; // the newline
-        var hard = false;
-        if (block.last_child) |last| {
-            if (last.kind == .text and last.literal.len > 0 and last.literal[last.literal.len - 1] == ' ') {
-                hard = last.literal.len >= 2 and last.literal[last.literal.len - 2] == ' ';
-                last.literal = std.mem.trimEnd(u8, last.literal, " ");
-            }
+        const hard = spaces >= 2;
+        if (spaces > 0) {
+            // They end the text node made from the same stretch of the source.
+            const last = block.last_child.?;
+            last.literal = last.literal[0 .. last.literal.len - spaces];
         }
         block.appendChild(try self.newNode(if (hard) .linebreak else .softbreak));
         // Leading spaces of the next line are dropped.
@@ -206,7 +238,7 @@ const Inl = struct {
     }
 
     fn parseHtmlTag(self: *Inl, block: *Node) Allocator.Error!bool {
-        const end = scan.htmlInline(self.subject, self.pos) orelse return false;
+        const end = scan.htmlInline(self.subject, self.pos, &self.html_misses) orelse return false;
         const n = try self.newNode(.html_inline);
         n.literal = self.subject[self.pos..end];
         block.appendChild(n);
@@ -422,12 +454,13 @@ const Inl = struct {
         return true;
     }
 
+    /// Skips spaces and tabs, with at most one line ending among them.
     fn spnl(self: *Inl) void {
         const s = self.subject;
-        while (self.pos < s.len and s[self.pos] == ' ') self.pos += 1;
+        while (self.pos < s.len and text.isSpaceOrTab(s[self.pos])) self.pos += 1;
         if (self.pos < s.len and s[self.pos] == '\n') {
             self.pos += 1;
-            while (self.pos < s.len and s[self.pos] == ' ') self.pos += 1;
+            while (self.pos < s.len and text.isSpaceOrTab(s[self.pos])) self.pos += 1;
         }
     }
 
@@ -436,16 +469,14 @@ const Inl = struct {
         const s = self.subject;
         if (self.pos >= s.len or s[self.pos] != '[') return 0;
         var p = self.pos + 1;
-        var items: usize = 0;
-        while (p < s.len) {
+        // Stops early: no label can be longer than this many bytes.
+        while (p < s.len and p - self.pos <= 4 * max_label_chars + 1) {
             const c = s[p];
-            if (c == ']') return p + 1 - self.pos;
+            if (c == ']') return if (labelFits(s[self.pos + 1 .. p])) p + 1 - self.pos else 0;
             if (c == '[') return 0;
             if (c == '\\' and p + 1 < s.len) {
                 p += 2;
             } else p += 1;
-            items += 1;
-            if (items > 1000) return 0;
         }
         return 0;
     }
@@ -476,6 +507,7 @@ const Inl = struct {
             if (c == '\\' and p + 1 < s.len and unicode.isAsciiPunct(s[p + 1])) {
                 p += 2;
             } else if (c == '(') {
+                if (depth == max_paren_depth) return null;
                 depth += 1;
                 p += 1;
             } else if (c == ')') {
@@ -518,6 +550,14 @@ const Inl = struct {
         return null;
     }
 
+    fn spendRef(self: *Inl, ref: Ref) bool {
+        const left = self.ref_budget orelse return true;
+        const cost = ref.destination.len + ref.title.len;
+        if (cost > left.*) return false;
+        left.* -= cost;
+        return true;
+    }
+
     fn parseCloseBracket(self: *Inl, block: *Node) Allocator.Error!bool {
         self.pos += 1;
         const start = self.pos;
@@ -538,20 +578,8 @@ const Inl = struct {
         var title: ?[]const u8 = null;
         var matched = false;
 
-        // A footnote reference: [^label] with a matching definition.
-        var footnote_key: ?[]const u8 = null;
-        if (self.ext.footnotes and !is_image and self.footnotes != null) {
-            const inner = self.subject[opener.index + 1 .. start - 1];
-            if (inner.len > 1 and inner[0] == '^' and std.mem.findAny(u8, inner, " \t\n[]") == null) {
-                const key = try text.normalizeLabel(self.a, inner[1..]);
-                if (self.footnotes.?.contains(key)) footnote_key = key;
-            }
-        }
-
         // An inline link: ( destination "title" )
-        if (footnote_key != null) {
-            matched = true;
-        } else if (self.peek() == '(') {
+        if (self.peek() == '(') {
             self.pos += 1;
             self.spnl();
             if (try self.parseLinkDestination()) |d| {
@@ -568,7 +596,21 @@ const Inl = struct {
             if (!matched) self.pos = save;
         }
 
-        if (!matched and footnote_key == null) {
+        // A footnote reference: [^label] with a matching definition. A valid
+        // inline link comes first, since that is what CommonMark makes of it.
+        var footnote_key: ?[]const u8 = null;
+        if (!matched and self.ext.footnotes and !is_image and self.footnotes != null) {
+            const inner = self.subject[opener.index + 1 .. start - 1];
+            if (inner.len > 1 and inner[0] == '^' and std.mem.findAny(u8, inner, " \t\n[]") == null) {
+                const key = try text.normalizeLabel(self.a, inner[1..]);
+                if (self.footnotes.?.contains(key)) {
+                    footnote_key = key;
+                    matched = true;
+                }
+            }
+        }
+
+        if (!matched) {
             // A reference link: [text][label], [text][] or [text].
             const before_label = self.pos;
             const n = self.parseLinkLabel();
@@ -581,14 +623,14 @@ const Inl = struct {
             }
             if (n == 0) self.pos = save;
             if (n == 2) self.pos = before_label + 2; // "[]" is consumed
-            if (label) |l| {
+            if (label) |l| if (labelFits(l[1 .. l.len - 1])) {
                 const key = try text.normalizeLabel(self.a, l[1 .. l.len - 1]);
-                if (self.refs.get(key)) |ref| {
+                if (self.refs.get(key)) |ref| if (self.spendRef(ref)) {
                     dest = ref.destination;
                     title = ref.title;
                     matched = true;
-                }
-            }
+                };
+            };
             if (!matched) self.pos = if (n == 0) save else self.pos;
         }
 
@@ -607,11 +649,14 @@ const Inl = struct {
             try self.processEmphasis(opener.prev_delim);
             self.brackets = opener.prev;
             opener.node.unlink();
-            if (!is_image) {
+            if (node.kind == .link) {
+                // Links may not contain links. Each bracket is visited once.
                 var o = self.brackets;
                 while (o) |b| : (o = b.prev) {
+                    if (self.inactive_up_to) |done| if (b.index <= done) break;
                     if (!b.image) b.active = false;
                 }
+                if (self.brackets) |top| self.inactive_up_to = top.index;
             }
             return true;
         }
@@ -663,10 +708,10 @@ pub fn parseReference(a: Allocator, refs: *RefMap, content: []const u8) Allocato
     return p.pos;
 }
 
-/// Consumes `' *(\n|$)'`.
+/// Consumes spaces and tabs followed by a line ending or the end.
 fn atLineEnd(p: *Inl) bool {
     var q = p.pos;
-    while (q < p.subject.len and p.subject[q] == ' ') q += 1;
+    while (q < p.subject.len and text.isSpaceOrTab(p.subject[q])) q += 1;
     if (q >= p.subject.len) {
         p.pos = q;
         return true;
@@ -686,7 +731,10 @@ pub fn processTree(
     refs: *const RefMap,
     footnotes: *const std.StringHashMapUnmanaged(*Node),
     ext: opts.Extensions,
+    ref_budget: usize,
+    nodes: *ast.NodeBudget,
 ) Allocator.Error!void {
+    var budget = ref_budget;
     var walker = ast.Walker.init(root);
     while (walker.next()) |ev| {
         if (!ev.entering) continue;
@@ -696,13 +744,15 @@ pub fn processTree(
                 var p: Inl = .{
                     .a = a,
                     .refs = refs,
+                    .nodes = nodes,
+                    .ref_budget = &budget,
                     .ext = ext,
                     .footnotes = footnotes,
                     .subject = std.mem.trim(u8, node.literal, " \t\n\r\x0b\x0c"),
                 };
                 node.literal = "";
                 try p.parseAll(node);
-                if (ext.autolinks) try autolink.process(a, node);
+                if (ext.autolinks) try autolink.process(a, node, nodes);
             },
             else => {},
         }

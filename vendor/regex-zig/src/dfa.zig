@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later WITH Simple-Library-Usage-exception
 //! Lazy DFA over the NFA program (program.zig, `Nfa`). It answers "where does
 //! a match end" (forward, unanchored) and "where does it start" (the same
 //! pattern compiled right to left, anchored at the end), in time linear in
@@ -424,7 +425,8 @@ pub const Dfa = struct {
             .not_word_boundary => (prev == .word) == (next != null and ByteSet.isWordByte(next.?)),
             .word_start => prev != .word and (next != null and ByteSet.isWordByte(next.?)),
             .word_end => prev == .word and !(next != null and ByteSet.isWordByte(next.?)),
-            .search_start => unreachable,
+            // `dfaEligible` keeps these out.
+            .search_start, .ascii_boundary, .ascii_not_boundary, .ucp_boundary, .ucp_not_boundary, .latin1_boundary, .latin1_not_boundary, .inner_line_start => unreachable,
         };
     }
 

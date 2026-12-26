@@ -12,12 +12,16 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const retrieve = @import("retrieve.zig");
 
 pub const Root = struct {
     /// The source (connector) name.
     connector: []const u8,
     /// The folder the source reads, as configured.
     base: []const u8,
+    /// Where the PDFs that the source's Markdown was made from are (`pdf_dir`), in the same folders under the same
+    /// names. Null: beside the Markdown.
+    pdfs: ?[]const u8 = null,
 };
 
 pub const Error = error{
@@ -40,11 +44,85 @@ pub const Served = struct {
     filename: []const u8,
 };
 
+pub const picture_mark = "#image=";
+const max_drawing = 3;
+
+/// Remembers where the pictures sit in the Markdown files asked for lately. A page with hundreds of pictures asks
+/// for each one separately, and reading a file of hundreds of megabytes every time would be far too slow.
+pub const Pictures = struct {
+    gpa: Allocator,
+    /// Held while a file is scanned too, so that the many requests of one page scan it once.
+    mutex: Io.Mutex = .init,
+    slots: [16]?Entry = @splat(null),
+    next: usize = 0,
+    /// How many files have been scanned.
+    scans: u64 = 0,
+    /// How many PDF pages are being drawn now.
+    drawing: std.atomic.Value(u32) = .init(0),
+
+    const Entry = struct { path: []u8, size: u64, mtime: i96, spans: []retrieve.Span };
+
+    pub fn deinit(self: *Pictures) void {
+        for (&self.slots) |*slot| self.free(slot);
+    }
+
+    fn free(self: *Pictures, slot: *?Entry) void {
+        const e = slot.* orelse return;
+        self.gpa.free(e.path);
+        self.gpa.free(e.spans);
+        slot.* = null;
+    }
+
+    /// The place of picture `n` of the open file, or null if it has no such picture.
+    fn span(self: *Pictures, io: Io, found: Found, n: usize) Error!?retrieve.Span {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        for (self.slots) |slot| if (slot) |e| {
+            if (e.size == found.size and e.mtime == found.mtime and std.mem.eql(u8, e.path, found.path))
+                return if (n < e.spans.len) e.spans[n] else null;
+        };
+        const bytes = try readAll(io, self.gpa, found);
+        defer self.gpa.free(bytes);
+        const spans = try retrieve.inlineImageSpans(self.gpa, bytes);
+        errdefer self.gpa.free(spans);
+        const path = try self.gpa.dupe(u8, found.path);
+        const slot = &self.slots[self.next];
+        self.next = (self.next + 1) % self.slots.len;
+        self.free(slot);
+        slot.* = .{ .path = path, .size = found.size, .mtime = found.mtime, .spans = spans };
+        self.scans += 1;
+        return if (n < spans.len) spans[n] else null;
+    }
+};
+
+/// An original that passed every check, still open.
+const Found = struct { file: Io.File, path: []const u8, size: u64, mtime: i96, limit: u64 };
+
+fn readAll(io: Io, gpa: Allocator, found: Found) Error![]u8 {
+    var buf: [16 * 1024]u8 = undefined;
+    var fr = found.file.reader(io, &buf);
+    return fr.interface.allocRemaining(gpa, .limited(found.limit)) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return error.TooLarge,
+        error.ReadFailed => return error.Io,
+    };
+}
+
+/// An original to be sent from the open file, so that it is never held in memory whole. The caller closes it.
+pub const Stream = struct { file: Io.File, size: u64, content_type: []const u8, inline_view: bool, filename: []const u8 };
+
 pub const Service = struct {
     io: Io,
     roots: []const Root,
     /// Largest file served, in bytes. A response is built in memory.
     max_bytes: u64 = 64 * 1024 * 1024,
+    /// The limit for Markdown, whose inline pictures are read back from the file (see the files connector), and for
+    /// sending one whole.
+    max_markdown_bytes: u64 = 512 * 1024 * 1024,
+    /// The largest whole PDF sent.
+    max_pdf_bytes: u64 = 512 * 1024 * 1024,
+    /// Without it every picture request reads and scans the whole file.
+    pictures: ?*Pictures = null,
 
     pub fn rootFor(self: *const Service, connector: []const u8) ?Root {
         for (self.roots) |r| if (std.mem.eql(u8, r.connector, connector)) return r;
@@ -57,6 +135,107 @@ pub const Service = struct {
     }
 
     pub fn read(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Served {
+        // `book.md#image=3` is one picture inside a book. A `#` of a file's own name is written as `%23`.
+        if (std.mem.indexOf(u8, url, picture_mark)) |at| {
+            const n = std.fmt.parseInt(usize, url[at + picture_mark.len ..], 10) catch return error.NotFound;
+            const image = try self.picture(arena, connector, url[0..at], n) orelse return error.NotFound;
+            const book = url[(std.mem.lastIndexOfScalar(u8, url[0..at], '/') orelse 0) + 1 .. at];
+            const name = try std.fmt.allocPrint(arena, "{s}-{d}.{s}", .{ book, n + 1, image.mime["image/".len..] });
+            return .{ .bytes = image.bytes, .content_type = image.mime, .inline_view = true, .filename = name };
+        }
+        const found = try self.open(arena, connector, url);
+        defer found.file.close(self.io);
+        // Held in memory: only `stream` sends anything larger, a book in Markdown included.
+        if (found.size > self.max_bytes) return error.TooLarge;
+        const bytes = try readAll(self.io, arena, found);
+        const name = if (std.mem.lastIndexOfScalar(u8, found.path, '/')) |i| found.path[i + 1 ..] else found.path;
+        const kind = classify(name);
+        return .{ .bytes = bytes, .content_type = kind.content_type, .inline_view = kind.inline_view, .filename = name };
+    }
+
+    /// Like `read`, for a whole file that is to be sent as it is read.
+    pub fn stream(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Stream {
+        const found = try self.open(arena, connector, url);
+        const name = if (std.mem.lastIndexOfScalar(u8, found.path, '/')) |i| found.path[i + 1 ..] else found.path;
+        const kind = classify(name);
+        return .{ .file = found.file, .size = found.size, .content_type = kind.content_type, .inline_view = kind.inline_view, .filename = name };
+    }
+
+    /// The real path of the PDF a document came from: the file itself, or for `a/b.md` the `a/b.pdf` under the
+    /// source's `pdfs` folder. Null if there is none. Like every original it must lie inside its folder.
+    pub fn pdfPath(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Allocator.Error!?[]const u8 {
+        const root = self.rootFor(connector) orelse return null;
+        if (!std.mem.startsWith(u8, url, "file://")) return null;
+        const bare = url[0 .. std.mem.indexOf(u8, url, picture_mark) orelse url.len];
+        const path = try decodePath(arena, bare["file://".len..]);
+        if (path.len == 0 or path[0] != '/') return null;
+        const dir = Io.Dir.cwd();
+        const real_root = dir.realPathFileAlloc(self.io, root.base, arena) catch return null;
+        const real_file = dir.realPathFileAlloc(self.io, path, arena) catch return null;
+        if (!within(real_root, real_file) or real_file.len <= real_root.len) return null;
+        if (std.ascii.endsWithIgnoreCase(real_file, ".pdf")) return real_file;
+        if (!std.ascii.endsWithIgnoreCase(real_file, ".md")) return null;
+        const pdf_dir = dir.realPathFileAlloc(self.io, root.pdfs orelse root.base, arena) catch return null;
+        const rel = std.mem.trimStart(u8, real_file[real_root.len .. real_file.len - ".md".len], "/");
+        for ([_][]const u8{ ".pdf", ".PDF" }) |ext| {
+            const want = try std.fmt.allocPrint(arena, "{s}/{s}{s}", .{ pdf_dir, rel, ext });
+            const real = dir.realPathFileAlloc(self.io, want, arena) catch continue;
+            if (within(pdf_dir, real)) return real;
+        }
+        return null;
+    }
+
+    /// Page `page` (from 1) of the PDF at `path` (from `pdfPath`) as a PNG, drawn by `pdftoppm`. One page is small
+    /// however large the book is.
+    pub fn pdfPage(self: *const Service, arena: Allocator, path: []const u8, page: u32) (Error || error{Busy})![]const u8 {
+        if (page == 0) return error.NotFound;
+        if (self.pictures) |p| {
+            if (p.drawing.fetchAdd(1, .acquire) >= max_drawing) {
+                _ = p.drawing.fetchSub(1, .release);
+                return error.Busy;
+            }
+        }
+        defer if (self.pictures) |p| {
+            _ = p.drawing.fetchSub(1, .release);
+        };
+        var num: [12]u8 = undefined;
+        const n = std.fmt.bufPrint(&num, "{d}", .{page}) catch unreachable;
+        const r = std.process.run(arena, self.io, .{
+            .argv = &.{ "pdftoppm", "-f", n, "-l", n, "-r", "100", "-png", "-singlefile", path },
+            .stdout_limit = .limited(32 * 1024 * 1024),
+            .stderr_limit = .limited(64 * 1024),
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } },
+        }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Io,
+        };
+        // A page past the end gives no picture.
+        if (!std.mem.startsWith(u8, r.stdout, "\x89PNG")) return error.NotFound;
+        return r.stdout;
+    }
+
+    /// The whole PDF at `path` (from `pdfPath`), for the browser's own viewer.
+    pub fn wholePdf(self: *const Service, arena: Allocator, path: []const u8) Error!Stream {
+        var file = Io.Dir.cwd().openFile(self.io, path, .{}) catch return error.NotFound;
+        errdefer file.close(self.io);
+        const st = file.stat(self.io) catch return error.Io;
+        if (st.size > self.max_pdf_bytes) return error.TooLarge;
+        const name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |i| path[i + 1 ..] else path;
+        return .{ .file = file, .size = st.size, .content_type = "application/pdf", .inline_view = true, .filename = try arena.dupe(u8, name) };
+    }
+
+    /// Picture `n` embedded in a Markdown original, or null if there is none (see `retrieve.nthInlineImage`).
+    pub fn picture(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8, n: usize) Error!?retrieve.Image {
+        const found = try self.open(arena, connector, url);
+        defer found.file.close(self.io);
+        const cache = self.pictures orelse return retrieve.nthInlineImage(arena, try readAll(self.io, arena, found), n);
+        const at = try cache.span(self.io, found, n) orelse return null;
+        const part = try arena.alloc(u8, at.len);
+        const got = found.file.readPositionalAll(self.io, part, at.start) catch return error.Io;
+        return retrieve.nthInlineImage(arena, part[0..got], 0);
+    }
+
+    fn open(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Found {
         const root = self.rootFor(connector) orelse return error.NotServed;
         if (!std.mem.startsWith(u8, url, "file://")) return error.NotServed;
         const path = try decodePath(arena, url["file://".len..]);
@@ -68,20 +247,12 @@ pub const Service = struct {
         if (!within(real_root, real_file)) return error.Forbidden;
 
         var file = dir.openFile(self.io, real_file, .{}) catch return error.NotFound;
-        defer file.close(self.io);
+        errdefer file.close(self.io);
         const st = file.stat(self.io) catch return error.Io;
         if (st.kind != .file) return error.NotFound;
-        if (st.size > self.max_bytes) return error.TooLarge;
-        var buf: [16 * 1024]u8 = undefined;
-        var fr = file.reader(self.io, &buf);
-        const bytes = fr.interface.allocRemaining(arena, .limited(self.max_bytes)) catch |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            error.StreamTooLong => return error.TooLarge,
-            error.ReadFailed => return error.Io,
-        };
-        const name = if (std.mem.lastIndexOfScalar(u8, real_file, '/')) |i| real_file[i + 1 ..] else real_file;
-        const kind = classify(name);
-        return .{ .bytes = bytes, .content_type = kind.content_type, .inline_view = kind.inline_view, .filename = name };
+        const limit = if (std.ascii.endsWithIgnoreCase(real_file, ".md")) @max(self.max_bytes, self.max_markdown_bytes) else self.max_bytes;
+        if (st.size > limit) return error.TooLarge;
+        return .{ .file = file, .path = real_file, .size = st.size, .mtime = st.mtime.nanoseconds, .limit = limit };
     }
 };
 
@@ -248,4 +419,57 @@ test "reads files below the folder; refuses everything else" {
     // Too big.
     const small: Service = .{ .io = testing.io, .roots = &roots, .max_bytes = 5 };
     try testing.expectError(error.TooLarge, small.read(a, "notes", try std.fmt.allocPrint(a, "file://{s}/big.bin", .{base})));
+}
+
+test "a picture is found from a remembered place; the file is scanned once, and again when it changes" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // "R0lG" is "GIF", "UE5H" is "PNG".
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b.md", .data = "# B\n\n![](data:image/gif;base64,R0lG)\n\ntext ![x](data:image/png;base64,UE5H)\n" });
+    const base = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const roots = [_]Root{.{ .connector = "books", .base = base }};
+    var cache: Pictures = .{ .gpa = testing.allocator };
+    defer cache.deinit();
+    const svc: Service = .{ .io = testing.io, .roots = &roots, .pictures = &cache };
+    const url = try std.fmt.allocPrint(a, "file://{s}/b.md", .{base});
+
+    try testing.expectEqualStrings("PNG", (try svc.picture(a, "books", url, 1)).?.bytes);
+    try testing.expectEqualStrings("GIF", (try svc.picture(a, "books", url, 0)).?.bytes);
+    try testing.expect(try svc.picture(a, "books", url, 2) == null);
+    const one = try svc.read(a, "books", try std.fmt.allocPrint(a, "{s}#image=1", .{url}));
+    try testing.expectEqualStrings("PNG", one.bytes);
+    try testing.expectEqualStrings("image/png", one.content_type);
+    try testing.expectEqualStrings("b.md-2.png", one.filename);
+    try testing.expectEqual(@as(u64, 1), cache.scans);
+
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "b.md", .data = "![](data:image/png;base64,UE5H)" });
+    try testing.expectEqualStrings("PNG", (try svc.picture(a, "books", url, 0)).?.bytes);
+    try testing.expectEqual(@as(u64, 2), cache.scans);
+}
+
+test "the PDF of a converted book is found in the folder that mirrors it, and nowhere else" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try tmp.dir.createDirPath(testing.io, "md/law");
+    try tmp.dir.createDirPath(testing.io, "lib/law");
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "md/law/jury.md", .data = "x" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "md/law/alone.md", .data = "x" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "lib/law/jury.pdf", .data = "%PDF-1.4" });
+    const abs = try tmp.dir.realPathFileAlloc(testing.io, ".", a);
+    const roots = [_]Root{.{ .connector = "books", .base = try std.fmt.allocPrint(a, "{s}/md", .{abs}), .pdfs = try std.fmt.allocPrint(a, "{s}/lib", .{abs}) }};
+    const svc: Service = .{ .io = testing.io, .roots = &roots };
+    const found = (try svc.pdfPath(a, "books", try std.fmt.allocPrint(a, "file://{s}/md/law/jury.md", .{abs}))).?;
+    try testing.expect(std.mem.endsWith(u8, found, "/lib/law/jury.pdf"));
+    const sent = try svc.wholePdf(a, found);
+    defer sent.file.close(testing.io);
+    try testing.expectEqual(@as(u64, 8), sent.size);
+    try testing.expect(try svc.pdfPath(a, "books", try std.fmt.allocPrint(a, "file://{s}/md/law/alone.md", .{abs})) == null);
+    try testing.expect(try svc.pdfPath(a, "books", try std.fmt.allocPrint(a, "file://{s}/lib/law/jury.pdf", .{abs})) == null);
+    try testing.expect(try svc.pdfPath(a, "other", try std.fmt.allocPrint(a, "file://{s}/md/law/jury.md", .{abs})) == null);
 }

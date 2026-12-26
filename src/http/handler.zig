@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const http = std.http;
 const dk = @import("dksearch");
+const brand = @import("brand.zig");
 const query = @import("query.zig");
 const html = @import("html.zig");
 
@@ -17,7 +18,21 @@ pub const Response = struct {
     content_type: []const u8,
     body: []const u8,
     headers: []const Header = &.{},
+    /// Sent in place of `body`, from the open file; whoever sends the response closes it.
+    file: ?FileBody = null,
+    /// Sent in place of `body`, in pieces as it is made. What it points to lives as long as the response.
+    live: ?Live = null,
 };
+
+/// The connection a live response writes to. `Gone` once the reader is no longer there.
+pub const LiveOut = struct {
+    ctx: *anyopaque,
+    send: *const fn (ctx: *anyopaque, bytes: []const u8) error{Gone}!void,
+};
+
+pub const Live = struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque, out: LiveOut) void };
+
+pub const FileBody = struct { io: std.Io, file: std.Io.File, size: u64 };
 
 /// Longest filter value (language, connector) we accept.
 const max_filter_bytes = 64;
@@ -53,11 +68,15 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, home, search_page, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, home, search_page, chat_page, chat_live, chats_action, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
     if (std.mem.eql(u8, path, "/search")) return .search_page;
+    if (std.mem.eql(u8, path, "/chat")) return .chat_page;
+    if (std.mem.eql(u8, path, "/chat/live")) return .chat_live;
+    if (std.mem.eql(u8, path, "/chats")) return .chats_action;
+    if (std.mem.eql(u8, path, "/cite")) return .cite;
     if (std.mem.eql(u8, path, "/sources")) return .sources_page;
     if (std.mem.eql(u8, path, "/help") or std.mem.eql(u8, path, "/help/search")) return .help_search;
     if (std.mem.eql(u8, path, "/help/regex")) return .help_regex;
@@ -76,6 +95,9 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/api/v1/peers")) return .api_peers;
     if (std.mem.eql(u8, path, "/api/v1/health")) return .api_health;
     if (std.mem.eql(u8, path, "/assets/style.css")) return .style;
+    if (std.mem.eql(u8, path, "/assets/brand.css")) return .brand_style;
+    if (std.mem.eql(u8, path, "/assets/logo")) return .brand_logo;
+    if (std.mem.eql(u8, path, "/assets/favicon")) return .brand_favicon;
     if (std.mem.eql(u8, path, "/assets/search.js")) return .search_script;
     if (std.mem.startsWith(u8, path, "/doc/")) return .document;
     if (std.mem.startsWith(u8, path, "/zim/")) return .zim;
@@ -141,6 +163,12 @@ pub const Services = struct {
     per_domain: u32 = 0,
     /// The collection the search page searches when nothing is picked (`search.default_collection`).
     default_collection: ?[]const u8 = null,
+    /// The sources a visitor ticked for an answer (`source=` as written) and the names they stand for. Set for each
+    /// request by `choosingSources`; none ticked: every source the caller may see.
+    answer_sources: []const []const u8 = &.{},
+    answer_only: ?[]const []const u8 = null,
+    /// `search.translate_url`: the translation service linked from web results.
+    translate_url: ?[]const u8 = null,
     /// A document server that office files can be opened in (`[docserver]`).
     docserver: ?*const dk.docserver.Service = null,
     /// The optional AI answer over retrieved passages (`[answers]`; null when off).
@@ -168,7 +196,49 @@ pub const Services = struct {
     scope: dk.access.Scope = .{},
     /// True if the caller presented a valid API key (as opposed to being anonymous).
     keyed: bool = false,
+    /// Limits how often visitors without a key can set off work beyond the search itself.
+    throttle: ?*Throttle = null,
+    /// Set for a request over that limit: it is searched, without meaning, other nodes or the web.
+    throttled: bool = false,
+    /// The owner's saved conversations (`[answers] save_chats`); null: conversations are held in memory alone.
+    chats: ?*dk.chats.Store = null,
+    /// Where the answer's words go as they are written, for a live response.
+    live: ?LiveOut = null,
 };
+
+/// A count for each minute, shared by all anonymous callers (behind a proxy their addresses are not to be had).
+pub const Throttle = struct {
+    per_minute: u32,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    window: i64 = 0,
+    used: u32 = 0,
+
+    pub fn allow(self: *Throttle) bool {
+        const window = @divFloor(std.Io.Clock.real.now(self.io).toSeconds(), 60);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (window != self.window) {
+            self.window = window;
+            self.used = 0;
+        }
+        if (self.used >= self.per_minute) return false;
+        self.used += 1;
+        return true;
+    }
+};
+
+/// Whether this request would ask a model server, another node or a web provider.
+fn wantsCostly(services: Services, r: Route, params: query.Params) bool {
+    // Retrieval compares passages with a model, and an answer asks one several times.
+    if (r == .api_retrieve and services.embed != null and params.get("q") != null) return true;
+    if ((r == .chat_page or r == .chat_live or r == .api_answer) and services.answers != null and params.get("q") != null) return true;
+    if (wantsSemantic(params) and services.embed != null) return true;
+    if (wantsPeers(params) and services.peers != null) return true;
+    const fb = services.fallback orelse return false;
+    if (fb.service == null or params.get("q") == null) return false;
+    return fb.auto or if (params.get("web")) |v| std.mem.eql(u8, v, "1") else false;
+}
 
 /// Limits `q` to what the caller may see and tells it what the `collection:` names mean.
 fn limitQuery(arena: Allocator, q: *dk.search.Query, services: Services) error{OutOfMemory}!void {
@@ -445,7 +515,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .logout_action or r == .feedback_action or r == .suggest_action) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -474,6 +544,9 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
                 resp.headers = headersWith(arena, &.{ .{ .name = "retry-after", .value = secs }, no_store });
                 return resp;
             }
+            if (!c.keyed) if (services.throttle) |t2| if (wantsCostly(services, r, t.params) and !t2.allow()) {
+                services.throttled = true;
+            };
         },
         .refused => |why| {
             var resp = if (is_api) try apiError(arena, .unauthorized, "invalid_key", why) else try htmlError(arena, .unauthorized, "Not allowed", why);
@@ -500,6 +573,9 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
             break :blk htmlResponse(arena, .ok, aw.written());
         },
         .style => .{ .status = .ok, .content_type = css_ct, .body = html.style_css, .headers = headersWith(arena, &.{asset_cache}) },
+        .brand_style => .{ .status = .ok, .content_type = css_ct, .body = brand.current.css, .headers = headersWith(arena, &.{asset_cache}) },
+        .brand_logo => try brandAsset(arena, brand.current.logo),
+        .brand_favicon => try brandAsset(arena, brand.current.favicon),
         .search_script => .{ .status = .ok, .content_type = "text/javascript; charset=utf-8", .body = html.search_js, .headers = headersWith(arena, &.{asset_cache}) },
         .api_health => try jsonResponse(arena, .ok, .{ .status = "ok" }),
         .help_search => blk: {
@@ -515,7 +591,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .api_search => try apiSearch(arena, searcher, regex, services, try sourceChoices(arena, services), try sourceBoosts(arena, services), t.params),
         .api_retrieve => try apiRetrieve(arena, searcher, services, t.params),
         .api_answer => try apiAnswer(arena, searcher, services, t.params),
-        .api_suggest => try apiSuggest(arena, searcher, t.params),
+        .api_suggest => try apiSuggest(arena, searcher, services, t.params),
         .unlock_page => try unlockPage(arena, services, method, caller),
         .login_page => try loginPage(arena, services, method, caller),
         .logout_action => try logoutAction(arena, services),
@@ -526,6 +602,10 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .api_export => try apiExport(arena, searcher, services, t.params),
         .api_peers => try apiPeers(arena, services),
         .search_page => try pageSearch(arena, searcher, regex, services, try sourceChoicesFor(arena, services, searcher), try sourceBoosts(arena, services), t.params),
+        .chat_page => try chatPage(arena, searcher, services, t.params),
+        .chat_live => try chatLive(arena, searcher, services, t.params),
+        .chats_action => try chatsAction(arena, services, method, caller),
+        .cite => try followCitation(arena, searcher, services, t.params),
         .sources_page => try sourcesPage(arena, searcher, services),
         .document => try documentPage(arena, searcher, services, t.path, t.params),
         .zim => try zimPage(arena, services, t.path),
@@ -712,6 +792,14 @@ fn peerNames(arena: Allocator, services: Services) error{OutOfMemory}![]const []
     return names[0..n];
 }
 
+/// Whether `q` asks for words and nothing else. A condition (a filter, `site:`, `-word`, a phrase) is applied by the
+/// word search only, so documents found by meaning could break it.
+fn unconditional(q: dk.search.Query) bool {
+    if (q.filters.len > 0 or q.filter_strings.len > 0 or q.connector != null or q.language != null or q.content_type != null) return false;
+    if (std.mem.indexOfAny(u8, q.text, ":\"") != null) return false;
+    return !std.mem.startsWith(u8, q.text, "-") and std.mem.indexOf(u8, q.text, " -") == null;
+}
+
 const SemanticResult = struct { page: dk.search.Page, note: SemanticNote };
 
 fn wantsSemantic(params: query.Params) bool {
@@ -730,6 +818,7 @@ fn semanticSearch(arena: Allocator, searcher: dk.search.Searcher, services: Serv
         }
     }.run;
     const svc = services.embed orelse return lexical(arena, searcher, q, "this server has no embedding model configured");
+    if (services.throttled) return lexical(arena, searcher, q, "too many such searches this minute; try again shortly, or sign in");
     const text = params.get("q") orelse "";
     if (text.len == 0 or q.offset != 0) return lexical(arena, searcher, q, "semantic ordering applies to the first page of a search with words");
     // Lazy mode makes the vectors a search lacks, so it needs the store to write to (and creates it) and the texts to embed.
@@ -747,7 +836,7 @@ fn semanticSearch(arena: Allocator, searcher: dk.search.Searcher, services: Serv
     const made_now: u32 = if (lazy) @intCast(dk.embed.fillMissing(arena, svc.client, &store, services.content.?, page.hits, svc.client.settings.lazy_max, svc.client.settings.lazy_timeout_ms)) else 0;
     // With the vector index and no filters: the nearest documents of the whole index join the lexical candidates, so
     // a document the words missed can be found. (A filter or a language needs the lexical side to apply it.)
-    if (svc.holder) |holder| if (q.filters.len == 0 and q.connector == null and q.language == null and q.content_type == null) {
+    if (svc.holder) |holder| if (unconditional(q)) {
         if (holder.acquire()) |idx| {
             defer holder.release(idx);
             const near = try idx.search(arena, vecs[0], wide.limit);
@@ -759,7 +848,7 @@ fn semanticSearch(arena: Allocator, searcher: dk.search.Searcher, services: Serv
                 };
                 if (found == null) {
                     const info = searcher.info(arena, n.id) catch null;
-                    if (info) |h| if (services.scope.allows(h.connector) and !hitBlocked(services, h)) {
+                    if (info) |h| if (services.scope.allows(h.connector) and !hitBlocked(services, h) and (searcher.visible(arena, n.id, q.safe_search) catch false)) {
                         found = h;
                     };
                 }
@@ -801,7 +890,7 @@ fn statusText(s: dk.peers.Status) []const u8 {
 /// not ask, there are no peers, or the caller's view is limited (a restricted caller is never given other nodes'
 /// results, and a restricted node's answers are not for sale to peers with a wider key), or this is not the first page.
 fn federate(arena: Allocator, services: Services, params: query.Params, q: dk.search.Query, local: []const dk.search.Hit) error{OutOfMemory}!?Federated {
-    if (!wantsPeers(params)) return null;
+    if (!wantsPeers(params) or services.throttled) return null;
     const svc = services.peers orelse return null;
     if (svc.enabledCount() == 0 or services.scope.sources != null or q.offset != 0) return null;
     const text = params.get("q") orelse return null;
@@ -918,13 +1007,285 @@ fn apiExport(arena: Allocator, searcher: dk.search.Searcher, services: Services,
 }
 
 const AnswerOutcome = union(enum) {
-    ok: struct { text: []const u8, model: []const u8, passages: []const dk.answer.Passage },
+    /// `partial`: searching the long documents ran out of time, so the passages are from the others only.
+    ok: struct { text: []const u8, model: []const u8, passages: []const dk.answer.Passage, partial: bool = false },
     off,
     no_passages,
+    timed_out,
     busy,
     unavailable,
     bad_question,
 };
+
+/// The owner's logo or favicon; a picture opened by itself runs nothing (an SVG can carry script).
+pub fn brandAsset(arena: Allocator, asset: ?brand.Asset) error{OutOfMemory}!Response {
+    const a = asset orelse return try htmlError(arena, .not_found, "Not found", "That page does not exist.");
+    var headers = headersWith(arena, &.{asset_cache});
+    const own = try arena.dupe(Header, headers);
+    for (own) |*h| if (std.mem.eql(u8, h.name, "content-security-policy")) {
+        h.value = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    };
+    headers = own;
+    return .{ .status = .ok, .content_type = a.content_type, .body = a.bytes, .headers = headers };
+}
+
+/// The passages `/api/v1/retrieve` gives for these words; none if it gives an error.
+fn retrieveChunks(arena: Allocator, searcher: dk.search.Searcher, services: Services, k: u32, words: []const u8, about: ?[]const u8, court: ?[]const u8, timed_out: *bool) error{OutOfMemory}![]const std.json.Value {
+    var target: std.Io.Writer.Allocating = .init(arena);
+    const w = &target.writer;
+    w.print("/api/v1/retrieve?k={d}&q=", .{k}) catch return error.OutOfMemory;
+    query.writeEncoded(w, words) catch return error.OutOfMemory;
+    if (about) |a| {
+        w.writeAll("&about=") catch return error.OutOfMemory;
+        query.writeEncoded(w, a) catch return error.OutOfMemory;
+    }
+    if (court) |c| w.print("&court={s}", .{c}) catch return error.OutOfMemory;
+    for (services.answer_sources) |s| {
+        w.writeAll("&source=") catch return error.OutOfMemory;
+        query.writeEncoded(w, s) catch return error.OutOfMemory;
+    }
+    const t = query.parseTarget(arena, target.written()) catch return error.OutOfMemory;
+    const resp = try apiRetrieve(arena, searcher, services, t.params);
+    if (resp.status != .ok) return &.{};
+    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, resp.body, .{}) catch return &.{};
+    if (parsed != .object) return &.{};
+    if (parsed.object.get("passages_timed_out")) |v| if (v == .bool and v.bool) {
+        timed_out.* = true;
+    };
+    const found = parsed.object.get("chunks") orelse return &.{};
+    return if (found == .array) found.array.items else &.{};
+}
+
+/// Up to `limit` passages taken from each of `lists` in turn, each passage once.
+fn inTurn(arena: Allocator, lists: []const []const std.json.Value, limit: u32) error{OutOfMemory}![]const std.json.Value {
+    var out: std.ArrayList(std.json.Value) = .empty;
+    // Each list keeps one document to a third of its places; taken together they must too. A second round fills what
+    // is left when there are too few documents.
+    const share = @max(1, (limit + 2) / 3);
+    for ([_]bool{ true, false }) |capped| {
+        var i: usize = 0;
+        var more = true;
+        while (out.items.len < limit and more) : (i += 1) {
+            more = false;
+            for (lists) |list| {
+                if (i >= list.len) continue;
+                more = true;
+                if (out.items.len >= limit) continue;
+                if (capped and ofSameDocument(out.items, list[i]) >= share) continue;
+                for (out.items) |have| {
+                    if (try samePassage(arena, have, list[i])) break;
+                } else try out.append(arena, list[i]);
+            }
+        }
+    }
+    return out.items;
+}
+
+fn ofSameDocument(have: []const std.json.Value, c: std.json.Value) usize {
+    const want = if (c == .object) c.object.get("doc_id") orelse return 0 else return 0;
+    var n: usize = 0;
+    for (have) |h| {
+        const id = if (h == .object) h.object.get("doc_id") orelse continue else continue;
+        if (id == .string and want == .string and std.mem.eql(u8, id.string, want.string)) n += 1;
+    }
+    return n;
+}
+
+/// The year of a passage's work: from its title, else from its file's name.
+fn yearOfSource(arena: Allocator, title: ?[]const u8, url: ?std.json.Value) ?u16 {
+    if (title) |t| if (dk.answer.yearOf(t)) |y| return y;
+    const u = if (url) |v| (if (v == .string) v.string else return null) else return null;
+    if (!std.mem.startsWith(u8, u, "file://")) return null;
+    const name = arena.dupe(u8, u[if (std.mem.lastIndexOfScalar(u8, u, '/')) |i| i + 1 else 0..]) catch return null;
+    const decoded = std.Uri.percentDecodeInPlace(name);
+    return dk.answer.yearOf(decoded[0 .. std.mem.lastIndexOfScalar(u8, decoded, '.') orelse decoded.len]);
+}
+
+/// Up to two thirds of `limit` passages about `state` from `found`, then those of `general`, each once.
+fn stateFirst(arena: Allocator, state: dk.jurisdiction.State, found: []const std.json.Value, general: []const std.json.Value, limit: u32) error{OutOfMemory}![]const std.json.Value {
+    var there: std.ArrayList(std.json.Value) = .empty;
+    for (found) |c| {
+        if (there.items.len >= @max(1, limit * 2 / 3)) break;
+        const o = switch (c) {
+            .object => |x| x,
+            else => continue,
+        };
+        const field = struct {
+            fn get(map: std.json.ObjectMap, name: []const u8) []const u8 {
+                return switch (map.get(name) orelse .null) {
+                    .string => |s| s,
+                    else => "",
+                };
+            }
+        }.get;
+        if (dk.jurisdiction.about(state, field(o, "title"), field(o, "url"), field(o, "source"), field(o, "text"))) try there.append(arena, c);
+    }
+    var out: std.ArrayList(std.json.Value) = .empty;
+    try out.appendSlice(arena, there.items);
+    for (general) |c| {
+        if (out.items.len >= limit) break;
+        for (out.items) |have| {
+            if (try samePassage(arena, have, c)) break;
+        } else try out.append(arena, c);
+    }
+    return out.items;
+}
+
+/// The most chunks of one long document that are compared with a question by meaning.
+const meaning_chunks_per_document = 16;
+
+/// The passages of the documents whose stored vectors are nearest the question, one a document: what words cannot
+/// find, such as "boss" and "jury duty" for a law about an employer and a juror. Empty without `[embeddings]`, a
+/// vector index (`dksearch embed`) or an answering model server.
+fn meaningPassages(arena: Allocator, searcher: dk.search.Searcher, services: Services, question: []const u8, limit: u32) error{OutOfMemory}![]const std.json.Value {
+    const svc = services.embed orelse return &.{};
+    const holder = svc.holder orelse return &.{};
+    const store = services.content orelse return &.{};
+    const settings = svc.client.settings;
+    const asked = svc.client.embed(arena, &.{try settings.queryText(arena, question)}) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else &.{};
+    if (asked.len != 1) return &.{};
+    const idx = holder.acquire() orelse return &.{};
+    defer holder.release(idx);
+    // More than are wanted, as some may not be this caller's to see.
+    const near = try idx.search(arena, asked[0], limit * 3);
+    const terms = try dk.retrieve.queryTerms(arena, question);
+    var out: std.ArrayList(std.json.Value) = .empty;
+    for (near) |n| {
+        if (out.items.len >= limit) break;
+        const hit = (searcher.info(arena, n.id) catch null) orelse continue;
+        if (!services.scope.allows(hit.connector) or hitBlocked(services, hit)) continue;
+        if (!chosen(services, hit.connector)) continue;
+        if (!(searcher.visible(arena, n.id, services.safe) catch false)) continue;
+        const text = store.get(arena, n.id) catch continue;
+        const chunks = dk.retrieve.chunk(arena, limitedText(text), .{ .chunk_chars = 1200, .overlap = 150 }) catch return error.OutOfMemory;
+        if (chunks.len == 0) continue;
+        const best = chunks[try nearestChunk(arena, svc, asked[0], terms, chunks)];
+        var heading: std.json.Array = .init(arena);
+        for (best.heading) |h| try heading.append(.{ .string = h });
+        var o: std.json.ObjectMap = .empty;
+        // Counted against this document's share of the places.
+        try o.put(arena, "doc_id", .{ .string = try arena.dupe(u8, &std.fmt.bytesToHex(n.id, .lower)) });
+        try o.put(arena, "text", .{ .string = best.text });
+        try o.put(arena, "source", .{ .string = hit.connector });
+        if (hit.title) |t| try o.put(arena, "title", .{ .string = t });
+        if (hit.url) |u| try o.put(arena, "url", .{ .string = u });
+        try o.put(arena, "view_url", .{ .string = try std.fmt.allocPrint(arena, "/doc/{s}", .{std.fmt.bytesToHex(n.id, .lower)}) });
+        if (best.page) |p| try o.put(arena, "page", .{ .integer = p });
+        try o.put(arena, "heading", .{ .array = heading });
+        try out.append(arena, .{ .object = o });
+    }
+    return out.items;
+}
+
+/// Which of a document's chunks is nearest in meaning to `asked`. Of a long document, only those that share most words
+/// with the question are compared (its first ones if none does). The first chunk if the model cannot be asked.
+fn nearestChunk(arena: Allocator, svc: *const dk.embed.Service, asked: []const f32, terms: []const []const u8, chunks: []const dk.retrieve.Chunk) error{OutOfMemory}!usize {
+    if (chunks.len == 1) return 0;
+    var pool: std.ArrayList(usize) = .empty;
+    if (chunks.len > meaning_chunks_per_document) {
+        const texts = try arena.alloc([]const u8, chunks.len);
+        const heads = try arena.alloc([]const u8, chunks.len);
+        for (chunks, texts, heads) |c, *t, *h| {
+            t.* = c.text;
+            h.* = try std.mem.join(arena, " / ", c.heading);
+        }
+        const ranked = try dk.retrieve.rank(arena, terms, texts, heads);
+        for (ranked[0..@min(ranked.len, meaning_chunks_per_document)]) |r| try pool.append(arena, r.at);
+    }
+    if (pool.items.len == 0) for (0..@min(chunks.len, meaning_chunks_per_document)) |i| try pool.append(arena, i);
+    const inputs = try arena.alloc([]const u8, pool.items.len);
+    for (pool.items, inputs) |at, *in| in.* = try svc.client.settings.documentText(arena, null, chunks[at].text);
+    const vectors = svc.client.embed(arena, inputs) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else pool.items[0];
+    var best: usize = pool.items[0];
+    var score: f32 = -std.math.inf(f32);
+    for (vectors[0..@min(vectors.len, pool.items.len)], pool.items[0..@min(vectors.len, pool.items.len)]) |v, at| {
+        if (v.len != asked.len) continue;
+        var dot: f32 = 0;
+        for (asked, v) |x, y| dot += x * y;
+        if (dot > score) {
+            score = dot;
+            best = at;
+        }
+    }
+    return best;
+}
+
+fn samePassage(arena: Allocator, a: std.json.Value, b: std.json.Value) error{OutOfMemory}!bool {
+    if (a != .object or b != .object) return false;
+    const x = a.object.get("text") orelse return false;
+    const y = b.object.get("text") orelse return false;
+    if (x != .string or y != .string) return false;
+    return std.mem.eql(u8, x.string, y.string) or try dk.retrieve.sameWords(arena, x.string, y.string);
+}
+
+/// The statute sections a question cites: a search for those documents by their titles, and what to rank their
+/// passages by. Null when it cites none.
+fn citedStatutes(arena: Allocator, question: []const u8) error{OutOfMemory}!?struct { find: []const u8, about: []const u8 } {
+    var find: std.ArrayList(u8) = .empty;
+    var about: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    var found_count: u32 = 0;
+    while (i < question.len) {
+        if (i == 0 or question[i - 1] == ' ') if (try dk.queryparse.statuteAt(arena, question[i..])) |found| {
+            if (found_count < 3) {
+                if (found_count > 0) try find.appendSlice(arena, " OR ");
+                try find.print(arena, "title:{s}", .{found[0]});
+                try about.print(arena, " {s} ", .{std.mem.trim(u8, found[0], "\"")});
+                found_count += 1;
+            }
+            i += found[1];
+            continue;
+        };
+        try about.append(arena, question[i]);
+        i += 1;
+    }
+    return if (found_count == 0) null else .{ .find = find.items, .about = about.items };
+}
+
+/// The question with, after it, the likely spelling of each word the index does not have. The words as typed stay, so
+/// a rare word that is right is still looked for.
+fn withSpellings(arena: Allocator, searcher: dk.search.Searcher, question: []const u8) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, question);
+    var it = std.mem.tokenizeAny(u8, question, " \t\r\n,.;:!?\"()");
+    var looked: u32 = 0;
+    while (it.next()) |w| {
+        if (looked >= 8) break;
+        if (w.len < 4 or !plainWord(w) or dk.queryparse.isFiller(w) or dk.retrieve.isQuestionStopWord(w)) continue;
+        const lower = try std.ascii.allocLowerString(arena, w);
+        const have = searcher.words(arena, lower, .known, 1) catch &.{};
+        if (have.len > 0) continue;
+        looked += 1;
+        const near = searcher.words(arena, lower, .spelling, 1) catch &.{};
+        if (near.len > 0) try out.print(arena, " {s}", .{near[0]});
+    }
+    return out.items;
+}
+
+/// `services` for an answer drawn only from the sources `params` ticks, as a search does (names, `kind:` and
+/// `collection:`).
+fn choosingSources(arena: Allocator, services: Services, params: query.Params) error{OutOfMemory}!Services {
+    var q: dk.search.Query = .{ .text = "" };
+    const picked = switch (try applySources(arena, &q, try sourceChoices(arena, services), services.collections, params, null)) {
+        .ok => |p| p,
+        .bad => return services,
+    };
+    if (picked.len == 0) return services;
+    var out = services;
+    out.answer_sources = picked;
+    // The filters name each source that the ticks stand for.
+    const names = try arena.alloc([]const u8, q.filters.len);
+    for (q.filters, names) |f, *n| n.* = f.text;
+    out.answer_only = names;
+    return out;
+}
+
+/// Whether an answer may draw on this source.
+fn chosen(services: Services, source: []const u8) bool {
+    const only = services.answer_only orelse return true;
+    for (only) |name| if (std.mem.eql(u8, name, source)) return true;
+    return false;
+}
 
 /// The AI answer to `question`: the best passages (the retrieval of `/api/v1/retrieve`) go to the model of
 /// `[answers]` through Ollama. Nothing is asked of the model when no passage was found.
@@ -932,20 +1293,55 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     const svc = services.answers orelse return .off;
     const q = std.mem.trim(u8, question, " \t\r\n");
     if (q.len < 3 or q.len > 500) return .bad_question;
-    var enc: std.Io.Writer.Allocating = .init(arena);
-    query.writeEncoded(&enc.writer, q) catch return error.OutOfMemory;
-    const target = try std.fmt.allocPrint(arena, "/api/v1/retrieve?q={s}&k={d}", .{ enc.written(), svc.passages });
-    const t = query.parseTarget(arena, target) catch return error.OutOfMemory;
-    const resp = try apiRetrieve(arena, searcher, services, t.params);
-    if (resp.status != .ok) return .no_passages;
-    const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, resp.body, .{}) catch return .no_passages;
-    const chunks = switch (parsed) {
-        .object => |o| switch (o.get("chunks") orelse return .no_passages) {
-            .array => |a| a.items,
-            else => return .no_passages,
-        },
-        else => return .no_passages,
+    // Before any model is asked anything: finding the passages already takes several calls.
+    if (services.throttled or svc.spent()) return .busy;
+    // A question that cites a case is answered from that case; one that names a court, from its cases. If that
+    // finds nothing, the question is searched as written.
+    var chunks: []const std.json.Value = &.{};
+    var timed_out = false;
+    if (dk.answer.citationIn(q)) |cite| {
+        const rest = try std.mem.replaceOwned(u8, arena, q, cite, "");
+        const find = try std.fmt.allocPrint(arena, "title:\"{s}\"", .{cite});
+        const about = try std.fmt.allocPrint(arena, "{s} held holding conclude affirmed reversed judgment", .{rest});
+        chunks = try retrieveChunks(arena, searcher, services, svc.passages, find, about, null, &timed_out);
+    }
+    if (chunks.len == 0) if (dk.answer.courtIn(q)) |court| {
+        chunks = try retrieveChunks(arena, searcher, services, svc.passages, q, null, court, &timed_out);
     };
+    // A question that cites a statute is answered from that section.
+    if (chunks.len == 0) if (try citedStatutes(arena, q)) |cited| {
+        chunks = try retrieveChunks(arena, searcher, services, svc.passages, cited.find, cited.about, null, &timed_out);
+    };
+    if (chunks.len == 0) {
+        // A question with quotes is left as written. Otherwise passages are found three ways and taken in turn, so
+        // that none can crowd out the others: by meaning (when there are vectors), by the question's own words, and by
+        // the words the model expects the answer to be written in.
+        if (std.mem.indexOfScalar(u8, q, '"') != null) {
+            chunks = try retrieveChunks(arena, searcher, services, svc.passages, q, null, null, &timed_out);
+        } else {
+            // Punctuation that the query language would read is taken out, and likely spellings are added.
+            const spoken = try arena.dupe(u8, q);
+            for (spoken) |*ch| if (std.mem.indexOfScalar(u8, "():*~+", ch.*) != null) {
+                ch.* = ' ';
+            };
+            const typed = try withSpellings(arena, searcher, spoken);
+            const by_meaning = try meaningPassages(arena, searcher, services, q, svc.passages);
+            const by_words = try retrieveChunks(arena, searcher, services, svc.passages, typed, null, null, &timed_out);
+            // The model's words are searched on their own: mixed with the question's, everyday words such as "boss"
+            // would pull in passages about the wrong thing.
+            const suggested = try svc.searchWords(arena, typed);
+            const by_suggestion: []const std.json.Value = if (suggested.len == 0) &.{} else try retrieveChunks(arena, searcher, services, svc.passages, suggested, null, null, &timed_out);
+            chunks = try inTurn(arena, &.{ by_meaning, by_words, by_suggestion }, svc.passages);
+            // A question that names a state: its sources come first, and a third of the places stay for the rest.
+            if (dk.jurisdiction.named(q)) |state| {
+                const words = try dk.retrieve.candidateQuery(arena, typed);
+                const there = if (std.mem.indexOfAny(u8, words, "\"()") != null) words else try std.fmt.allocPrint(arena, "({s}) ({s})", .{ state.search, words });
+                const by_state = try retrieveChunks(arena, searcher, services, svc.passages, there, typed, null, &timed_out);
+                const everything = try inTurn(arena, &.{ by_state, by_meaning, by_words, by_suggestion }, 4 * svc.passages);
+                chunks = try stateFirst(arena, state, everything, chunks, svc.passages);
+            }
+        }
+    }
     var list: std.ArrayList(dk.answer.Passage) = .empty;
     for (chunks) |c| {
         const o = switch (c) {
@@ -968,24 +1364,98 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
             .string => |s| s,
             else => "",
         };
-        try list.append(arena, .{ .title = title, .source = src, .text = text, .view_url = view });
+        const page: ?u32 = switch (o.get("page") orelse .null) {
+            .integer => |n| if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else null,
+            else => null,
+        };
+        var heading: std.ArrayList(u8) = .empty;
+        switch (o.get("heading") orelse .null) {
+            .array => |hs| for (hs.items) |part| if (part == .string) {
+                if (heading.items.len > 0) try heading.appendSlice(arena, " / ");
+                try heading.appendSlice(arena, part.string);
+            },
+            else => {},
+        }
+        const has_pdf = if (services.originals) |orig| switch (o.get("url") orelse .null) {
+            .string => |u| try orig.pdfPath(arena, src, u) != null,
+            else => false,
+        } else false;
+        try list.append(arena, .{ .title = title, .source = src, .text = text, .view_url = view, .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
     }
-    if (list.items.len == 0) return .no_passages;
-    const text = svc.answer(arena, q, list.items) catch |e| return switch (e) {
+    if (list.items.len == 0) return if (timed_out) .timed_out else .no_passages;
+    var live: LiveWords = undefined;
+    var sink: ?dk.ollama.Sink = null;
+    if (services.live) |out| {
+        live = .{ .arena = arena, .out = out };
+        live.status(try std.fmt.allocPrint(arena, "Reading {d} passages and writing…", .{list.items.len}));
+        sink = .{ .ctx = &live, .write = LiveWords.take };
+    }
+    const text = svc.answerTo(arena, q, list.items, sink) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
         error.ModelUnavailable => .unavailable,
     };
-    return .{ .ok = .{ .text = text, .model = svc.model, .passages = list.items } };
+    return .{ .ok = .{ .text = text, .model = svc.model, .passages = list.items, .partial = timed_out } };
+}
+
+const PdfLinks = struct { image: ?[]const u8 = null, pdf: ?[]const u8 = null };
+
+/// Where the page a passage came from, and its whole PDF, are served.
+fn pdfLinks(arena: Allocator, p: dk.answer.Passage) error{OutOfMemory}!PdfLinks {
+    // A passage of another node has that node's address; its files are not here.
+    if (!p.has_pdf or !std.mem.startsWith(u8, p.view_url, "/doc/")) return .{};
+    const page = p.page orelse return .{ .pdf = try std.fmt.allocPrint(arena, "{s}/pdf", .{p.view_url}) };
+    return .{
+        .image = try std.fmt.allocPrint(arena, "{s}/page/{d}", .{ p.view_url, page }),
+        .pdf = try std.fmt.allocPrint(arena, "{s}/pdf#page={d}", .{ p.view_url, page }),
+    };
+}
+
+/// `/doc/ID/page/N`: one page of the PDF a document came from, as a picture; `/doc/ID/pdf`: the whole PDF.
+fn documentPdf(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit, page: ?u32) error{OutOfMemory}!Response {
+    const gone = try htmlError(arena, .not_found, "Not found", "The PDF of this document, or that page of it, is not available here.");
+    const url = hit.url orelse return gone;
+    const path = try svc.pdfPath(arena, hit.connector, url) orelse return gone;
+    var headers: std.ArrayList(Header) = .empty;
+    try headers.appendSlice(arena, &.{
+        .{ .name = "x-content-type-options", .value = "nosniff" },
+        .{ .name = "referrer-policy", .value = "no-referrer" },
+        .{ .name = "cross-origin-resource-policy", .value = "same-origin" },
+    });
+    if (page) |n| {
+        const png = svc.pdfPage(arena, path, n) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Busy => blk: {
+                var r = try htmlError(arena, .service_unavailable, "Busy", "Too many pages are being drawn; try again in a moment.");
+                r.headers = headersWith(arena, &.{ .{ .name = "retry-after", .value = "2" }, no_store });
+                break :blk r;
+            },
+            else => gone,
+        };
+        try headers.appendSlice(arena, &.{ .{ .name = "content-security-policy", .value = "default-src 'none'; sandbox" }, .{ .name = "cache-control", .value = "private, max-age=600" } });
+        return .{ .status = .ok, .content_type = "image/png", .body = png, .headers = headers.items };
+    }
+    const served = svc.wholePdf(arena, path) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "That PDF is too large to be sent; its pages can still be shown one at a time."),
+        else => gone,
+    };
+    try headers.appendSlice(arena, &.{
+        .{ .name = "content-security-policy", .value = "frame-ancestors 'none'" },
+        .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, true, served.filename) },
+        .{ .name = "cache-control", .value = "no-store" },
+    });
+    return .{ .status = .ok, .content_type = served.content_type, .body = "", .file = .{ .io = svc.io, .file = served.file, .size = served.size }, .headers = headers.items };
 }
 
 /// `GET /api/v1/answer?q=QUESTION`: a short answer from the local model, made from the best passages, with them.
 fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
-    const outcome = try answerFor(arena, searcher, services, params.get("q") orelse "");
+    const outcome = try answerFor(arena, searcher, try choosingSources(arena, services, params), params.get("q") orelse "");
     switch (outcome) {
         .off => return apiError(arena, .not_found, "answers_off", "answers are not turned on on this server ([answers])"),
         .bad_question => return apiError(arena, .bad_request, "invalid_parameter", "q: a question of 3 to 500 characters is required"),
         .no_passages => return jsonResponse(arena, .ok, .{ .answer = @as(?[]const u8, null), .reason = "no passage in the documents matched the question", .sources = &[_]u8{} }),
+        .timed_out => return apiError(arena, .service_unavailable, "search_timeout", "searching the long documents took too long (see [search] query_timeout_ms)"),
         .busy => {
             var r = try apiError(arena, .too_many_requests, "busy", "this server has reached its limit of answers for this minute");
             r.headers = headersWith(arena, &.{ .{ .name = "retry-after", .value = "10" }, no_store });
@@ -993,9 +1463,12 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         },
         .unavailable => return apiError(arena, .service_unavailable, "model_unavailable", "the model could not be reached or gave no answer (is Ollama running with the model of [answers]?)"),
         .ok => |ok| {
-            const Src = struct { n: u32, title: ?[]const u8, source: []const u8, view_url: []const u8 };
+            const Src = struct { n: u32, title: ?[]const u8, source: []const u8, view_url: []const u8, page: ?u32, year: ?u16, heading: []const u8, text: []const u8, page_image_url: ?[]const u8, pdf_url: ?[]const u8 };
             const sources = try arena.alloc(Src, ok.passages.len);
-            for (ok.passages, sources, 1..) |p, *s, n| s.* = .{ .n = @intCast(n), .title = p.title, .source = p.source, .view_url = p.view_url };
+            for (ok.passages, sources, 1..) |p, *s, n| {
+                const links = try pdfLinks(arena, p);
+                s.* = .{ .n = @intCast(n), .title = p.title, .source = p.source, .view_url = p.view_url, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image_url = links.image, .pdf_url = links.pdf };
+            }
             var r = try jsonResponse(arena, .ok, .{ .answer = ok.text, .model = ok.model, .sources = sources, .notice = "Written by a language model from these passages; it can be wrong." });
             r.headers = headersWith(arena, &.{no_store});
             return r;
@@ -1066,12 +1539,15 @@ fn unlockPage(arena: Allocator, services: Services, method: http.Method, caller:
     var aw: std.Io.Writer.Allocating = .init(arena);
     const w = &aw.writer;
     html.writeHead(w, "Unlock safe search - dksearch") catch return error.OutOfMemory;
-    w.writeAll("<body class=\"home\"><main><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1><h2>Unlock safe search</h2><p class=\"muted\">Safe search hides some sites from this server's results. Enter the PIN to see everything in this browser for a while.</p><form class=\"search\" action=\"/unlock\" method=\"post\" autocomplete=\"off\"><input type=\"password\" name=\"pin\" maxlength=\"64\" aria-label=\"PIN\" placeholder=\"PIN\" autofocus required><button type=\"submit\">Unlock</button></form>") catch return error.OutOfMemory;
+    w.writeAll("<body class=\"home\"><main><h1 class=\"brand\"><a href=\"/\">") catch return error.OutOfMemory;
+    html.writeBrandName(w) catch return error.OutOfMemory;
+    w.writeAll("</a></h1><h2>Unlock safe search</h2><p class=\"muted\">Safe search hides some sites from this server's results. Enter the PIN to see everything in this browser for a while.</p><form class=\"search\" action=\"/unlock\" method=\"post\" autocomplete=\"off\"><input type=\"password\" name=\"pin\" maxlength=\"64\" aria-label=\"PIN\" placeholder=\"PIN\" autofocus required><button type=\"submit\">Unlock</button></form>") catch return error.OutOfMemory;
     if (message) |m| {
         w.writeAll("<p class=\"error\" role=\"alert\">") catch return error.OutOfMemory;
         html.writeEscaped(w, m) catch return error.OutOfMemory;
         w.writeAll("</p>") catch return error.OutOfMemory;
     }
+    html.writeFooter(w) catch return error.OutOfMemory;
     w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
     var r = htmlResponse(arena, .ok, aw.written());
     r.headers = headersWith(arena, &.{no_store});
@@ -1195,7 +1671,9 @@ fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: 
     var aw: std.Io.Writer.Allocating = .init(arena);
     const w = &aw.writer;
     html.writeHead(w, "Login - dksearch") catch return error.OutOfMemory;
-    w.writeAll("<body class=\"home\"><main><h1 class=\"brand\"><a href=\"/\">dksearch</a></h1><h2>Login</h2>") catch return error.OutOfMemory;
+    w.writeAll("<body class=\"home\"><main><h1 class=\"brand\"><a href=\"/\">") catch return error.OutOfMemory;
+    html.writeBrandName(w) catch return error.OutOfMemory;
+    w.writeAll("</a></h1><h2>Login</h2>") catch return error.OutOfMemory;
     const owner_in = if (services.owner) |o| o.valid(caller.cookie) else false;
     if (owner_in or (cookieValue(caller.cookie, login_cookie) != null and services.keyed)) {
         w.writeAll("<p class=\"muted\">You are logged in. <form class=\"inline\" action=\"/logout\" method=\"post\"><button type=\"submit\">Logout</button></form></p>") catch return error.OutOfMemory;
@@ -1207,6 +1685,7 @@ fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: 
         html.writeEscaped(w, m) catch return error.OutOfMemory;
         w.writeAll("</p>") catch return error.OutOfMemory;
     }
+    html.writeFooter(w) catch return error.OutOfMemory;
     w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
     var r = htmlResponse(arena, .ok, aw.written());
     r.headers = headersWith(arena, &.{no_store});
@@ -1243,6 +1722,7 @@ fn similarTo(arena: Allocator, searcher: dk.search.Searcher, services: Services,
                     if (std.mem.eql(u8, &n.id, &id)) continue;
                     const h = (searcher.info(arena, n.id) catch null) orelse continue;
                     if (!services.scope.allows(h.connector) or hitBlocked(services, h)) continue;
+                    if (!(searcher.visible(arena, n.id, services.safe) catch false)) continue;
                     try out.append(arena, h);
                     if (out.items.len >= limit) break;
                 }
@@ -1297,7 +1777,7 @@ fn plainWord(w: []const u8) bool {
 }
 
 /// `GET /api/v1/suggest?q=...`: the query with its last word completed, most common completions first (at most 8).
-fn apiSuggest(arena: Allocator, searcher: dk.search.Searcher, params: query.Params) error{OutOfMemory}!Response {
+fn apiSuggest(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     const q = std.mem.trim(u8, params.get("q") orelse "", " \t");
     var out: std.ArrayList([]const u8) = .empty;
     if (q.len > 0 and q.len <= 200 and q[q.len - 1] != ' ') {
@@ -1305,13 +1785,28 @@ fn apiSuggest(arena: Allocator, searcher: dk.search.Searcher, params: query.Para
         const last = q[cut..];
         if (plainWord(last)) {
             const lower = try std.ascii.allocLowerString(arena, last);
-            const found = searcher.words(arena, lower, .prefix, 8) catch &.{};
-            for (found) |w| try out.append(arena, try std.fmt.allocPrint(arena, "{s}{s}", .{ q[0..cut], w }));
+            // The vocabulary is of the whole index. A caller who may see only part of it is given only words that a
+            // search of their own finds, so that a suggestion never tells them what a hidden document says.
+            const restricted = services.scope.sources != null or services.safe or services.lists != null;
+            const found = searcher.words(arena, lower, .prefix, if (restricted) 32 else 8) catch &.{};
+            for (found) |w| {
+                if (out.items.len >= 8) break;
+                if (restricted and !try seenBySearch(arena, searcher, services, w)) continue;
+                try out.append(arena, try std.fmt.allocPrint(arena, "{s}{s}", .{ q[0..cut], w }));
+            }
         }
     }
     var resp = try jsonResponse(arena, .ok, .{ .query = q, .suggestions = out.items });
     resp.headers = headersWith(arena, &.{no_store});
     return resp;
+}
+
+/// Whether a search by this caller finds anything with `word`.
+fn seenBySearch(arena: Allocator, searcher: dk.search.Searcher, services: Services, word: []const u8) error{OutOfMemory}!bool {
+    var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\"", .{word}), .limit = 1 };
+    try limitQuery(arena, &q, services);
+    const page = searcher.search(arena, q) catch return false;
+    return (try withoutBlocked(arena, services, page.hits)).len > 0;
 }
 
 /// A spelling of the query that finds something, when the query as typed found nothing: each plain word is replaced by
@@ -1392,7 +1887,7 @@ fn apiSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexse
     var ext_results: ?[]const dk.fallback.External = null;
     var ext_status: ?[]const ExternalStatus = null;
     if (if (params.get("fallback")) |v| std.mem.eql(u8, v, "1") else false) {
-        if (services.fallback) |fb| if (fb.service) |svc| if (!services.scope.none() and q.offset == 0 and q.text.len > 0) {
+        if (services.fallback) |fb| if (fb.service) |svc| if (!services.throttled and !services.scope.none() and q.offset == 0 and q.text.len > 0) {
             const replies = try svc.ask(arena, params.get("q") orelse "");
             var all: std.ArrayList(dk.fallback.External) = .empty;
             const st = try arena.alloc(ExternalStatus, replies.len);
@@ -1619,6 +2114,68 @@ fn zimPage(arena: Allocator, services: Services, path: []const u8) error{OutOfMe
 /// Longest stored text shown on the viewer page, in bytes.
 const max_view_bytes = 512 * 1024;
 
+/// The most citing cases looked at.
+const max_citing = 100;
+
+/// `/doc/ID/translate?part=N`: one part of a document's text, translated by the answer model on this server.
+fn translation(arena: Allocator, services: Services, id: dk.document.Id, hit: dk.search.Hit, params: query.Params) error{OutOfMemory}!Response {
+    const svc = services.answers orelse return htmlError(arena, .not_found, "Not found", "Translation is not turned on here.");
+    const language = svc.translate_to orelse return htmlError(arena, .not_found, "Not found", "Translation is not turned on here.");
+    const store = services.content orelse return htmlError(arena, .not_found, "Not found", "The text of this document is not kept.");
+    const stored = store.get(arena, id) catch return htmlError(arena, .not_found, "Not found", "The text of this document is not kept.");
+    const all = try dk.answer.textParts(arena, try dk.retrieve.withoutInlineImages(arena, stored), dk.answer.translate_part_bytes);
+    if (all.len == 0) return htmlError(arena, .not_found, "Not found", "This document has no text.");
+    const n = std.fmt.parseInt(usize, params.get("part") orelse "1", 10) catch 0;
+    if (n == 0 or n > all.len) return htmlError(arena, .not_found, "Not found", "No such part of this document.");
+    const text = svc.translate(arena, all[n - 1]) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Busy => htmlError(arena, .too_many_requests, "Busy", "The model has done all it may this minute. Try again shortly."),
+        error.ModelUnavailable => htmlError(arena, .service_unavailable, "No translation", "The model did not answer (is Ollama running?)."),
+    };
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    html.writeTranslation(&aw.writer, try std.fmt.allocPrint(arena, "/doc/{s}", .{std.fmt.bytesToHex(id, .lower)}), hit.title orelse "(untitled)", language, text, n, all.len) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
+}
+
+/// `/doc/ID/cited-by`: the later cases that cite a case, those with words such as "overruled" near the citation first.
+fn citedBy(arena: Allocator, searcher: dk.search.Searcher, services: Services, id: dk.document.Id, hit: dk.search.Hit) error{OutOfMemory}!Response {
+    const cite = dk.goodlaw.citationOf(hit.title orelse "") orelse return htmlError(arena, .not_found, "Not found", "This document is not a court case.");
+    var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\"", .{cite}), .limit = max_citing };
+    try limitQuery(arena, &q, services);
+    const page = searcher.search(arena, q) catch |e| return searchFailure(arena, e, false);
+    // A much-cited case has more citing cases than are looked at: those that use a warning word are asked for
+    // separately, so that the one that overrules it is not lost among them.
+    var warned = q;
+    warned.text = try std.fmt.allocPrint(arena, "\"{s}\" (overruled OR overrule OR overruling OR abrogated OR superseded OR disapproved)", .{cite});
+    const flagged = searcher.search(arena, warned) catch |e| return searchFailure(arena, e, false);
+    var candidates: std.ArrayList(dk.search.Hit) = .empty;
+    try candidates.appendSlice(arena, flagged.hits);
+    for (page.hits) |h| {
+        for (flagged.hits) |f| {
+            if (std.mem.eql(u8, &f.id, &h.id)) break;
+        } else try candidates.append(arena, h);
+    }
+    const year = hit.title.?[hit.title.?.len - 5 .. hit.title.?.len - 1];
+    var cases: std.ArrayList(html.CitingCase) = .empty;
+    for (candidates.items) |h| {
+        if (std.mem.eql(u8, &h.id, &id) or hitBlocked(services, h)) continue;
+        const title = h.title orelse continue;
+        // Only cases, and none decided in an earlier year.
+        if (dk.goodlaw.citationOf(title) == null) continue;
+        const decided = title[title.len - 5 .. title.len - 1];
+        if (std.mem.order(u8, decided, year) == .lt) continue;
+        const store = services.content orelse break;
+        const text = store.get(arena, h.id) catch continue;
+        const found = try dk.goodlaw.mentions(arena, text, cite);
+        if (found.len == 0) continue;
+        try cases.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}", .{std.fmt.bytesToHex(h.id, .lower)}), .title = title, .year = decided, .mentions = found });
+    }
+    std.mem.sort(html.CitingCase, cases.items, {}, html.CitingCase.before);
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    html.writeCitedBy(&aw.writer, try std.fmt.allocPrint(arena, "/doc/{s}", .{std.fmt.bytesToHex(id, .lower)}), hit.title.?, cases.items, page.has_more) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
+}
+
 fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, path: []const u8, params: query.Params) error{OutOfMemory}!Response {
     var hex = path["/doc/".len..];
     var want_file = false;
@@ -1626,7 +2183,18 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     var want_relay = false;
     var want_thumb = false;
     var want_image: ?usize = null;
-    if (std.mem.endsWith(u8, hex, "/open")) {
+    var want_pdf = false;
+    var want_page: ?u32 = null;
+    var want_citing = false;
+    var want_translation = false;
+    if (std.mem.endsWith(u8, hex, "/translate")) {
+        want_translation = true;
+        hex = hex[0 .. hex.len - "/translate".len];
+    }
+    if (std.mem.endsWith(u8, hex, "/cited-by")) {
+        want_citing = true;
+        hex = hex[0 .. hex.len - "/cited-by".len];
+    } else if (std.mem.endsWith(u8, hex, "/open")) {
         want_open = true;
         hex = hex[0 .. hex.len - "/open".len];
     } else if (std.mem.endsWith(u8, hex, "/file")) {
@@ -1638,6 +2206,13 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     } else if (std.mem.endsWith(u8, hex, "/image")) {
         want_relay = true;
         hex = hex[0 .. hex.len - "/image".len];
+    } else if (std.mem.endsWith(u8, hex, "/pdf")) {
+        want_pdf = true;
+        hex = hex[0 .. hex.len - "/pdf".len];
+    } else if (std.mem.indexOf(u8, hex, "/page/")) |at| {
+        want_page = std.fmt.parseInt(u32, hex[at + "/page/".len ..], 10) catch return htmlError(arena, .not_found, "Not found", "No such page.");
+        want_pdf = true;
+        hex = hex[0..at];
     } else if (std.mem.indexOf(u8, hex, "/image/")) |at| {
         want_image = std.fmt.parseInt(usize, hex[at + "/image/".len ..], 10) catch return htmlError(arena, .not_found, "Not found", "No such picture.");
         hex = hex[0..at];
@@ -1649,6 +2224,9 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     const hit = info orelse return htmlError(arena, .not_found, "Not found", "No such document.");
     // A document outside the caller's scope, or of a blocked domain, is as good as absent.
     if (!services.scope.allows(hit.connector) or hitBlocked(services, hit)) return htmlError(arena, .not_found, "Not found", "No such document.");
+    if (want_citing) return citedBy(arena, searcher, services, id, hit);
+    if (want_translation) return translation(arena, services, id, hit, params);
+    if (want_pdf) return if (services.originals) |orig| documentPdf(arena, orig, hit, want_page) else htmlError(arena, .not_found, "Not found", "PDFs are not served here.");
     if (want_relay) return relayedImage(arena, services, id, hit);
     if (want_thumb) return thumbnail(arena, services, id, hit);
     const can_open = if (services.originals) |o| (if (hit.url) |u| o.serves(hit.connector, u) else false) else false;
@@ -1659,6 +2237,11 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     if (want_open) return if (doc_format) |f| openInDocServer(arena, services.docserver.?, hex, hit, f) else htmlError(arena, .not_found, "Not found", "This document cannot be opened in a document server here.");
     // A ZIM article can be read from the file itself.
     var open_links: std.ArrayList(html.OpenLink) = .empty;
+    if (dk.goodlaw.citationOf(hit.title orelse "") != null) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/cited-by", .{hex}), .label = "Later cases that cite this" });
+    if (services.answers) |svc| if (svc.translate_to) |language| if (services.content != null) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/translate", .{hex}), .label = try std.fmt.allocPrint(arena, "Translate into {s}", .{language}) });
+    if (services.originals) |orig| if (hit.url) |u| if (std.mem.endsWith(u8, u, ".md") and try orig.pdfPath(arena, hit.connector, u) != null) {
+        try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/pdf", .{hex}), .label = "Open the PDF it was made from" });
+    };
     if (can_open) {
         try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/file", .{hex}), .label = "Open the original file" });
         if (doc_format != null) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/open", .{hex}), .label = "Open in the document viewer" });
@@ -1690,6 +2273,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLarge => null, // too big to format: the plain text is shown
         };
+        if (rendered) |r| rendered = try dk.citelink.link(arena, r, .of(hit.title orelse ""));
     };
     var aw: std.Io.Writer.Allocating = .init(arena);
     const similar = try similarTo(arena, searcher, services, id, 5);
@@ -1874,12 +2458,26 @@ fn relayedImage(arena: Allocator, services: Services, id: dk.document.Id, hit: d
 }
 
 fn originalFile(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit) error{OutOfMemory}!Response {
-    const served = svc.read(arena, hit.connector, hit.url.?) catch |e| return switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.NotServed, error.NotFound, error.Forbidden => htmlError(arena, .not_found, "Not found", "The original file is not available (it may have been moved or removed)."),
-        error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "That file is too large to be served here."),
-        error.Io => htmlError(arena, .internal_server_error, "Error", "The file could not be read."),
-    };
+    const url = hit.url.?;
+    var content_type: []const u8 = undefined;
+    var inline_view: bool = undefined;
+    var filename: []const u8 = undefined;
+    var body: []const u8 = "";
+    var file: ?FileBody = null;
+    // A picture inside a book is cut out of it; a whole file is sent from the disk.
+    if (std.mem.indexOf(u8, url, dk.originals.picture_mark) != null) {
+        const got = svc.read(arena, hit.connector, url) catch |e| return originalError(arena, e);
+        content_type = got.content_type;
+        inline_view = got.inline_view;
+        filename = got.filename;
+        body = got.bytes;
+    } else {
+        const got = svc.stream(arena, hit.connector, url) catch |e| return originalError(arena, e);
+        content_type = got.content_type;
+        inline_view = got.inline_view;
+        filename = got.filename;
+        file = .{ .io = svc.io, .file = got.file, .size = got.size };
+    }
     // No script policy beyond "nothing may frame this": the browser's own PDF viewer needs room, and
     // what is served inline (PDF, images, plain text) cannot run script on this origin.
     const headers = try arena.alloc(Header, 6);
@@ -1887,21 +2485,30 @@ fn originalFile(arena: Allocator, svc: *const dk.originals.Service, hit: dk.sear
     headers[1] = .{ .name = "referrer-policy", .value = "no-referrer" };
     headers[2] = .{ .name = "content-security-policy", .value = "frame-ancestors 'none'" };
     headers[3] = .{ .name = "cross-origin-resource-policy", .value = "same-origin" };
-    headers[4] = .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, served.inline_view, served.filename) };
+    headers[4] = .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, inline_view, filename) };
     // A picture in a gallery is asked for again whenever the page is shown: let the browser keep it for a while.
-    headers[5] = .{ .name = "cache-control", .value = if (std.mem.startsWith(u8, served.content_type, "image/")) "private, max-age=600" else "no-store" };
-    return .{ .status = .ok, .content_type = served.content_type, .body = served.bytes, .headers = headers };
+    headers[5] = .{ .name = "cache-control", .value = if (std.mem.startsWith(u8, content_type, "image/")) "private, max-age=600" else "no-store" };
+    return .{ .status = .ok, .content_type = content_type, .body = body, .file = file, .headers = headers };
 }
 
-/// One picture embedded in a Markdown original (`![](data:image/png;base64,...)`), numbered in order of appearance.
-fn documentImage(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit, n: usize) error{OutOfMemory}!Response {
-    const served = svc.read(arena, hit.connector, hit.url.?) catch |e| return switch (e) {
+fn originalError(arena: Allocator, e: dk.originals.Error) error{OutOfMemory}!Response {
+    return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.NotServed, error.NotFound, error.Forbidden => htmlError(arena, .not_found, "Not found", "The original file is not available (it may have been moved or removed)."),
         error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "That file is too large to be served here."),
         error.Io => htmlError(arena, .internal_server_error, "Error", "The file could not be read."),
     };
-    const img = (try dk.retrieve.nthInlineImage(arena, served.bytes, n)) orelse return htmlError(arena, .not_found, "Not found", "No such picture in this document.");
+}
+
+/// One picture embedded in a Markdown original (`![](data:image/png;base64,...)`), numbered in order of appearance.
+fn documentImage(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit, n: usize) error{OutOfMemory}!Response {
+    const found = svc.picture(arena, hit.connector, hit.url.?, n) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotServed, error.NotFound, error.Forbidden => htmlError(arena, .not_found, "Not found", "The original file is not available (it may have been moved or removed)."),
+        error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "That file is too large to be served here."),
+        error.Io => htmlError(arena, .internal_server_error, "Error", "The file could not be read."),
+    };
+    const img = found orelse return htmlError(arena, .not_found, "Not found", "No such picture in this document.");
     const headers = try arena.alloc(Header, 4);
     headers[0] = .{ .name = "x-content-type-options", .value = "nosniff" };
     headers[1] = .{ .name = "content-security-policy", .value = "default-src 'none'; sandbox" };
@@ -1991,7 +2598,7 @@ const RetrievedChunk = struct {
 /// once. Pictures of a peer's passages are not carried over (their addresses need that peer's key). Null when not
 /// asked for or not allowed (see `federate`).
 fn federateRetrieval(arena: Allocator, services: Services, params: query.Params, text: []const u8, k: u32, context: u32, local: []const RetrievedChunk) error{OutOfMemory}!?struct { chunks: []const RetrievedChunk, notes: []const PeerNote } {
-    if (!wantsPeers(params)) return null;
+    if (!wantsPeers(params) or services.throttled) return null;
     const svc = services.peers orelse return null;
     if (svc.enabledCount() == 0 or services.scope.sources != null) return null;
     var extra: std.Io.Writer.Allocating = .init(arena);
@@ -2108,7 +2715,9 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     const context = bounded.get(params, "context", 0, 0, 3) catch return apiError(arena, .bad_request, "invalid_parameter", "context: must be 0 to 3");
     const chunk_chars = bounded.get(params, "chunk_chars", 1200, dk.retrieve.min_chunk_chars, dk.retrieve.max_chunk_chars) catch return apiError(arena, .bad_request, "invalid_parameter", "chunk_chars: must be 200 to 8000");
     const overlap = bounded.get(params, "overlap", 150, 0, 2000) catch return apiError(arena, .bad_request, "invalid_parameter", "overlap: must be 0 to 2000");
-    const all_terms = try dk.retrieve.queryTerms(arena, q.text);
+    // `about`: what passages are ranked for, when that is not the words the documents are found by.
+    const about = params.get("about");
+    const all_terms = try dk.retrieve.queryTerms(arena, about orelse q.text);
     if (all_terms.len == 0) return apiError(arena, .bad_request, "empty_query", "retrieval needs at least one word to look for");
     // Words like "what" and "the" say nothing about which passage answers; leave them out unless that is everything.
     var meaningful: std.ArrayList([]const u8) = .empty;
@@ -2117,6 +2726,12 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     const dedupe = if (params.get("dedupe")) |v| !(std.mem.eql(u8, v, "0") or std.mem.eql(u8, v, "false")) else true;
     // The candidates: a plain-words question matches documents with any of its meaningful words.
     q.text = try dk.retrieve.candidateQuery(arena, q.text);
+    if (params.get("court")) |court| {
+        const more = try arena.alloc([]const u8, q.filter_strings.len + 1);
+        @memcpy(more[0..q.filter_strings.len], q.filter_strings);
+        more[q.filter_strings.len] = try std.fmt.allocPrint(arena, "tag:{s}", .{court});
+        q.filter_strings = more;
+    }
 
     q.limit = candidates;
     q.offset = 0;
@@ -2125,7 +2740,12 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
 
     // Passages of very large documents (books) come from the chunk index, so a document whose relevant section is a
     // small part of it is found anyway; a document found only that way is added to the candidates.
-    const chunk_hits = searcher.searchChunks(arena, q, max_chunk_candidates) catch &.{};
+    // One that runs out of time is said, so that it does not look like a question nothing matches.
+    var passages_timed_out = false;
+    const chunk_hits: []const dk.search.ChunkHit = searcher.searchChunks(arena, q, max_chunk_candidates) catch |e| blk: {
+        passages_timed_out = e == error.Timeout;
+        break :blk &.{};
+    };
     var combined: std.ArrayList(dk.search.Hit) = .empty;
     try combined.appendSlice(arena, page.hits);
     var extra: u32 = 0;
@@ -2210,8 +2830,15 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     try page_indexes.resize(arena, twins.items.len);
     try page_built.appendNTimes(arena, false, twins.items.len);
     @memset(page_indexes.items, null);
-    const ranked = try dk.retrieve.rank(arena, terms, all_text.items, all_head.items);
-    const n_out = @min(ranked.len, k);
+    var ranked = try dk.retrieve.rank(arena, terms, all_text.items, all_head.items);
+    const document = try arena.alloc(u32, owner.items.len);
+    for (owner.items, document) |ow, *d| d.* = ow.doc;
+    // With an embedding model, the best passages of each document are also compared with the question by meaning.
+    if (services.embed) |svc| if (!services.throttled) {
+        ranked = try rankByMeaning(arena, svc, about orelse params.get("q") orelse "", ranked, all_text.items, document);
+    };
+    ranked = try dk.retrieve.arrange(arena, ranked, all_text.items, all_head.items, document, @max(1, (k + 2) / 3), k);
+    const n_out = ranked.len;
     const out = try arena.alloc(RetrievedChunk, n_out);
     for (ranked[0..n_out], out) |r, *o| {
         const ow = owner.items[r.at];
@@ -2271,7 +2898,42 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
         };
     }
     const fed = try federateRetrieval(arena, services, params, params.get("q") orelse "", k, context, out);
-    return jsonResponse(arena, .ok, .{ .chunks = if (fed) |f| f.chunks else out, .candidates = @as(u32, @intCast(kept.items.len)), .duplicates_merged = duplicates, .without_text = skipped, .peers = if (fed) |f| f.notes else null });
+    return jsonResponse(arena, .ok, .{ .chunks = if (fed) |f| f.chunks else out, .candidates = @as(u32, @intCast(kept.items.len)), .duplicates_merged = duplicates, .without_text = skipped, .peers = if (fed) |f| f.notes else null, .passages_timed_out = passages_timed_out });
+}
+
+const meaning_pool = 96;
+const meaning_pool_per_document = 16;
+
+/// `ranked` re-ordered by words and meaning together. If the model cannot be asked, the word ranking stands.
+fn rankByMeaning(arena: Allocator, svc: *const dk.embed.Service, question: []const u8, ranked: []const dk.retrieve.Scored, texts: []const []const u8, document: []const u32) error{OutOfMemory}![]const dk.retrieve.Scored {
+    const pool = try dk.retrieve.pool(arena, ranked, document, meaning_pool_per_document, meaning_pool);
+    if (pool.len < 2) return ranked;
+    const settings = svc.client.settings;
+    const inputs = try arena.alloc([]const u8, pool.len + 1);
+    inputs[0] = try settings.queryText(arena, question);
+    for (pool, inputs[1..]) |s, *in| in.* = try settings.documentText(arena, null, texts[s.at]);
+    var likeness = try arena.alloc(f32, pool.len);
+    var want: ?[]const f32 = null;
+    var done: usize = 0;
+    var at: usize = 0;
+    const batch = @max(1, settings.batch);
+    while (at < inputs.len) : (at += batch) {
+        const vectors = svc.client.embed(arena, inputs[at..@min(at + batch, inputs.len)]) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return ranked,
+        };
+        for (vectors) |v| {
+            if (want) |q| {
+                if (v.len != q.len or done >= likeness.len) return ranked;
+                var dot: f32 = 0;
+                for (q, v) |x, y| dot += x * y;
+                likeness[done] = dot;
+                done += 1;
+            } else want = v;
+        }
+    }
+    if (done != likeness.len) return ranked;
+    return dk.retrieve.fuseMeaning(arena, pool, likeness);
 }
 
 const CachedChunks = struct { chunks: []const dk.retrieve.Chunk, text_bytes: usize };
@@ -2356,6 +3018,9 @@ fn asksForMedia(q: dk.search.Query) bool {
 }
 
 fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexsearch.Service, services: Services, sources: []const html.SourceChoice, boosts: []const dk.search.SourceBoost, params: query.Params) error{OutOfMemory}!Response {
+    // Asking for an answer is a conversation, on its own screen.
+    if (params.get("answer")) |v| if (std.mem.eql(u8, v, "1") and services.answers != null and !services.scope.none())
+        return chatPage(arena, searcher, services, params);
     const parsed = switch (try parseQuery(arena, params, true)) {
         .ok => |p| p,
         .bad => |b| return htmlError(arena, .bad_request, "Bad request", try std.fmt.allocPrint(arena, "{s}: {s}", .{ b.name, b.message })),
@@ -2407,7 +3072,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         .bad => |b| return htmlError(arena, .bad_request, "Bad request", try std.fmt.allocPrint(arena, "{s}: {s}", .{ b.name, b.message })),
     };
     const defaulted = if (default) |d| (picked.len == 1 and std.mem.startsWith(u8, picked[0], "collection:") and std.mem.eql(u8, picked[0]["collection:".len..], d) and (try params.all(arena, "source")).len == 0) else false;
-    var form: html.Form = .{ .feedback = services.feedback != null and services.is_owner, .login = loginNote(services), .safe_note = safeNote(services), .back = backFor(services.request_target), .default_note = if (defaulted) default else null, .all_sources = all_asked, .q = parsed.typed, .language = q.language orelse "", .picked = picked, .regex_enabled = regex != null, .exact_only = q.fuzzy == .off, .sources = sources, .collections = try collectionChoices(arena, services), .sort = params.get("sort") orelse "" };
+    var form: html.Form = .{ .translate_url = services.translate_url, .feedback = services.feedback != null and services.is_owner, .login = loginNote(services), .safe_note = safeNote(services), .back = backFor(services.request_target), .default_note = if (defaulted) default else null, .all_sources = all_asked, .q = parsed.typed, .language = q.language orelse "", .picked = picked, .regex_enabled = regex != null, .exact_only = q.fuzzy == .off, .sources = sources, .collections = try collectionChoices(arena, services), .sort = params.get("sort") orelse "" };
     if (parsed.re) |req| {
         // A pattern typed in the box is already part of `q` and travels with it; only one given
         // as a parameter has to be carried separately (the pager and the exact-spelling link).
@@ -2472,21 +3137,6 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     } else if (wantsPeers(params)) form.peers_on = true;
     if (services.answers != null and !services.scope.none()) {
         form.answers_offered = true;
-        if (if (params.get("answer")) |v| std.mem.eql(u8, v, "1") else false) {
-            form.answer_checked = true;
-            if (q.offset == 0) switch (try answerFor(arena, searcher, services, parsed.typed)) {
-                .ok => |ok| {
-                    const srcs = try arena.alloc(html.AnswerSource, ok.passages.len);
-                    for (ok.passages, srcs, 1..) |p, *s, n| s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source };
-                    form.answer = .{ .text = ok.text, .model = ok.model, .sources = srcs };
-                },
-                .no_passages => form.answer_note = "No passage in the documents matched well enough to write an answer.",
-                .busy => form.answer_note = "This server has reached its limit of answers for this minute; try again shortly.",
-                .unavailable => form.answer_note = "The answer could not be written: the model did not respond.",
-                .bad_question => form.answer_note = "A question of 3 to 500 characters is needed for an answer.",
-                .off => {},
-            };
-        }
     }
     form.snippets = snippetCount(params);
     form.mode = mode;
@@ -2528,6 +3178,209 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     return htmlResponse(arena, .ok, aw.written());
 }
 
+/// `/cite?q=`: goes to the document a citation names, or to the search for it when none here is that document.
+fn followCitation(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
+    if (asked.len == 0 or asked.len > 200) return htmlError(arena, .bad_request, "Bad request", "q: a citation");
+    var target: std.Io.Writer.Allocating = .init(arena);
+    target.writer.writeAll("/search?q=") catch return error.OutOfMemory;
+    query.writeEncoded(&target.writer, asked) catch return error.OutOfMemory;
+    var to: []const u8 = target.written();
+    if (!services.scope.none()) if (try dk.citelink.at(arena, asked)) |cited| {
+        var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\"", .{cited.phrase}), .limit = 20 };
+        try limitQuery(arena, &q, services);
+        const page = searcher.search(arena, q) catch |e| return searchFailure(arena, e, false);
+        for (page.hits) |hit| {
+            if (hit.node != null or !dk.citelink.names(hit.title orelse continue, cited)) continue;
+            to = try std.fmt.allocPrint(arena, "/doc/{s}", .{&std.fmt.bytesToHex(hit.id, .lower)});
+            break;
+        }
+    };
+    return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = to }, no_store }) };
+}
+
+/// Asks the question of `params` (if any, and not already answered) after those of its conversation, keeps the
+/// exchange, and returns what the chat page shows. `svc` is `services.answers`.
+fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, svc: *dk.answer.Service, params: query.Params) error{OutOfMemory}!html.Chat {
+    const store = chatStore(services);
+    var chat: html.Chat = .{ .login = loginNote(services) };
+    chat.picker = .{ .sources = try sourceChoicesFor(arena, services, searcher), .collections = try collectionChoices(arena, services), .picked = (try choosingSources(arena, services, params)).answer_sources };
+    var notes: []const u8 = "";
+    if (params.get("talk")) |id| if (id.len > 0) {
+        const held: ?[]const dk.answer.Turn = if (store) |st| (if (try st.load(arena, id)) |saved| saved.turns else null) else try svc.talks.get(arena, svc.io, id, viewerKey(services));
+        if (held) |turns| {
+            chat.talk = id;
+            chat.turns = turns;
+        } else notes = "The earlier conversation is no longer held, so this question was taken on its own. ";
+    };
+    const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
+    // A reload, or going back, shows what was already answered without asking again.
+    const from = try std.mem.join(arena, "\n", chat.picker.picked);
+    const again = chat.turns.len > 0 and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    if (asked.len > 0 and !again) {
+        const question = if (asked.len <= 500 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
+        const why: ?[]const u8 = switch (try answerFor(arena, searcher, try choosingSources(arena, services, params), question)) {
+            .ok => |ok| blk: {
+                const sources = try arena.alloc(dk.answer.Cited, ok.passages.len);
+                for (ok.passages, sources, 1..) |p, *s, n| {
+                    const links = try pdfLinks(arena, p);
+                    s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
+                }
+                if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from };
+                if (store) |st| {
+                    var kept = turn;
+                    const plain_sources = try arena.dupe(dk.answer.Cited, sources);
+                    for (plain_sources) |*s| s.text = try dk.snippets.withoutMarkers(arena, s.text);
+                    kept.sources = plain_sources;
+                    if (st.add(arena, chat.talk, kept, std.Io.Clock.real.now(st.io).toSeconds())) |id| {
+                        chat.talk = try arena.dupe(u8, &id);
+                    } else |e| switch (e) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        error.Io => notes = try std.fmt.allocPrint(arena, "{s}This chat could not be saved. ", .{notes}),
+                    }
+                } else if (try svc.talks.add(svc.io, chat.talk, viewerKey(services), turn)) |id| chat.talk = try arena.dupe(u8, &id);
+                const turns = try arena.alloc(dk.answer.Turn, chat.turns.len + 1);
+                @memcpy(turns[0..chat.turns.len], chat.turns);
+                turns[chat.turns.len] = turn;
+                // A saved conversation is shown whole; one held in memory is as long as memory keeps it.
+                chat.turns = if (store != null) turns else turns[turns.len -| dk.answer.max_turns..];
+                break :blk null;
+            },
+            .no_passages => "No passage in the documents matched well enough to write an answer.",
+            .timed_out => "Searching the long documents took too long, so no answer was written. This does not mean nothing matches; try rarer words.",
+            .busy => "This server has reached its limit of answers for this minute; try again shortly.",
+            .unavailable => "The answer could not be written: the model did not respond.",
+            .bad_question => "A question of 3 to 500 characters is needed for an answer.",
+            .off => "This server does not write answers.",
+        };
+        if (why) |w| {
+            chat.asked = asked;
+            notes = try std.fmt.allocPrint(arena, "{s}{s}", .{ notes, w });
+        }
+    }
+    if (notes.len > 0) chat.note = notes;
+    return chat;
+}
+
+/// The store that keeps this visitor's conversations: only the owner's are saved.
+fn chatStore(services: Services) ?*dk.chats.Store {
+    return if (services.is_owner) services.chats else null;
+}
+
+fn chatRefused(arena: Allocator, services: Services) error{OutOfMemory}!?Response {
+    if (services.answers == null) return try htmlError(arena, .not_found, "Not found", "This server does not write answers.");
+    if (services.scope.none()) return try htmlError(arena, .not_found, "Not found", "This server does not write answers for you.");
+    return null;
+}
+
+/// `/chat`: a question and its answer, after those before it (`talk`). A plain form that needs no script.
+fn chatPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    if (try chatRefused(arena, services)) |r| return r;
+    var chat = try chatAsk(arena, searcher, services, services.answers.?, params);
+    if (chatStore(services)) |st| {
+        const listed = try st.list(arena);
+        const past = try arena.alloc(html.Past, listed.len);
+        for (listed, past) |*l, *p| p.* = .{ .id = try arena.dupe(u8, &l.id), .title = l.title, .updated = l.updated };
+        chat.past = past;
+        chat.saving = true;
+    }
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    html.writeChat(&aw.writer, chat) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
+}
+
+/// The answer's words, sent on as lines of JSON: `{"s":status}`, `{"t":words}`, then `{"talk":id}` or `{"note":why}`.
+const LiveWords = struct {
+    arena: Allocator,
+    out: LiveOut,
+
+    fn line(self: *LiveWords, value: anytype) error{Gone}!void {
+        const text = std.fmt.allocPrint(self.arena, "{f}\n", .{std.json.fmt(value, .{})}) catch return error.Gone;
+        try self.out.send(self.out.ctx, text);
+    }
+    fn status(self: *LiveWords, what: []const u8) void {
+        self.line(.{ .s = what }) catch {};
+    }
+    fn take(ctx: *anyopaque, piece: []const u8) error{Gone}!void {
+        const self: *LiveWords = @ptrCast(@alignCast(ctx));
+        try self.line(.{ .t = piece });
+    }
+};
+
+const LiveChat = struct {
+    arena: Allocator,
+    searcher: dk.search.Searcher,
+    services: Services,
+    params: query.Params,
+
+    fn run(ctx: *anyopaque, out: LiveOut) void {
+        const self: *LiveChat = @ptrCast(@alignCast(ctx));
+        var words: LiveWords = .{ .arena = self.arena, .out = out };
+        words.status("Searching your documents…");
+        var services = self.services;
+        services.live = out;
+        const chat = chatAsk(self.arena, self.searcher, services, services.answers.?, self.params) catch {
+            words.line(.{ .note = "The server ran out of memory." }) catch {};
+            return;
+        };
+        // A question that got no answer is left in `asked`; otherwise the page shows the exchange that was kept.
+        if (chat.asked == null) if (chat.talk) |id| {
+            words.line(.{ .talk = id }) catch {};
+            return;
+        };
+        words.line(.{ .note = chat.note orelse "No answer could be written." }) catch {};
+    }
+};
+
+/// `/chat/live`: the question of `/chat`, answered as it is written, for the script on that page. The page then loads
+/// the finished exchange, which is not asked again.
+fn chatLive(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    if (try chatRefused(arena, services)) |r| return r;
+    const live = try arena.create(LiveChat);
+    live.* = .{ .arena = arena, .searcher = searcher, .services = services, .params = params };
+    return .{ .status = .ok, .content_type = "application/x-ndjson; charset=utf-8", .body = "", .live = .{ .ctx = live, .run = LiveChat.run }, .headers = headersWith(arena, &.{ no_store, .{ .name = "x-accel-buffering", .value = "no" } }) };
+}
+
+/// `/chats`: the owner renames or deletes a saved conversation (POST `id`, `action`, `title`). The sign-in cookie is
+/// `SameSite=Lax`, so another site's form does not carry it.
+fn chatsAction(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
+    if (method != .POST) {
+        var resp = plain(.method_not_allowed, "use POST\n");
+        resp.headers = headersWith(arena, &.{ .{ .name = "allow", .value = "POST" }, no_store });
+        return resp;
+    }
+    const store = services.chats orelse return plain(.not_found, "chats are not saved on this server\n");
+    if (!services.is_owner) return plain(.forbidden, "sign in as the owner\n");
+    const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
+    const t = query.parseTarget(arena, form_target) catch return plain(.bad_request, "the form could not be read\n");
+    const id = t.params.get("id") orelse "";
+    const action = t.params.get("action") orelse "";
+    const done = if (std.mem.eql(u8, action, "delete"))
+        try store.delete(arena, id)
+    else if (std.mem.eql(u8, action, "rename"))
+        store.rename(arena, id, t.params.get("title") orelse "") catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Io => return plain(.service_unavailable, "the chat could not be saved\n"),
+        }
+    else
+        return plain(.bad_request, "action must be rename or delete\n");
+    if (!done) return htmlError(arena, .not_found, "Not found", "That chat is not there, or the name was empty.");
+    return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = "/chat" }, no_store }) };
+}
+
+
+/// What a visitor may see, as one number: a conversation is only given back to a visitor who may see the same.
+fn viewerKey(services: Services) u64 {
+    var h = std.hash.Wyhash.init(0);
+    h.update(&.{ @intFromBool(services.is_owner), @intFromBool(services.safe), @intFromBool(services.scope.sources == null) });
+    if (services.scope.sources) |list| for (list) |name| {
+        h.update(name);
+        h.update(&.{0});
+    };
+    return h.final();
+}
+
 /// The opt-in fallback for the page: when the local search found few results, links to other engines and, if
 /// providers are configured, a way to ask them (or their results, with `web=1` or `fallback.auto`).
 fn applyFallback(arena: Allocator, services: Services, params: query.Params, form: *html.Form, local: usize, offset: u32) error{OutOfMemory}!void {
@@ -2539,7 +3392,7 @@ fn applyFallback(arena: Allocator, services: Services, params: query.Params, for
     form.fallback_links = links;
     const svc = fb.service orelse return;
     const asked = if (params.get("web")) |v| std.mem.eql(u8, v, "1") else false;
-    if (!asked and !fb.auto) {
+    if (services.throttled or (!asked and !fb.auto)) {
         var names: std.ArrayList(u8) = .empty;
         for (svc.providers, 0..) |p, i| {
             if (i > 0) try names.appendSlice(arena, ", ");
@@ -2591,6 +3444,7 @@ const testing = std.testing;
 const FakeSearch = struct {
     result: dk.search.Error!dk.search.Page,
     last: ?dk.search.Query = null,
+    chunks_time_out: bool = false,
 
     fn search(ptr: *anyopaque, _: Allocator, q: dk.search.Query) dk.search.Error!dk.search.Page {
         const self: *FakeSearch = @ptrCast(@alignCast(ptr));
@@ -2598,7 +3452,12 @@ const FakeSearch = struct {
         return self.result;
     }
     fn searcher(self: *FakeSearch) dk.search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = search } };
+        const only_search: *const dk.search.Searcher.VTable = &.{ .search = search };
+        const with_slow: *const dk.search.Searcher.VTable = &.{ .search = search, .search_chunks = slowChunks };
+        return .{ .ptr = self, .vtable = if (self.chunks_time_out) with_slow else only_search };
+    }
+    fn slowChunks(_: *anyopaque, _: Allocator, _: dk.search.Query, _: u32) dk.search.Error![]const dk.search.ChunkHit {
+        return error.Timeout;
     }
 };
 
@@ -3261,6 +4120,18 @@ test "office files open in the document server: the viewer link, Collabora's red
     try testing.expect(std.mem.indexOf(u8, policy, "frame-src http://127.0.0.1:8090") != null);
 }
 
+/// `resp` with the file it would send read into its body, and closed.
+fn received(arena: Allocator, resp: Response) !Response {
+    var got = resp;
+    const f = resp.file orelse return got;
+    defer f.file.close(f.io);
+    const bytes = try arena.alloc(u8, @intCast(f.size));
+    _ = try f.file.readPositionalAll(f.io, bytes, 0);
+    got.body = bytes;
+    got.file = null;
+    return got;
+}
+
 test "original files are served only for sources that allow it, from inside their folder" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -3294,7 +4165,7 @@ test "original files are served only for sources that allow it, from inside thei
     const get = struct {
         fn at(arena: Allocator, searcher: dk.search.Searcher, sv: Services, d: dk.document.Document, suffix: []const u8) !Response {
             const hex = std.fmt.bytesToHex(d.id(), .lower);
-            return handleServices(arena, searcher, sv, .GET, try std.fmt.allocPrint(arena, "/doc/{s}{s}", .{ hex, suffix }));
+            return received(arena, handleServices(arena, searcher, sv, .GET, try std.fmt.allocPrint(arena, "/doc/{s}{s}", .{ hex, suffix })));
         }
     }.at;
 
@@ -4443,6 +5314,115 @@ test "answers: off by default, a question is needed, nothing is asked of the mod
     try testing.expect(std.mem.indexOf(u8, handleServices(a, found.searcher(), services, .GET, "/").body, "Also write an answer") != null);
     const page = handleServices(a, found.searcher(), services, .GET, "/search?q=who+had+ravens&answer=1");
     try testing.expect(std.mem.indexOf(u8, page.body, "the model did not respond") != null);
+    // The chat screen: empty to begin with, and not there without a model.
+    try testing.expect(std.mem.indexOf(u8, handleServices(a, found.searcher(), services, .GET, "/").body, "name=\"answer\" value=\"1\" class=\"mode\"") != null);
+    try testing.expect(std.mem.indexOf(u8, handleServices(a, found.searcher(), services, .GET, "/search?q=&answer=1").body, "class=\"ask\"") != null);
+    try testing.expect(std.mem.indexOf(u8, handleServices(a, found.searcher(), services, .GET, "/chat").body, "class=\"ask\"") != null);
+    try testing.expectEqual(http.Status.not_found, handleServices(a, found.searcher(), .{ .content = mem.store() }, .GET, "/chat").status);
+    // A conversation already held: each exchange has its own sources, and a reload does not ask the model again.
+    const talk = (try svc.talks.add(testing.io, null, viewerKey(services), .{ .question = "who had ravens", .asked = "who had ravens", .answer = "Odin had two ravens [1].", .model = "m", .sources = &.{.{ .n = 1, .title = "Edda", .href = "/doc/1", .source = "books", .text = "Odin had two ravens, Huginn and Muninn." }} })).?;
+    const used = svc.used;
+    const again = handleServices(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}&q=who+had+ravens", .{&talk}));
+    try testing.expectEqual(used, svc.used);
+    for ([_][]const u8{ "class=\"you\">who had ravens", "href=\"#src-1-1\"", "id=\"facts-1\"", "id=\"src-1-1\"", "action=\"/chat#latest\"" }) |want|
+        try testing.expect(std.mem.indexOf(u8, again.body, want) != null);
+    // A follow-up the model cannot take is shown with why, after what was said before.
+    const next = handleServices(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}&q=and+their+names", .{&talk}));
+    try testing.expect(std.mem.indexOf(u8, next.body, "id=\"facts-1\"") != null);
+    try testing.expect(std.mem.indexOf(u8, next.body, "the model did not respond") != null);
+}
+
+test "chats: the owner's are saved, listed, renamed and deleted; a live answer comes in pieces; visitors' are not saved" {
+    var srv: dk.nettest.TestServer = undefined;
+    // Streamed and not streamed requests get the same reply: the last line alone is a whole reply too.
+    try srv.start(&.{.{ .path = "/api/chat", .content_type = "application/x-ndjson", .body = "{\"message\":{\"content\":\"Two ravens [1].\"},\"done\":true}\n" }});
+    defer srv.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    const id: dk.document.Id = .{ 0x41, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try mem.store().put(id, "# Edda\n\nOdin had two ravens, Huginn and Muninn.");
+    const hits = [_]dk.search.Hit{.{ .id = id, .connector = "books", .url = "file:///x/edda.md", .title = "Edda", .snippet = null, .score = 1 }};
+    var found: FakeSearch = .{ .result = .{ .hits = &hits, .has_more = false } };
+    var ub: [64]u8 = undefined;
+    const client = try dk.ollama.Client.init(testing.allocator, testing.io, std.mem.trimEnd(u8, srv.url(&ub, "/"), "/"));
+    defer client.deinit();
+    var svc: dk.answer.Service = .{ .client = client, .model = "m", .passages = 4, .max_chars = 4000, .timeout_s = 20, .max_per_minute = 50, .io = testing.io };
+    var store: dk.chats.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/chats", .{tmp.sub_path}) };
+    var owner = try dk.owner.OwnerLogin.init(testing.allocator, testing.io, tmp.dir, 30);
+    defer owner.deinit();
+    try owner.setPassword("correct horse battery");
+    const services: Services = .{ .content = mem.store(), .answers = &svc, .chats = &store, .owner = &owner };
+
+    // A visitor is answered and nothing is written.
+    const visitor = handleSigned(a, found.searcher(), services, .GET, "/chat?q=who+had+ravens", null, .{});
+    try testing.expect(std.mem.indexOf(u8, visitor.body, "Two ravens") != null);
+    try testing.expect(std.mem.indexOf(u8, visitor.body, "past-chats") == null);
+    try testing.expectEqual(@as(usize, 0), (try store.list(a)).len);
+
+    const login = handleSigned(a, found.searcher(), services, .POST, "/login", null, .{ .body = "credential=correct+horse+battery" });
+    const set = headerValue(login, "set-cookie").?;
+    const as_owner: Caller = .{ .cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?] };
+
+    // The owner's question, answered live: status lines, the words, then the conversation's identifier.
+    const live = handleSigned(a, found.searcher(), services, .GET, "/chat/live?q=who+had+ravens", null, as_owner);
+    try testing.expectEqualStrings("application/x-ndjson; charset=utf-8", live.content_type);
+    const Got = struct {
+        text: std.ArrayList(u8) = .empty,
+        fn send(ctx: *anyopaque, bytes: []const u8) error{Gone}!void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.text.appendSlice(testing.allocator, bytes) catch return error.Gone;
+        }
+    };
+    var got: Got = .{};
+    defer got.text.deinit(testing.allocator);
+    live.live.?.run(live.live.?.ctx, .{ .ctx = &got, .send = Got.send });
+    const saved = try store.list(a);
+    try testing.expectEqual(@as(usize, 1), saved.len);
+    try testing.expectEqualStrings("who had ravens", saved[0].title);
+    for ([_][]const u8{ "{\"s\":\"Searching", "{\"t\":\"Two ravens [1].\"}", try std.fmt.allocPrint(a, "{{\"talk\":\"{s}\"}}", .{saved[0].id}) }) |want|
+        try testing.expect(std.mem.indexOf(u8, got.text.items, want) != null);
+
+    // The page of that conversation asks nothing again, and lists it.
+    const used = svc.used;
+    const page = handleSigned(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}&q=who+had+ravens", .{saved[0].id}), null, as_owner);
+    try testing.expectEqual(used, svc.used);
+    try testing.expect(std.mem.indexOf(u8, page.body, "Past chats (1)") != null);
+    try testing.expect(std.mem.indexOf(u8, page.body, "Two ravens") != null);
+    // Another visitor who has its address is told it is not held.
+    const stranger = handleSigned(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}", .{saved[0].id}), null, .{});
+    try testing.expect(std.mem.indexOf(u8, stranger.body, "Two ravens") == null);
+
+    const rename = try std.fmt.allocPrint(a, "id={s}&action=rename&title=Ravens", .{saved[0].id});
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, found.searcher(), services, .POST, "/chats", null, .{ .body = rename }).status);
+    try testing.expectEqual(http.Status.see_other, handleSigned(a, found.searcher(), services, .POST, "/chats", null, .{ .body = rename, .cookie = as_owner.cookie }).status);
+    try testing.expectEqualStrings("Ravens", (try store.list(a))[0].title);
+    const delete = try std.fmt.allocPrint(a, "id={s}&action=delete", .{saved[0].id});
+    try testing.expectEqual(http.Status.see_other, handleSigned(a, found.searcher(), services, .POST, "/chats", null, .{ .body = delete, .cookie = as_owner.cookie }).status);
+    try testing.expectEqual(@as(usize, 0), (try store.list(a)).len);
+}
+
+test "answers: a passage search that runs out of time is said, not taken for no match" {
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var slow: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false }, .chunks_time_out = true };
+    const client = try dk.ollama.Client.init(testing.allocator, testing.io, "http://127.0.0.1:1");
+    defer client.deinit();
+    var svc: dk.answer.Service = .{ .client = client, .model = "m", .passages = 4, .max_chars = 4000, .timeout_s = 2, .max_per_minute = 5, .io = testing.io };
+    const services: Services = .{ .content = mem.store(), .answers = &svc };
+    const found = handleServices(a, slow.searcher(), services, .GET, "/api/v1/retrieve?q=ravens");
+    try testing.expect(std.mem.indexOf(u8, found.body, "\"passages_timed_out\":true") != null);
+    const api = handleServices(a, slow.searcher(), services, .GET, "/api/v1/answer?q=who+had+ravens");
+    try testing.expectEqual(http.Status.service_unavailable, api.status);
+    try testing.expect(std.mem.indexOf(u8, api.body, "search_timeout") != null);
+    try testing.expect(std.mem.indexOf(u8, handleServices(a, slow.searcher(), services, .GET, "/chat?q=who+had+ravens").body, "does not mean nothing matches") != null);
 }
 
 test "retrieval cache: the same answer twice, served from the cache, and a changed document is read again" {
@@ -4862,4 +5842,221 @@ test "suggest: only the owner can add a site; it goes to the crawl list and is k
     try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/suggest", null, .{ .cookie = header, .body = "q=x&url=" }).status);
     const marks = try tmp.dir.readFileAlloc(testing.io, dk.feedback.file_name, a, .limited(10_000));
     try testing.expect(std.mem.indexOf(u8, marks, "\"query\":\"linux rescue cd\"") != null and std.mem.indexOf(u8, marks, "https://clonezilla.org/") != null and std.mem.indexOf(u8, marks, "\"grade\":1") != null);
+}
+
+test "branding: the server's own name, logo, theme and footer are on its pages, and served" {
+    brand.current = .{ .name = "Town <Library>", .footer = "Run by volunteers", .logo = .{ .bytes = "PNG", .content_type = "image/png" }, .css = ":root{--accent:#369}" };
+    defer brand.current = .{};
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    const home = run(&fake, .GET, "/", &ar).body;
+    for ([_][]const u8{ "<title>Town &lt;Library&gt;</title>", "src=\"/assets/logo\" alt=\"Town &lt;Library&gt;\"", "/assets/brand.css?v=", "Run by volunteers" }) |want|
+        try testing.expect(std.mem.indexOf(u8, home, want) != null);
+    try testing.expectEqualStrings(":root{--accent:#369}", run(&fake, .GET, "/assets/brand.css", &ar).body);
+    const logo = run(&fake, .GET, "/assets/logo", &ar);
+    try testing.expectEqualStrings("image/png", logo.content_type);
+    try testing.expect(std.mem.indexOf(u8, headerValue(logo, "content-security-policy").?, "sandbox") != null);
+    try testing.expectEqual(http.Status.not_found, run(&fake, .GET, "/assets/favicon", &ar).status);
+}
+
+test "passages from several searches are taken in turn, each once" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const parse = struct {
+        fn f(al: Allocator, text: []const u8) !std.json.Value {
+            var o: std.json.ObjectMap = .empty;
+            try o.put(al, "text", .{ .string = text });
+            return .{ .object = o };
+        }
+    }.f;
+    const first = [_]std.json.Value{ try parse(a, "one"), try parse(a, "two"), try parse(a, "three") };
+    const second = [_]std.json.Value{ try parse(a, "two"), try parse(a, "four") };
+    const got = try inTurn(a, &.{ &first, &second }, 4);
+    const want = [_][]const u8{ "one", "two", "four", "three" };
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try std.testing.expectEqualStrings(w, g.object.get("text").?.string);
+}
+
+test "passages by meaning: the nearest documents, though they share no word with the question, within the caller's scope" {
+    var srv: dk.nettest.TestServer = undefined;
+    try srv.start(&.{.{ .path = "/api/embed", .content_type = "application/json", .body = "{\"embeddings\":[[1,0]]}" }});
+    defer srv.stop();
+    var ub: [64]u8 = undefined;
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const vp = try std.fmt.allocPrintSentinel(a, ".zig-cache/tmp/{s}/vectors.db", .{tmp.sub_path}, 0);
+    var store = try dk.embed.Store.open(vp);
+    const docs = [_]dk.document.Document{
+        .{ .connector = "laws", .source_id = "1", .title = "Jurors", .text = "An employer shall not discharge a juror." },
+        .{ .connector = "laws", .source_id = "2", .title = "Fire departments", .text = "Days off duty." },
+        .{ .connector = "private", .source_id = "3", .title = "Diary", .text = "Kept to myself." },
+    };
+    // Nearest the question first: the private one, then the juror one, then the other.
+    const vectors = [_][2]f32{ .{ 0.9, 0.1 }, .{ 0.1, 0.9 }, .{ 1, 0 } };
+    for (docs, vectors) |d, v| {
+        try idx.indexer().add(d.id(), d);
+        try mem.store().put(d.id(), d.text.?);
+        try store.put(d.id(), "m", &v);
+    }
+    store.close();
+    const client = try dk.embed.Client.init(testing.allocator, testing.io, .{ .url = srv.url(&ub, ""), .model = "m", .timeout_ms = 2000 });
+    defer client.deinit();
+    var holder = dk.vindex.Holder.init(testing.allocator, testing.io, vp, "m", 1 << 20);
+    defer holder.deinit();
+    const svc: dk.embed.Service = .{ .client = client, .vectors_path = vp, .holder = &holder };
+    const services: Services = .{ .embed = &svc, .content = mem.store(), .scope = .{ .sources = &.{"laws"} } };
+    const got = try meaningPassages(a, idx.searcher(), services, "Can my boss fire me?", 2);
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqualStrings("Jurors", got[0].object.get("title").?.string);
+    try testing.expectEqualStrings("Fire departments", got[1].object.get("title").?.string);
+    // Without a vector index there is nothing to find this way.
+    const none: dk.embed.Service = .{ .client = client, .vectors_path = vp };
+    try testing.expectEqual(@as(usize, 0), (try meaningPassages(a, idx.searcher(), .{ .embed = &none, .content = mem.store() }, "q", 2)).len);
+}
+
+test "cited-by: later cases that cite a case, a warning first; not for other documents" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    const docs = [_]dk.document.Document{
+        .{ .connector = "cases", .source_id = "1", .title = "Old v. Rule, 1 U.S. 37 (1900)", .text = "The rule." },
+        .{ .connector = "cases", .source_id = "2", .title = "Fine v. Cite, 2 U.S. 10 (1950)", .text = "As held in 1 U.S. 37, the rule stands." },
+        .{ .connector = "cases", .source_id = "3", .title = "New v. Rule, 3 U.S. 5 (1940)", .text = "We now hold that 1 U.S. 37 is overruled." },
+        .{ .connector = "cases", .source_id = "4", .title = "Too v. Early, 4 U.S. 1 (1800)", .text = "1 U.S. 37" },
+        .{ .connector = "notes", .source_id = "5", .title = "My notes", .text = "1 U.S. 37 overruled?" },
+    };
+    for (docs) |d| {
+        try idx.indexer().add(d.id(), d);
+        try mem.store().put(d.id(), d.text.?);
+    }
+    const hex = std.fmt.bytesToHex(docs[0].id(), .lower);
+    const s = idx.searcher();
+    const page = handleServices(a, s, .{ .content = mem.store() }, .GET, try std.fmt.allocPrint(a, "/doc/{s}/cited-by", .{hex}));
+    try testing.expectEqual(http.Status.ok, page.status);
+    const new_at = std.mem.indexOf(u8, page.body, "New v. Rule").?;
+    try testing.expect(new_at < std.mem.indexOf(u8, page.body, "Fine v. Cite").?);
+    try testing.expect(std.mem.indexOf(u8, page.body, "overruled?</strong>") != null);
+    try testing.expect(std.mem.indexOf(u8, page.body, "Too v. Early") == null and std.mem.indexOf(u8, page.body, "My notes") == null);
+    try testing.expect(std.mem.indexOf(u8, handleServices(a, s, .{ .content = mem.store() }, .GET, try std.fmt.allocPrint(a, "/doc/{s}", .{hex})).body, "Later cases that cite this") != null);
+    const notes = std.fmt.bytesToHex(docs[4].id(), .lower);
+    try testing.expectEqual(http.Status.not_found, handleServices(a, s, .{ .content = mem.store() }, .GET, try std.fmt.allocPrint(a, "/doc/{s}/cited-by", .{notes})).status);
+}
+
+test "suggestions show only words the caller's own search would find" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    for ([_]dk.document.Document{
+        .{ .connector = "public", .source_id = "1", .title = "a", .text = "parking permit" },
+        .{ .connector = "staff", .source_id = "2", .title = "b", .text = "parsimony" },
+    }) |d| try idx.indexer().add(d.id(), d);
+    const s = idx.searcher();
+    const open = handleServices(a, s, .{}, .GET, "/api/v1/suggest?q=par").body;
+    try testing.expect(std.mem.indexOf(u8, open, "parking") != null and std.mem.indexOf(u8, open, "parsimony") != null);
+    const limited = handleServices(a, s, .{ .collections = &.{.{ .name = "open", .sources = &.{"public"} }}, .anonymous = &.{"open"} }, .GET, "/api/v1/suggest?q=par").body;
+    try testing.expect(std.mem.indexOf(u8, limited, "parking") != null and std.mem.indexOf(u8, limited, "parsimony") == null);
+}
+
+test "anonymous visitors over the limit are still searched, without the costly extras; a key is not limited" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    const client = try dk.embed.Client.init(testing.allocator, testing.io, .{ .url = "http://127.0.0.1:1", .model = "m", .timeout_ms = 300 });
+    defer client.deinit();
+    const svc: dk.embed.Service = .{ .client = client, .vectors_path = "/nonexistent-dksearch/vectors.db" };
+    var throttle: Throttle = .{ .per_minute = 1, .io = testing.io };
+    const services: Services = .{ .embed = &svc, .throttle = &throttle };
+    const first = handleServices(a, fake.searcher(), services, .GET, "/api/v1/search?q=lamp&semantic=1");
+    try testing.expect(std.mem.indexOf(u8, first.body, "no vectors yet") != null);
+    const second = handleServices(a, fake.searcher(), services, .GET, "/api/v1/search?q=lamp&semantic=1");
+    try testing.expectEqual(http.Status.ok, second.status);
+    try testing.expect(std.mem.indexOf(u8, second.body, "too many such searches") != null);
+    // Plain searches are not counted or limited.
+    try testing.expectEqual(http.Status.ok, handleServices(a, fake.searcher(), services, .GET, "/api/v1/search?q=lamp").status);
+}
+
+test "documents found only by meaning are added to a search of plain words alone" {
+    try testing.expect(unconditional(.{ .text = "self-defense at home" }));
+    for ([_][]const u8{ "site:example.org lamp", "lamp -oil", "-oil lamp", "\"oil lamp\"", "collection:staff lamp" }) |text|
+        try testing.expect(!unconditional(.{ .text = text }));
+    try testing.expect(!unconditional(.{ .text = "lamp", .filter_strings = &.{"ext:pdf"} }));
+    try testing.expect(!unconditional(.{ .text = "lamp", .connector = "books" }));
+}
+
+test "translation: offered and made only when turned on, a part at a time" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var srv: dk.nettest.TestServer = undefined;
+    try srv.start(&.{.{ .path = "/api/chat", .content_type = "application/json", .body = "{\"message\":{\"content\":\"Nothing <b> about the law.\"}}" }});
+    defer srv.stop();
+    var ub: [64]u8 = undefined;
+    const client = try dk.ollama.Client.init(testing.allocator, testing.io, srv.url(&ub, ""));
+    defer client.deinit();
+    var svc: dk.answer.Service = .{ .client = client, .model = "m", .passages = 6, .max_chars = 1000, .timeout_s = 5, .max_per_minute = 10, .io = testing.io };
+    var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    const d: dk.document.Document = .{ .connector = "canon", .source_id = "1", .title = "Canon 1", .text = "Nihil de lege." };
+    try idx.indexer().add(d.id(), d);
+    try mem.store().put(d.id(), d.text.?);
+    const services: Services = .{ .content = mem.store(), .answers = &svc };
+    const hex = std.fmt.bytesToHex(d.id(), .lower);
+    const path = try std.fmt.allocPrint(a, "/doc/{s}/translate", .{hex});
+    try testing.expectEqual(http.Status.not_found, handleServices(a, idx.searcher(), services, .GET, path).status);
+    svc.translate_to = "English";
+    const page = handleServices(a, idx.searcher(), services, .GET, path);
+    try testing.expectEqual(http.Status.ok, page.status);
+    try testing.expect(std.mem.indexOf(u8, page.body, "Nothing &lt;b&gt; about the law.") != null and std.mem.indexOf(u8, page.body, "Part 1 of 1") != null);
+    try testing.expectEqual(http.Status.not_found, handleServices(a, idx.searcher(), services, .GET, try std.fmt.allocPrint(a, "{s}?part=2", .{path})).status);
+}
+
+test "taking passages in turn, one document keeps to its share while others have something" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const parse = struct {
+        fn list(al: Allocator, text: []const u8) ![]const std.json.Value {
+            return (try std.json.parseFromSliceLeaky(std.json.Value, al, text, .{})).array.items;
+        }
+    }.list;
+    const one = try parse(a, "[{\"doc_id\":\"a\",\"text\":\"1\"},{\"doc_id\":\"a\",\"text\":\"2\"}]");
+    const two = try parse(a, "[{\"doc_id\":\"a\",\"text\":\"3\"},{\"doc_id\":\"b\",\"text\":\"4\"}]");
+    const got = try inTurn(a, &.{ one, two }, 3);
+    try testing.expectEqualStrings("4", got[1].object.get("text").?.string);
+    try testing.expectEqualStrings("1", got[0].object.get("text").?.string);
+    // With nothing else to give, the places are filled.
+    try testing.expectEqual(@as(usize, 2), (try inTurn(a, &.{one}, 3)).len);
+}
+
+test "an answer draws only on the ticked sources" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const colls = [_]dk.config.Collection{.{ .name = "shelf", .sources = &.{ "books", "cases" } }};
+    const services: Services = .{ .collections = &colls };
+    const none = try choosingSources(a, services, (try query.parseTarget(a, "/chat?q=x")).params);
+    try testing.expect(chosen(none, "anything"));
+    const two = try choosingSources(a, services, (try query.parseTarget(a, "/chat?q=x&source=fija&source=collection%3Ashelf")).params);
+    try testing.expect(chosen(two, "fija") and chosen(two, "cases") and !chosen(two, "other"));
+    try testing.expectEqual(@as(usize, 2), two.answer_sources.len);
+    const one = try choosingSources(a, services, (try query.parseTarget(a, "/chat?q=x&source=fija")).params);
+    try testing.expect(chosen(one, "fija") and !chosen(one, "books"));
 }

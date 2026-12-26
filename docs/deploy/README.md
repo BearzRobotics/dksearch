@@ -101,7 +101,9 @@ If you also publish the administration interface through a proxy, restrict it by
     sudo cp docs/deploy/dksearch-backup.service docs/deploy/dksearch-backup.timer /etc/systemd/system/
     sudo systemctl enable --now dksearch-backup.timer
 
-Each run writes a new directory holding `state.db` and `content.db` (the only copies of what was imported; the index is rebuilt with `dksearch rebuild`). Nothing prunes old backups: delete old directories yourself, and copy backups to another machine. To restore, stop the service, move the damaged files out of `data_dir`, run `sudo -u dksearch dksearch restore --config /etc/dksearch/dksearch.toml /var/backups/dksearch/DIRECTORY` (it verifies the backup, copies it in and rebuilds the index), and start the service. Run `dksearch check` now and then, and after a restore.
+Each run writes a new directory holding `state.db` and `content.db` (the only copies of what was imported; the index is rebuilt with `dksearch rebuild`). Nothing prunes old backups: delete old directories yourself, and copy backups to another machine.
+
+To restore, stop the service, move the damaged files out of `data_dir`, run `sudo -u dksearch dksearch restore --config /etc/dksearch/dksearch.toml /var/backups/dksearch/DIRECTORY` (it verifies the backup, copies it in and rebuilds the index), and start the service. Run `dksearch check` now and then, and after a restore.
 
 ## Updating
 
@@ -109,4 +111,8 @@ Stop the service, install the new binary, start it. Databases are upgraded when 
 
 ## What the units do not do
 
-They are a starting point, not an audited profile: review them for your system. What was tested: `dksearch serve` (search and administration requests, graceful stop on SIGTERM) and `dksearch check` ran correctly under the same `NoNewPrivileges`, `MemoryDenyWriteExecute`, `RestrictAddressFamilies`, `SystemCallFilter=@system-service` with `~@privileged @resources`, `ProtectSystem=strict` and `PrivateTmp` settings, as a transient user service (`systemd-run --user`). The full units were checked with `systemd-analyze verify` but not installed and run as a system service, and no `import` was run under `PrivateNetwork=yes`. They do not set resource limits (add `MemoryMax=` and `TasksMax=` if you want them), and `dksearch-import@.service` uses `PrivateNetwork=yes` because imports never need the network.
+They are a starting point, not an audited profile: review them for your system.
+
+What was tested: `dksearch serve` (search and administration requests, graceful stop on SIGTERM) and `dksearch check` ran correctly under the same `NoNewPrivileges`, `MemoryDenyWriteExecute`, `RestrictAddressFamilies`, `SystemCallFilter=@system-service` with `~@privileged @resources`, `ProtectSystem=strict` and `PrivateTmp` settings, as a transient user service (`systemd-run --user`).
+
+The full units were checked with `systemd-analyze verify` but not installed and run as a system service, and no `import` was run under `PrivateNetwork=yes`. They do not set resource limits (add `MemoryMax=` and `TasksMax=` if you want them), and `dksearch-import@.service` uses `PrivateNetwork=yes` because imports never need the network.
