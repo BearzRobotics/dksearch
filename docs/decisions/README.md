@@ -121,3 +121,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0102 | The works inside an anthology, and the owner's own labels |
 | 0103 | Attached files, chat modes per account, and a profile |
 | 0104 | Marking from accounts and chat, and picking passages by title |
+| 0105 | Preferred sources, where a passage came from, and tags in chat |

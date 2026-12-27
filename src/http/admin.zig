@@ -672,6 +672,7 @@ pub const App = struct {
             .retain_text = if (params.get("form") != null) checked(params.get("retain_text")) else (if (params.get("retain_text")) |v| checked(v) else true),
             .rights = if (params.get("rights")) |r| (if (r.len > 0) r else null) else null,
             .share = if (params.get("form") != null) checked(params.get("share")) else (if (params.get("share")) |v| checked(v) else false),
+            .preferred = if (params.get("form") != null) checked(params.get("preferred")) else (if (params.get("preferred")) |v| checked(v) else false),
             .boost = if (params.get("boost")) |b| (std.fmt.parseInt(u32, std.mem.trim(u8, b, " "), 10) catch 100) else 100,
             .schedule = if (params.get("schedule")) |sc| (if (std.mem.trim(u8, sc, " ").len > 0) std.mem.trim(u8, sc, " ") else null) else null,
             // The form posts one field per option (`opt_KEY`) and a box for any other settings; the
@@ -922,6 +923,7 @@ pub const App = struct {
                 .boost = found.boost,
                 .schedule = found.schedule,
                 .share = found.share,
+                .preferred = found.preferred,
                 .options = try dk.sourceedit.optionsText(arena, found),
             };
             original = found.name;
@@ -4433,6 +4435,7 @@ fn writeSourceForm(arena: Allocator, w: *Io.Writer, csrf: []const u8, spec: dk.s
     try w.print("<label class=\"check\"><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> enabled</label>", .{if (spec.enabled) " checked" else ""});
     try w.print("<label class=\"check\"><input type=\"checkbox\" name=\"retain_text\" value=\"1\"{s}> keep each document&rsquo;s text (needed to rebuild the index without the source)</label>", .{if (spec.retain_text) " checked" else ""});
     try w.print("<label class=\"check\"><input type=\"checkbox\" name=\"share\" value=\"1\"{s}> let peers with a key copy this source&rsquo;s text (see Peers on the Access page; never for rights &ldquo;forbidden&rdquo;)</label>", .{if (spec.share) " checked" else ""});
+    try w.print("<label class=\"check\"><input type=\"checkbox\" name=\"preferred\" value=\"1\"{s}> preferred: chat draws from this source first, when its passages are on the question</label>", .{if (spec.preferred) " checked" else ""});
     try w.writeAll("<label>Rights <select name=\"rights\">");
     for ([_][]const u8{ "", "unknown", "allowed", "restricted", "forbidden" }) |r| {
         const sel = if (spec.rights) |cur| std.mem.eql(u8, cur, r) else r.len == 0;

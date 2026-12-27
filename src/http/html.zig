@@ -514,6 +514,26 @@ fn partHeading(sentence: []const u8) ?Part {
     return null;
 }
 
+/// Where a sentence's source came from, and whether its words are there.
+fn writeBadge(w: *Writer, cited: ?dk.answer.Cited, supported: ?bool) Writer.Error!void {
+    const origin = if (cited) |s| s.origin else "";
+    const label = dk.answer.originLabel(origin);
+    try w.writeAll("<span class=\"badge");
+    if (supported) |ok| try w.writeAll(if (ok) " ok" else " check");
+    if (label != null) try w.print(" from-{s}", .{origin});
+    try w.writeAll("\" title=\"");
+    if (cited) |s| {
+        try writeEscaped(w, s.source);
+        try w.writeAll(". ");
+    }
+    if (supported) |ok| try w.writeAll(if (ok) "Its words are in the passage it cites. Read it to be sure." else "The passage it cites does not clearly say this.");
+    try w.writeAll("\">");
+    if (supported) |ok| try w.writeAll(if (ok) "&#10003; " else "? ");
+    try w.writeAll(label orelse if (supported orelse true) "In source" else "Check source");
+    if (supported == false and label != null) try w.writeAll(": check");
+    try w.writeAll("</span>");
+}
+
 /// `badges` marks each sentence of a fuller answer with what stands behind it.
 fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Writer.Error!void {
     var buf: [64 * 1024]u8 = undefined;
@@ -532,7 +552,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         try writeCited(w, a.answer[at..c.start], a.sources.len, turn);
         if (badges) |part| if (partHeading(a.answer[c.start..c.end])) |now| {
             part.* = now;
-            try w.writeAll(if (now == .documents) "<strong class=\"part\">From your documents</strong>" else "<strong class=\"part\">From the model's general knowledge</strong> <span class=\"badge model\">Model knowledge: not from your documents</span>");
+            try w.writeAll(if (now == .documents) "<strong class=\"part\">From the sources</strong>" else "<strong class=\"part\">From the model's general knowledge</strong> <span class=\"badge model\">Model knowledge: not from any source</span>");
             at = c.end;
             continue;
         };
@@ -544,7 +564,13 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         try w.writeAll("</span>");
         // Not for the model's own part, which the badge at its head speaks for, unless it cites something there.
         if (badges) |part| if (part.* == .documents or c.cites.len > 0) {
-            try w.writeAll(if (c.cites.len == 0 and a.general) " <span class=\"badge model\">Model: not from your documents</span>" else if (c.cites.len == 0) " <span class=\"badge none\">No source</span>" else if (c.supported) " <span class=\"badge ok\" title=\"Its words are in the passage it cites. Read it to be sure.\">&#10003; In source</span>" else " <span class=\"badge check\" title=\"The passage it cites does not clearly say this\">? Check source</span>");
+            const cited: ?dk.answer.Cited = if (c.cites.len > 0 and c.cites[0] >= 1 and c.cites[0] <= a.sources.len) a.sources[c.cites[0] - 1] else null;
+            if (c.cites.len == 0) {
+                try w.writeAll(if (a.general) " <span class=\"badge model\">Model: not from any source</span>" else " <span class=\"badge none\">No source</span>");
+            } else {
+                try w.writeByte(' ');
+                try writeBadge(w, cited, c.supported);
+            }
         };
         if (c.caution) |why| {
             try w.writeAll(" <strong class=\"caution\">&#9888; ");
@@ -699,6 +725,10 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool, may_mark
         try w.print("<article id=\"src-{d}-{d}\"><h3>[{d}] ", .{ turn, s.n, s.n });
         try writeEscaped(w, s.title);
         try w.writeAll("</h3><p class=\"muted small\">");
+        if (dk.answer.originLabel(s.origin) != null) {
+            try writeBadge(w, s, null);
+            try w.writeByte(' ');
+        }
         if (s.year) |y| try w.print("Published {d}. ", .{y});
         if (s.page) |p| try w.print("Page {d}. ", .{p});
         try writeEscaped(w, s.heading);

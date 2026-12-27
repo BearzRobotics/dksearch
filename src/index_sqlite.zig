@@ -520,7 +520,7 @@ pub const SqliteIndex = struct {
     }
 
     pub fn searcher(self: *SqliteIndex) search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = searchImpl, .info = infoImpl, .visible = visibleImpl, .search_chunks = searchChunksImpl, .source_stats = sourceStatsImpl, .words = wordsImpl, .doc_freq = docFreqImpl, .export_page = exportPageImpl } };
+        return .{ .ptr = self, .vtable = &.{ .search = searchImpl, .info = infoImpl, .visible = visibleImpl, .search_chunks = searchChunksImpl, .source_stats = sourceStatsImpl, .tags = tagsImpl, .words = wordsImpl, .doc_freq = docFreqImpl, .export_page = exportPageImpl } };
     }
 
     pub fn imageSearcher(self: *SqliteIndex) search.ImageSearcher {
@@ -913,6 +913,19 @@ pub const SqliteIndex = struct {
             const name = st.colText(0) orelse continue;
             const n = st.colInt(1);
             try out.append(arena, .{ .name = try arena.dupe(u8, name), .docs = if (n < 0) 0 else @intCast(n), .last_added = colOptInt(st, 2) });
+        }
+        return out.items;
+    }
+    pub fn tagsImpl(ptr: *anyopaque, arena: Allocator, limit: u32) search.Error![]const []const u8 {
+        const self: *SqliteIndex = @ptrCast(@alignCast(ptr));
+        if (!self.has_meta) return &.{};
+        const sql = try std.fmt.allocPrint(arena, "SELECT value FROM doc_meta WHERE key = 'tag' AND value NOT IN ('image', 'portrait', 'landscape', 'square', 'material-editorial') GROUP BY value ORDER BY COUNT(*) DESC, value LIMIT {d}", .{limit});
+        const st = Stmt.prepare(self.db, try arena.dupeSentinel(u8, sql, 0)) catch |e| return searchError(e);
+        defer st.deinit();
+        var out: std.ArrayList([]const u8) = .empty;
+        while (st.step() catch |e| return searchError(e)) {
+            const tag = st.colText(0) orelse continue;
+            try out.append(arena, try arena.dupe(u8, tag));
         }
         return out.items;
     }
@@ -1897,7 +1910,7 @@ pub const SearchPool = struct {
     }
 
     pub fn searcher(self: *SearchPool) search.Searcher {
-        return .{ .ptr = self, .vtable = &.{ .search = poolSearch, .info = poolInfo, .visible = poolVisible, .search_chunks = poolSearchChunks, .source_stats = poolSourceStats, .words = poolWords, .doc_freq = poolDocFreq, .export_page = poolExportPage } };
+        return .{ .ptr = self, .vtable = &.{ .search = poolSearch, .info = poolInfo, .visible = poolVisible, .search_chunks = poolSearchChunks, .source_stats = poolSourceStats, .tags = poolTags, .words = poolWords, .doc_freq = poolDocFreq, .export_page = poolExportPage } };
     }
 
     pub fn imageSearcher(self: *SearchPool) search.ImageSearcher {
@@ -1961,6 +1974,18 @@ pub const SearchPool = struct {
             if (slot.busy.cmpxchgStrong(false, true, .acquire, .monotonic) == null) {
                 defer slot.busy.store(false, .release);
                 return SqliteIndex.sourceStatsImpl(&slot.index, arena);
+            }
+        }
+        unreachable;
+    }
+    fn poolTags(ptr: *anyopaque, arena: Allocator, limit: u32) search.Error![]const []const u8 {
+        const self: *SearchPool = @ptrCast(@alignCast(ptr));
+        self.idle.waitUncancelable(self.io);
+        defer self.idle.post(self.io);
+        for (self.slots) |*slot| {
+            if (slot.busy.cmpxchgStrong(false, true, .acquire, .monotonic) == null) {
+                defer slot.busy.store(false, .release);
+                return SqliteIndex.tagsImpl(&slot.index, arena, limit);
             }
         }
         unreachable;

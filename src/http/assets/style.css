@@ -467,7 +467,6 @@ aside.facts img { max-width: 100%; height: auto; border: 1px solid var(--border)
 /* One colour a source, for the statements of an answer and the sentences they came from. */
 .c0 { --tint: #f2c200; } .c1 { --tint: #3b9cff; } .c2 { --tint: #34b86b; } .c3 { --tint: #e05bb4; } .c4 { --tint: #ff8a3d; } .c5 { --tint: #9b7bff; }
 .turn:has(aside.facts:target, aside.facts :target) span.claim { background: color-mix(in srgb, var(--tint, transparent) 18%, transparent); border-radius: 0.2rem; box-decoration-break: clone; }
-.turn:has(aside.facts:target, aside.facts :target) span.claim.weak { border-bottom: 2px dashed var(--muted); }
 aside.facts mark { background: color-mix(in srgb, var(--tint) 38%, transparent); color: inherit; border-radius: 0.2rem; box-decoration-break: clone; }
 /* The conversation screen: questions to the right, answers to the left, the box for the next one at the foot. */
 body.chat main { padding-bottom: 1rem; }
@@ -550,6 +549,11 @@ img.diagram { display: block; max-width: 100%; margin: 0.6rem 0; background: #ff
 .badge.check { color: #8a5a00; border-color: currentColor; }
 @media (prefers-color-scheme: dark) { .badge.ok { color: #7bd88f; } .badge.check { color: #e8b84b; } }
 .badge.model { border-style: dashed; }
+/* Where a source came from, shown by the badge's ground so that it reads beside the green or amber of its check. */
+.badge.from-mine { background: color-mix(in srgb, #3b82f6 16%, transparent); }
+.badge.from-zim { background: color-mix(in srgb, #a855f7 16%, transparent); }
+.badge.from-web { background: color-mix(in srgb, #14b8a6 18%, transparent); }
+.badge.from-other { background: color-mix(in srgb, #9ca3af 22%, transparent); }
 
 /* The Users page: pick a person, then one form for them; long lists of sources fold away. */
 .userlist { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }

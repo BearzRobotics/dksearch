@@ -217,6 +217,8 @@ pub const Services = struct {
     throttle: ?*Throttle = null,
     /// Set for a request over that limit: it is searched, without meaning, other nodes or the web.
     throttled: bool = false,
+    /// The tag chat narrowed this question to, chosen by the model from the index's tags.
+    answer_tag: ?[]const u8 = null,
     /// The owner's saved conversations (`[answers] save_chats`); null: conversations are held in memory alone.
     chats: ?*dk.chats.Store = null,
     /// Accounts made by the administrator, and the one signed in for this request.
@@ -1103,12 +1105,24 @@ fn retrieveChunks(arena: Allocator, searcher: dk.search.Searcher, services: Serv
         for (try sourceChoices(arena, services)) |c| if (!svc.leftOut(c.name)) try kept.append(arena, c.name);
         from = kept.items;
     };
+    const untagged = target.written().len;
+    if (services.answer_tag) |tag| {
+        w.writeAll("&tag=") catch return error.OutOfMemory;
+        query.writeEncoded(w, tag) catch return error.OutOfMemory;
+    }
+    const tagged = target.written().len;
     for (from) |s| {
         w.writeAll("&source=") catch return error.OutOfMemory;
         query.writeEncoded(w, s) catch return error.OutOfMemory;
     }
     const t = query.parseTarget(arena, target.written()) catch return error.OutOfMemory;
-    const resp = try apiRetrieve(arena, searcher, services, t.params);
+    var resp = try apiRetrieve(arena, searcher, services, t.params);
+    // Narrowing to a tag must never leave a question with nothing that it would have had.
+    if (tagged > untagged and std.mem.indexOf(u8, resp.body, "\"chunks\":[]") != null) {
+        const all = try std.mem.concat(arena, u8, &.{ target.written()[0..untagged], target.written()[tagged..] });
+        const again = query.parseTarget(arena, all) catch return error.OutOfMemory;
+        resp = try apiRetrieve(arena, searcher, services, again.params);
+    }
     if (resp.status != .ok) return &.{};
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, resp.body, .{}) catch return &.{};
     if (parsed != .object) return &.{};
@@ -1539,7 +1553,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         if (title) |t| if (dk.answer.isListPage(t)) continue;
         // Where the source says what kind of writing this is, the answer and the reader are told.
         const shown_source = if (dk.answer.isForum(src)) try std.fmt.allocPrint(arena, "{s}; forum posts", .{src}) else if (o.get("material")) |m| (if (m == .string) try std.fmt.allocPrint(arena, "{s}; {s}", .{ src, m.string }) else src) else src;
-        try list.append(arena, .{ .title = title, .source = shown_source, .text = text, .view_url = view, .url = if (o.get("url")) |u| (if (u == .string) u.string else "") else "", .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
+        try list.append(arena, .{ .title = title, .source = shown_source, .text = text, .view_url = view, .url = if (o.get("url")) |u| (if (u == .string) u.string else "") else "", .page = page, .heading = heading.items, .has_pdf = has_pdf, .origin = originOf(services, src), .year = yearOfSource(arena, title, o.get("url")) });
     }
     if (list.items.len > 0 and svc.check) {
         if (services.live) |out| {
@@ -2981,6 +2995,35 @@ const RetrievedImage = struct { n: u32, url: ?[]const u8 };
 /// `GET /api/v1/retrieve`: the best passages for a question, for a RAG client. The candidate documents are found
 /// the way a search finds them (so every filter and source choice works), their stored text is split into
 /// chunks and the chunks are ranked on the query's words. No model is involved.
+/// How much of the best passage's score a passage of a source drawn from first needs, to go ahead of it.
+const draw_first_share = 0.5;
+
+/// Whether a document's tags call it an editor's matter.
+fn isEditors(tags: []const []const u8) bool {
+    for (tags) |t| if (std.mem.eql(u8, t, "role-secondary")) return true;
+    return false;
+}
+
+/// The sources ticked as preferred.
+fn preferredSources(arena: Allocator, services: Services) error{OutOfMemory}![]const []const u8 {
+    const store = services.sources orelse return &.{};
+    var out: std.ArrayList([]const u8) = .empty;
+    for (store.snapshot()) |src| if (src.enabled and src.preferred) try out.append(arena, try arena.dupe(u8, src.name));
+    return out.items;
+}
+
+/// Where a passage of `source` came from, for its badge: the owner's own files, a ZIM file, the web, or elsewhere.
+fn originOf(services: Services, source: []const u8) []const u8 {
+    const store = services.sources orelse return "other";
+    for (store.snapshot()) |src| if (std.mem.eql(u8, src.name, source)) {
+        if (std.mem.eql(u8, src.kind, "files")) return "mine";
+        if (std.mem.eql(u8, src.kind, "zim")) return "zim";
+        if (std.mem.eql(u8, src.kind, "crawl")) return "web";
+        return "other";
+    };
+    return "other";
+}
+
 fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     const store = services.content orelse return apiError(arena, .service_unavailable, "no_content", "document texts are not available (nothing has been imported yet)");
     const parsed = switch (try parseQuery(arena, params, false)) {
@@ -3026,6 +3069,13 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
         q.filter_strings = more;
     }
 
+    if (params.get("tag")) |tag| if (tag.len > 0) {
+        const more = try arena.alloc([]const u8, q.filter_strings.len + 1);
+        @memcpy(more[0..q.filter_strings.len], q.filter_strings);
+        more[q.filter_strings.len] = try std.fmt.allocPrint(arena, "tag:\"{s}\"", .{tag});
+        q.filter_strings = more;
+    };
+
     q.limit = candidates;
     q.offset = 0;
     q.sort = .relevance;
@@ -3049,10 +3099,25 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     // small part of it is found anyway; a document found only that way is added to the candidates.
     // One that runs out of time is said, so that it does not look like a question nothing matches.
     var passages_timed_out = false;
-    const chunk_hits: []const dk.search.ChunkHit = searcher.searchChunks(arena, q, max_chunk_candidates) catch |e| blk: {
-        passages_timed_out = e == error.Timeout;
-        break :blk &.{};
-    };
+    var chunk_list: std.ArrayList(dk.search.ChunkHit) = .empty;
+    if (searcher.searchChunks(arena, q, max_chunk_candidates)) |found| {
+        try chunk_list.appendSlice(arena, found);
+    } else |e| passages_timed_out = e == error.Timeout;
+    // The sources drawn from first are also searched by themselves, so the rest cannot push them out of the
+    // candidates. The sources picked and the caller's scope still apply.
+    var first_hits: std.ArrayList(dk.search.Hit) = .empty;
+    const preferred = try preferredSources(arena, services);
+    for (preferred) |name| {
+        const filters = try arena.alloc([]const u8, q.filter_strings.len + 1);
+        @memcpy(filters[0..q.filter_strings.len], q.filter_strings);
+        filters[q.filter_strings.len] = try std.fmt.allocPrint(arena, "source:{s}", .{name});
+        var alone = q;
+        alone.filter_strings = filters;
+        alone.limit = 10;
+        if (searcher.search(arena, alone)) |found| try first_hits.appendSlice(arena, found.hits) else |_| {}
+        if (searcher.searchChunks(arena, alone, 10)) |found| try chunk_list.appendSlice(arena, found) else |_| {}
+    }
+    const chunk_hits: []const dk.search.ChunkHit = chunk_list.items;
     var combined: std.ArrayList(dk.search.Hit) = .empty;
     try combined.appendSlice(arena, page.hits);
     var extra: u32 = 0;
@@ -3062,7 +3127,7 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
             known = true;
             break;
         };
-        if (known or extra >= 20) continue;
+        if (known or (extra >= 20 and first_hits.items.len == 0)) continue;
         const info = searcher.info(arena, ch.id) catch null;
         if (info) |h| {
             try combined.append(arena, h);
@@ -3070,6 +3135,7 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
         }
     }
 
+    try by_name.appendSlice(arena, first_hits.items);
     for (by_name.items) |h| {
         const known = for (combined.items) |have| {
             if (std.mem.eql(u8, &have.id, &h.id)) break true;
@@ -3165,6 +3231,22 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     if (services.embed) |svc| if (!services.throttled) {
         ranked = try rankByMeaning(arena, svc, about orelse params.get("q") orelse "", ranked, all_text.items, document);
     };
+    // Passages of the sources drawn from first go ahead of the rest, but only those that match the question
+    // nearly as well as anything does: a Bible does not belong in an answer about package managers.
+    if (preferred.len > 0 and boosted.len > 0) {
+        const drawn = try arena.alloc(bool, owner.items.len);
+        @memset(drawn, false);
+        for (boosted) |s| {
+            const hit = docs.items[owner.items[s.at].doc].hit;
+            const connector = hit.connector;
+            // An editor's preface or notes are not the text that was preferred.
+            if (isEditors(hit.tags)) continue;
+            for (preferred) |name| {
+                if (std.mem.eql(u8, name, connector) and s.score >= boosted[0].score * draw_first_share) drawn[s.at] = true;
+            }
+        }
+        ranked = try dk.retrieve.putFirst(arena, ranked, drawn, (k + 1) / 2);
+    }
     ranked = try dk.retrieve.arrange(arena, ranked, all_text.items, all_head.items, document, @max(1, (k + 2) / 3), k);
     const n_out = ranked.len;
     const out = try arena.alloc(RetrievedChunk, n_out);
@@ -3612,7 +3694,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         const file = try dk.attachments.load(store.?.io, arena, dir, ref) orelse continue;
         try refs_kept.append(arena, ref);
         try names.append(arena, .{ .ref = ref, .name = file.name });
-        var p: dk.answer.Passage = .{ .title = file.name, .source = "file attached to this chat", .view_url = try std.fmt.allocPrint(arena, "/chat/file?id={s}", .{ref}), .text = "" };
+        var p: dk.answer.Passage = .{ .title = file.name, .source = "file attached to this chat", .origin = "mine", .view_url = try std.fmt.allocPrint(arena, "/chat/file?id={s}", .{ref}), .text = "" };
         if (dk.attachments.isPicture(file.kind)) {
             const b64 = std.base64.standard.Encoder;
             p.image = b64.encode(try arena.alloc(u8, b64.calcSize(file.data.len)), file.data);
@@ -3648,12 +3730,16 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
             asking.notes = p.notes;
         };
         asking.attached = attached.items;
+        if (!services.throttled) if (searcher.tags(arena, 40)) |tags| {
+            asking.answer_tag = try svc.chooseTag(arena, question, tags);
+        } else |_| {};
+        if (asking.answer_tag) |tag| notes = try std.fmt.allocPrint(arena, "{s}Narrowed to tag:{s}. ", .{ notes, tag });
         const why: ?[]const u8 = switch (try answerFor(arena, searcher, asking, question)) {
             .ok => |ok| blk: {
                 const sources = try arena.alloc(dk.answer.Cited, ok.passages.len);
                 for (ok.passages, sources, 1..) |p, *s, n| {
                     const links = try pdfLinks(arena, p);
-                    s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
+                    s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .origin = p.origin, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
                 const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .files = files };

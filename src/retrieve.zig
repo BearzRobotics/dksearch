@@ -770,6 +770,26 @@ pub fn arrange(arena: Allocator, order: []const Scored, texts: []const []const u
     return out.items;
 }
 
+/// `ranked` with up to `most` of the passages marked in `first` (by their place in the texts) moved ahead, each
+/// group keeping its order.
+pub fn putFirst(arena: Allocator, ranked: []const Scored, first: []const bool, most: usize) Allocator.Error![]const Scored {
+    var out: std.ArrayList(Scored) = .empty;
+    var rest: std.ArrayList(Scored) = .empty;
+    for (ranked) |s| {
+        if (first[s.at] and out.items.len < most) try out.append(arena, s) else try rest.append(arena, s);
+    }
+    try out.appendSlice(arena, rest.items);
+    return out.items;
+}
+
+test "putFirst moves marked passages ahead, no more than asked" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const ranked = [_]Scored{ .{ .at = 0, .score = 4 }, .{ .at = 1, .score = 3 }, .{ .at = 2, .score = 2 }, .{ .at = 3, .score = 1 } };
+    const got = try putFirst(ar.allocator(), &ranked, &.{ false, true, true, true }, 2);
+    for (got, [_]usize{ 1, 2, 0, 3 }) |s, at| try std.testing.expectEqual(at, s.at);
+}
+
 /// At most `per_document` of each document and `total` in all, keeping `ranked`'s order: the passages worth comparing
 /// by meaning.
 pub fn pool(arena: Allocator, ranked: []const Scored, document: []const u32, per_document: usize, total: usize) Allocator.Error![]const Scored {

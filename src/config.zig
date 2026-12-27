@@ -208,6 +208,8 @@ pub const Source = struct {
     /// Peers with a key for this source may copy its documents' text (`/api/v1/export`). Off by default; never with
     /// `rights = "forbidden"`.
     share: bool = false,
+    /// Chat draws its passages from this source first, when they are on the question.
+    preferred: bool = false,
     /// How often the server imports this source by itself (`schedule = "daily"`, `"6h"`, `"30m"`): the
     /// text as written, and in seconds (0: never, import by hand or with a timer).
     schedule: ?[]const u8 = null,
@@ -846,7 +848,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
     return cfg;
 }
 
-const source_common_keys = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share", "material", "material_by_folder" };
+const source_common_keys = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share", "material", "material_by_folder", "preferred" };
 
 /// An array of strings, copied into `a`.
 fn stringList(a: Allocator, src: []const u8, key: []const u8, v: toml.Value, diag: *Diagnostic) Error![]const []const u8 {
@@ -1338,6 +1340,7 @@ fn readSources(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnost
         if (try optBool(src, where, t, "retain_text", diag)) |b| s.retain_text = b;
         if (try intIn(src, where, t, "boost", 1, 1000, diag)) |n| s.boost = @intCast(n);
         if (try optBool(src, where, t, "share", diag)) |b| s.share = b;
+        if (try optBool(src, where, t, "preferred", diag)) |b| s.preferred = b;
         if (try str(src, where, t, "material", diag)) |m| {
             if (!material.validSlug(m)) {
                 diag.set(src, std.fmt.bufPrint(&kbuf, "source[{d}].material", .{i}) catch "source.material", "must be lower-case letters, digits and hyphens, got \"{s}\"", .{m});
