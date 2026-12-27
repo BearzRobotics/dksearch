@@ -10,6 +10,7 @@ const dk = @import("dksearch");
 const brand = @import("brand.zig");
 const query = @import("query.zig");
 const html = @import("html.zig");
+const citations = @import("citations.zig");
 
 pub const Header = http.Header;
 
@@ -41,7 +42,7 @@ pub const html_page_size: u32 = 10;
 /// Pictures per page of the image gallery.
 pub const gallery_page_size: u32 = 40;
 
-const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; " ++
+const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; form-action 'self'; " ++
     "base-uri 'none'; frame-ancestors 'none'";
 
 /// Sent with every response.
@@ -68,7 +69,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, home, search_page, chat_page, chat_live, chats_action, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -77,6 +78,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/chat/live")) return .chat_live;
     if (std.mem.eql(u8, path, "/chats")) return .chats_action;
     if (std.mem.eql(u8, path, "/cite")) return .cite;
+    if (std.mem.eql(u8, path, "/citations")) return .citations_page;
     if (std.mem.eql(u8, path, "/sources")) return .sources_page;
     if (std.mem.eql(u8, path, "/help") or std.mem.eql(u8, path, "/help/search")) return .help_search;
     if (std.mem.eql(u8, path, "/help/regex")) return .help_regex;
@@ -578,6 +580,19 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .brand_favicon => try brandAsset(arena, brand.current.favicon),
         .search_script => .{ .status = .ok, .content_type = "text/javascript; charset=utf-8", .body = html.search_js, .headers = headersWith(arena, &.{asset_cache}) },
         .api_health => try jsonResponse(arena, .ok, .{ .status = "ok" }),
+        .citations_page => blk: {
+            var work: citations.Work = .{};
+            if (t.params.get("style")) |v| work.style = std.meta.stringToEnum(citations.Style, v) orelse .indigo;
+            if (t.params.get("kind")) |v| work.kind = std.meta.stringToEnum(citations.Kind, v) orelse .book;
+            inline for (.{ "author", "title", "container", "publisher", "year", "volume", "issue", "pages", "pin", "url", "court", "reporter" }) |name| {
+                if (t.params.get(name)) |v| if (v.len <= 300 and std.unicode.utf8ValidateSlice(v)) {
+                    @field(work, name) = std.mem.trim(u8, v, " \t\r\n");
+                };
+            }
+            var aw: std.Io.Writer.Allocating = .init(arena);
+            citations.writePage(arena, &aw.writer, work) catch return error.OutOfMemory;
+            break :blk htmlResponse(arena, .ok, aw.written());
+        },
         .help_search => blk: {
             var aw: std.Io.Writer.Allocating = .init(arena);
             html.writeHelpSearch(&aw.writer, regex != null) catch return error.OutOfMemory;
@@ -1379,14 +1394,16 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
             // The model's words are searched on their own: mixed with the question's, everyday words such as "boss"
             // would pull in passages about the wrong thing.
             const suggested = try svc.searchWords(arena, typed);
-            const by_suggestion: []const std.json.Value = if (suggested.len == 0) &.{} else try retrieveChunks(arena, searcher, services, svc.passages, suggested, null, null, &timed_out);
-            chunks = try inTurn(arena, &.{ by_meaning, by_words, by_suggestion }, svc.passages);
+            const by_suggestion: []const std.json.Value = if (suggested.words.len == 0) &.{} else try retrieveChunks(arena, searcher, services, svc.passages, suggested.words, null, null, &timed_out);
+            // The provisions the model takes to govern the question, those of them that are here.
+            const by_citation: []const std.json.Value = if (try citedStatutes(arena, suggested.cited)) |cited| try retrieveChunks(arena, searcher, services, svc.passages, cited.find, try std.fmt.allocPrint(arena, "{s} {s}", .{ cited.about, suggested.words }), null, &timed_out) else &.{};
+            chunks = try inTurn(arena, &.{ by_citation, by_meaning, by_words, by_suggestion }, svc.passages);
             // A question that names a state: its sources come first, and a third of the places stay for the rest.
             if (dk.jurisdiction.named(q)) |state| {
                 const words = try dk.retrieve.candidateQuery(arena, typed);
                 const there = if (std.mem.indexOfAny(u8, words, "\"()") != null) words else try std.fmt.allocPrint(arena, "({s}) ({s})", .{ state.search, words });
                 const by_state = try retrieveChunks(arena, searcher, services, svc.passages, there, typed, null, &timed_out);
-                const everything = try inTurn(arena, &.{ by_state, by_meaning, by_words, by_suggestion }, 4 * svc.passages);
+                const everything = try inTurn(arena, &.{ by_citation, by_state, by_meaning, by_words, by_suggestion }, 4 * svc.passages);
                 chunks = try stateFirst(arena, state, everything, chunks, svc.passages);
             }
         }

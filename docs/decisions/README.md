@@ -111,3 +111,6 @@ Each record states the context, the options considered, the decision and who mad
 | 0092 | Translating pages and documents |
 | 0093 | Answers shown as they are written, and the owner's chats saved |
 | 0094 | Kinds of material, and GovInfo's files |
+| 0095 | A citations page, and provisions named by the model |
+| 0096 | Playing sound and video in the browser |
+| 0097 | Downloading church texts and state codes |

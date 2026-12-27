@@ -9,6 +9,7 @@ const dk = @import("dksearch");
 const brand = @import("brand.zig");
 const query = @import("query.zig");
 
+const citations = @import("citations.zig");
 pub const style_css = @embedFile("assets/style.css");
 
 /// A short fingerprint of an embedded asset, put in its address (`style.css?v=…`) so a browser
@@ -412,6 +413,24 @@ fn drawn(a: std.mem.Allocator, answer: []const u8, s: AnswerSource) std.mem.Allo
     return dk.answer.drawnFrom(a, s.text, statements.items);
 }
 
+/// Under a source: how to cite it, if it is law that says so in its title, and the way to the generator.
+fn writeCiteAs(w: *Writer, title: []const u8, year: ?u16, page: ?u32) Writer.Error!void {
+    var buf: [1024]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    if (citations.ofLaw(fixed.allocator(), title) catch null) |cited| {
+        try w.writeAll("<p class=\"small\">Cite as: ");
+        try writeEscaped(w, cited);
+        return w.writeAll(" <span class=\"muted\">(check it)</span></p>");
+    }
+    try w.writeAll("<p class=\"small\"><a target=\"_blank\" rel=\"noopener\" href=\"/citations?title=");
+    for (title[0..@min(title.len, 250)]) |c| {
+        if (std.ascii.isAlphanumeric(c)) try w.writeByte(c) else try w.print("%{X:0>2}", .{c});
+    }
+    if (year) |y| try w.print("&amp;year={d}", .{y});
+    if (page) |p| try w.print("&amp;pin={d}", .{p});
+    try w.writeAll("#make\">Make a citation</a></p>");
+}
+
 /// The side panel: every source with its passage and page. The stylesheet shows it when a link into it is followed,
 /// without any script; its page pictures are only fetched then.
 fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.Error!void {
@@ -419,6 +438,7 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.E
     // The button on the right, like the menu button on the left.
     if (button) try w.print("<a class=\"facts-open\" href=\"#facts-{d}\" title=\"Check your sources\" aria-label=\"Check your sources\">&#128214;</a>", .{turn});
     try w.print("<aside class=\"facts\" id=\"facts-{d}\" aria-label=\"Sources of the answer\"><a class=\"facts-close\" href=\"#closed\">Close</a><h2>Sources</h2>\n", .{turn});
+    try w.writeAll("<p class=\"small\"><a href=\"/citations\" target=\"_blank\" rel=\"noopener\">Citation guide and generator</a></p>\n");
     for (t.sources) |s| {
         try w.print("<article id=\"src-{d}-{d}\"><h3>[{d}] ", .{ turn, s.n, s.n });
         try writeEscaped(w, s.title);
@@ -442,7 +462,9 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.E
         }
         try w.writeAll("<a href=\"");
         try writeEscaped(w, s.href);
-        try w.writeAll("\">The whole text</a></p></article>\n");
+        try w.writeAll("\">The whole text</a></p>");
+        try writeCiteAs(w, s.title, s.year, s.page);
+        try w.writeAll("</article>\n");
     }
     try w.writeAll("</aside>\n");
 }
@@ -532,7 +554,7 @@ pub fn writeBrandName(w: *Writer) Writer.Error!void {
     try w.writeAll("\">");
 }
 
-fn writeBrandHeading(w: *Writer) Writer.Error!void {
+pub fn writeBrandHeading(w: *Writer) Writer.Error!void {
     try w.writeAll("<h1 class=\"brand\"><a href=\"/\">");
     try writeBrandName(w);
     try w.writeAll("</a></h1>");
@@ -711,6 +733,7 @@ fn writeSidePanel(w: *Writer, regex_enabled: bool, login: LoginNote) Writer.Erro
         "<dt><code>-re:/draft/</code></dt><dd>leave out those that match</dd></dl><p class=\"small\">Use it together with at least one word.</p>");
     try w.writeAll("<p class=\"small\"><a href=\"/sources\">Sources</a> &middot; <a href=\"/help/search\">Full guide</a>");
     if (regex_enabled) try w.writeAll(" &middot; <a href=\"/help/regex\">Regex guide</a>");
+    try w.writeAll(" &middot; <a href=\"/citations\">Citations</a>");
     try w.writeAll("</p>");
     _ = login; // the Login button is in the page header
     try w.writeAll("</aside>\n");
@@ -1314,6 +1337,15 @@ pub fn writeDocument(w: *Writer, h: dk.search.Hit, text: ?[]const u8, cut: bool,
         }
     }
     try w.writeAll("</dl>\n");
+    // Sound and video whose file is served are played here.
+    if (h.content_type) |ct| for ([_][]const u8{ "video", "audio" }) |tag| {
+        if (!std.mem.startsWith(u8, ct, tag)) continue;
+        for (open_links) |l| if (std.mem.endsWith(u8, l.href, "/file")) {
+            try w.print("<{s} class=\"player\" controls preload=\"metadata\" src=\"", .{tag});
+            try writeEscaped(w, l.href);
+            try w.print("\">This browser cannot play it; open the original file instead.</{s}>\n", .{tag});
+        };
+    };
     if (open_links.len > 0) {
         try w.writeAll("<p>");
         for (open_links, 0..) |l, i| {

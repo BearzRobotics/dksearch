@@ -31,6 +31,8 @@ pub const Collection = struct {
     listing: []const u8,
     /// The shortest time between two requests, where the publisher asks for one.
     pause_ms: u32 = 250,
+    /// Searched work by work (`librarydl`), with choices the Settings pages do not ask for.
+    command_line_only: bool = false,
 };
 
 pub const collections = [_]Collection{
@@ -101,6 +103,28 @@ pub const collections = [_]Collection{
         .kind = "caselaw",
         .folder = "caselaw",
         .listing = "https://static.case.law/",
+    },
+    .{
+        .name = "church-texts",
+        .title = "Church texts: Fathers, councils, catechisms, canon law, liturgy, saints (editions to 1930)",
+        .publisher = "Internet Archive, CCEL, Project Gutenberg and Wikimedia Commons",
+        .licence = "Historic editions dated 1930 or earlier; CCEL's electronic editions are for personal, educational or non-profit use. Rights differ by country: check before passing copies on.",
+        .kind = "files",
+        .folder = "church-texts",
+        .listing = "",
+        .pause_ms = 2000,
+        .command_line_only = true,
+    },
+    .{
+        .name = "state-codes",
+        .title = "State codes (official codes of some states, the text files only)",
+        .publisher = "Public.Resource.Org, on the Internet Archive (linked from law.resource.org)",
+        .licence = "Edicts of government (Georgia v. Public.Resource.Org, 2020). These are copies of particular years, not the law in force today.",
+        .kind = "files",
+        .folder = "state-codes",
+        .listing = "",
+        .pause_ms = 1000,
+        .command_line_only = true,
     },
 };
 
@@ -294,6 +318,9 @@ pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, li
     return out.items;
 }
 
+/// The most redirects a download follows (the Internet Archive sends each one on to a data server).
+const redirects: http.Client.Request.RedirectBehavior = @fromBackingInt(3);
+
 pub const Outcome = enum { fetched, resumed, already_here };
 
 /// Fetches one item into `dir`. See the module comment for what "already here" means.
@@ -313,11 +340,11 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
 
     if (cwd.statFile(io, final, .{})) |st| {
         // Complete already, if the size is the server's.
-        var request = client.request(.HEAD, uri, .{ .redirect_behavior = .unhandled, .keep_alive = false, .headers = .{ .user_agent = .{ .override = options.user_agent } } }) catch return error.Network;
+        var request = client.request(.HEAD, uri, .{ .redirect_behavior = redirects, .keep_alive = false, .headers = .{ .user_agent = .{ .override = options.user_agent } } }) catch return error.Network;
         defer request.deinit();
         request.sendBodiless() catch return error.Network;
-        var none: [0]u8 = undefined;
-        const response = request.receiveHead(&none) catch return error.Network;
+        var moved: [8 * 1024]u8 = undefined;
+        const response = request.receiveHead(&moved) catch return error.Network;
         if (response.head.status != .ok) return error.Refused;
         if (response.head.content_length) |n| if (n == st.size) return .already_here;
     } else |_| {}
@@ -338,15 +365,17 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
         break :blk &extra_buf;
     } else &.{};
     var request = client.request(.GET, uri, .{
-        .redirect_behavior = .unhandled,
+        .redirect_behavior = redirects,
         .keep_alive = false,
         .headers = .{ .user_agent = .{ .override = options.user_agent }, .accept_encoding = .{ .override = "identity" } },
         .extra_headers = extra,
     }) catch return error.Network;
     defer request.deinit();
     request.sendBodiless() catch return error.Network;
-    var none: [0]u8 = undefined;
-    var response = request.receiveHead(&none) catch return error.Network;
+    var moved: [8 * 1024]u8 = undefined;
+    var response = request.receiveHead(&moved) catch return error.Network;
+    // A download sent on elsewhere must still be encrypted.
+    if (!options.allow_http and !std.mem.eql(u8, request.uri.scheme, "https")) return error.BadAddress;
     const status: u16 = @backingInt(response.head.status);
     if (status == 416) {
         // The partial file does not fit the file as it is now: the next run starts over.
@@ -434,7 +463,8 @@ test "the listings give the files that are read, and no others" {
     try testing.expectEqual(@as(usize, 2), cap.len);
     try testing.expectEqualStrings("mich/1.zip", cap[0].path);
     try testing.expect(validReporter("mich-app") and !validReporter("../x") and !validReporter(""));
-    for (collections) |c| try testing.expect(c.licence.len > 0 and std.mem.startsWith(u8, c.listing, "https://"));
+    // Two are searched work by work (`librarydl`) and have no listing.
+    for (collections) |c| try testing.expect(c.licence.len > 0 and (c.listing.len == 0 or std.mem.startsWith(u8, c.listing, "https://")));
 }
 
 test "a file is fetched, left alone when whole, resumed when partly there, and a web page is refused" {

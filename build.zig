@@ -146,6 +146,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "dksearch", .module = core },
             .{ .name = "manpages", .module = b.createModule(.{ .root_source_file = b.path("docs/manpages/embed.zig") }) },
+            .{ .name = "guides", .module = b.createModule(.{ .root_source_file = b.path("docs/guides/embed.zig") }) },
         },
     });
 

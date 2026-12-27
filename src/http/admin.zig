@@ -2559,6 +2559,7 @@ pub const App = struct {
             try w.writeAll("</code>.</p>");
         } else try w.writeAll("<section class=\"card\"><h2>Not set up</h2><p class=\"muted\">Turn on <code>actions</code> in the <code>[admin]</code> table, set <strong>Legal downloads folder</strong> on the Settings page, and restart the server.</p></section>");
         for (dk.legaldl.collections) |c| {
+            if (c.command_line_only) continue;
             try w.writeAll("<section class=\"card\"><h2>");
             try html.writeEscaped(w, c.title);
             try w.writeAll("</h2><p>From: ");

@@ -825,6 +825,163 @@ fn exportCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
     return exit_ok;
 }
 
+const LibraryOptions = struct {
+    states: []const []const u8,
+    groups: []const []const u8,
+    works: []const []const u8,
+    max_files: usize,
+    yes: bool,
+    plan: bool,
+    text_first: bool,
+    discover: bool,
+};
+
+/// Reads a listing from the web for `librarydl`, waiting between requests.
+const LibraryWeb = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    pause_ms: u32,
+
+    fn get(context: *anyopaque, arena: std.mem.Allocator, url: []const u8) dk.librarydl.Error![]const u8 {
+        const self: *LibraryWeb = @ptrCast(@alignCast(context));
+        self.io.sleep(.fromMilliseconds(self.pause_ms), .awake) catch return error.Network;
+        return dk.kiwix.fetchText(self.gpa, self.io, arena, url, 16 * 1024 * 1024, .{ .user_agent = "dksearch-legal-download/0.1" }) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Refused => error.Refused,
+            else => error.Network,
+        };
+    }
+};
+
+const LibraryRun = struct {
+    io: Io,
+    gpa: std.mem.Allocator,
+    folder: []const u8,
+    options: LibraryOptions,
+    pause_ms: u32,
+    control: dk.connector.Control = .{},
+    taken: usize = 0,
+    failed: usize = 0,
+
+    /// Fetches (or, with `--plan`, names) each file. A file already here is never replaced: a later search may
+    /// choose another printing. Each fetched file gets a line in `manifest.jsonl`. False: stop.
+    fn take(self: *LibraryRun, files: []const dk.librarydl.File) bool {
+        for (files) |f| {
+            if (self.taken >= self.options.max_files) return false;
+            var each = std.heap.ArenaAllocator.init(self.gpa);
+            defer each.deinit();
+            const a = each.allocator();
+            const cwd = Io.Dir.cwd();
+            const path = std.fmt.allocPrint(a, "{s}/{s}", .{ self.folder, f.path }) catch return false;
+            if (cwd.statFile(self.io, path, .{})) |_| continue else |_| {}
+            self.taken += 1;
+            if (self.options.plan) {
+                out(self.io, "{s}\n    {s}\n", .{ f.path, f.url });
+                continue;
+            }
+            // CCEL asks automated readers for ten seconds between requests.
+            const pause: u32 = if (std.mem.startsWith(u8, f.url, "https://ccel.org/")) 10_000 else self.pause_ms;
+            self.io.sleep(.fromMilliseconds(pause), .awake) catch return false;
+            if (dk.legaldl.fetch(self.gpa, self.io, a, .{ .url = f.url, .path = f.path }, self.folder, &self.control, .{})) |outcome| {
+                out(self.io, "{t}: {s}\n", .{ outcome, f.path });
+                const line = std.json.Stringify.valueAlloc(a, f, .{}) catch return false;
+                const manifest = std.fmt.allocPrint(a, "{s}/manifest.jsonl", .{self.folder}) catch return false;
+                var file = cwd.createFile(self.io, manifest, .{ .truncate = false }) catch return false;
+                defer file.close(self.io);
+                const end = file.length(self.io) catch return false;
+                file.writePositionalAll(self.io, std.fmt.allocPrint(a, "{s}\n", .{line}) catch return false, end) catch return false;
+            } else |e| {
+                self.failed += 1;
+                err(self.io, "{s}: {t}", .{ f.path, e });
+                if (e == error.DiskFull or e == error.OutOfMemory) return false;
+            }
+        }
+        return true;
+    }
+};
+
+/// The collections that are searched for work by work (`librarydl`).
+fn downloadLibrary(io: Io, gpa: std.mem.Allocator, collection: dk.legaldl.Collection, folder: []const u8, options: LibraryOptions) u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var web: LibraryWeb = .{ .gpa = gpa, .io = io, .pause_ms = collection.pause_ms };
+    const get: dk.librarydl.Get = .{ .context = &web, .get = LibraryWeb.get };
+    var job: LibraryRun = .{ .io = io, .gpa = gpa, .folder = folder, .options = options, .pause_ms = collection.pause_ms };
+    out(io, "{s}\nFrom: {s}\nTerms: {s}\nInto {s}\n", .{ collection.title, collection.publisher, collection.licence, folder });
+
+    if (eq(collection.name, "state-codes")) {
+        if (options.states.len == 0) return usageError(io, "name the states, such as --state ga --state tn, or --state all");
+        const all = for (options.states) |s| {
+            if (eq(s, "all")) break true;
+        } else false;
+        const ids = dk.librarydl.stateItems(get, arena, if (all) &.{} else options.states) catch |e| {
+            err(io, "could not list the collection: {t}", .{e});
+            return exit_failure;
+        };
+        out(io, "{d} item(s)\n", .{ids.len});
+        if (!options.yes and !options.plan) {
+            for (ids[0..@min(ids.len, 10)]) |id| out(io, "    {s}\n", .{id});
+            out(io, "Nothing was fetched. --plan names the files; --yes fetches them.\n", .{});
+            return exit_ok;
+        }
+        for (ids) |id| {
+            var each = std.heap.ArenaAllocator.init(gpa);
+            defer each.deinit();
+            const files = dk.librarydl.stateFiles(get, each.allocator(), id) catch |e| {
+                job.failed += 1;
+                err(io, "{s}: {t}", .{ id, e });
+                continue;
+            };
+            if (!job.take(files)) break;
+        }
+    } else {
+        const all = dk.librarydl.catalogue(arena) catch return exit_failure;
+        var chosen: std.ArrayList(dk.librarydl.Work) = .empty;
+        for (all) |w| {
+            if (w.discovery and !options.discover) continue;
+            // The very large Greek and Latin series only when asked for by name.
+            if (w.deep and options.groups.len == 0 and options.works.len == 0) continue;
+            if (options.groups.len > 0) {
+                for (options.groups) |g| {
+                    if (std.ascii.findIgnoreCase(w.group, g) != null) break;
+                } else continue;
+            }
+            if (options.works.len > 0) {
+                for (options.works) |p| {
+                    if (dk.librarydl.matches(p, w.key)) break;
+                } else continue;
+            }
+            chosen.append(arena, w) catch return exit_failure;
+        }
+        out(io, "{d} work(s) of {d}\n", .{ chosen.items.len, all.len });
+        if (!options.yes and !options.plan) {
+            for (chosen.items[0..@min(chosen.items.len, 10)]) |w| out(io, "    {s}  {s}\n", .{ w.key, w.title });
+            out(io, "Nothing was asked for or fetched. --plan finds and names the files; --yes fetches them.\n", .{});
+            return exit_ok;
+        }
+        for (chosen.items, 1..) |w, n| {
+            if (job.taken >= options.max_files) break;
+            var each = std.heap.ArenaAllocator.init(gpa);
+            defer each.deinit();
+            const files = dk.librarydl.resolve(get, each.allocator(), w, options.text_first) catch |e| {
+                job.failed += 1;
+                err(io, "[{d}/{d}] {s}: {t}", .{ n, chosen.items.len, w.key, e });
+                continue;
+            };
+            out(io, "[{d}/{d}] {s}: {d} file(s)\n", .{ n, chosen.items.len, w.key, files.len });
+            if (!job.take(files)) break;
+        }
+    }
+    out(io, "{d} file(s) {s}\n", .{ job.taken - @min(job.taken, job.failed), if (options.plan) "named" else "fetched" });
+    if (job.failed > 0) {
+        err(io, "{d} failed; run the command again to try them", .{job.failed});
+        return exit_failure;
+    }
+    if (!options.plan) out(io, "Add a source to your configuration, then import it:\n\n    [[source]]\n    name = \"{s}\"\n    kind = \"files\"\n    path = \"{s}\"\n    pdf_text = true\n    office = true\n    html = true\n    exclude = \"manifest.jsonl; *.part\"\n", .{ collection.name, folder });
+    return exit_ok;
+}
+
 /// `dksearch download [NAME --dir DIR]`: public legal collections, from their publishers. Without `--yes` it only
 /// says what it would fetch.
 fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
@@ -836,8 +993,26 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
     var reporters: std.ArrayList([]const u8) = .empty;
     var max_files: usize = std.math.maxInt(usize);
     var yes = false;
+    var plan = false;
+    var text_first = false;
+    var discover = false;
+    var states: std.ArrayList([]const u8) = .empty;
+    var groups: std.ArrayList([]const u8) = .empty;
+    var works: std.ArrayList([]const u8) = .empty;
     while (args.next()) |a| {
-        if (eq(a, "--dir")) {
+        if (eq(a, "--state")) {
+            states.append(arena, args.next() orelse return usageError(io, "--state needs a code, such as ga, or all")) catch return exit_failure;
+        } else if (eq(a, "--group")) {
+            groups.append(arena, args.next() orelse return usageError(io, "--group needs a NAME, such as liturgy")) catch return exit_failure;
+        } else if (eq(a, "--work")) {
+            works.append(arena, args.next() orelse return usageError(io, "--work needs a KEY, such as anf-*")) catch return exit_failure;
+        } else if (eq(a, "--plan")) {
+            plan = true;
+        } else if (eq(a, "--text")) {
+            text_first = true;
+        } else if (eq(a, "--discover")) {
+            discover = true;
+        } else if (eq(a, "--dir")) {
             dir = args.next() orelse return usageError(io, "--dir needs a FOLDER");
         } else if (eq(a, "--reporter")) {
             const slug = args.next() orelse return usageError(io, "--reporter needs a NAME, such as mich-app");
@@ -866,6 +1041,16 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
     const base = dir orelse return usageError(io, "download needs --dir FOLDER");
     if (eq(collection.name, "caselaw") and reporters.items.len == 0) return usageError(io, "case law is large: name the reporters, such as --reporter mich --reporter mich-app");
     const folder = std.fmt.allocPrint(arena, "{s}/{s}", .{ base, collection.folder }) catch return exit_failure;
+    if (eq(collection.name, "church-texts") or eq(collection.name, "state-codes")) return downloadLibrary(io, gpa, collection, folder, .{
+        .states = states.items,
+        .groups = groups.items,
+        .works = works.items,
+        .max_files = max_files,
+        .yes = yes,
+        .plan = plan,
+        .text_first = text_first,
+        .discover = discover,
+    });
     const items = dk.legaldl.list(gpa, io, arena, collection, collection.listing, reporters.items, .{}) catch |e| {
         err(io, "could not list {s}: {t}", .{ collection.listing, e });
         return exit_failure;

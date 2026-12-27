@@ -10,6 +10,7 @@
 //! everything else is offered as a download, or as plain text, never as a page.
 
 const std = @import("std");
+const avmeta = @import("avmeta.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const retrieve = @import("retrieve.zig");
@@ -288,6 +289,8 @@ const Kind = struct { content_type: []const u8, inline_view: bool };
 fn classify(name: []const u8) Kind {
     const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return .{ .content_type = "application/octet-stream", .inline_view = false };
     var buf: [12]u8 = undefined;
+    // Sound and video are played by the browser's own player, which runs nothing from the file.
+    if (avmeta.formatOf(name)) |f| return .{ .content_type = f.content_type, .inline_view = true };
     const ext_raw = name[dot + 1 ..];
     if (ext_raw.len == 0 or ext_raw.len > buf.len) return .{ .content_type = "application/octet-stream", .inline_view = false };
     const ext = std.ascii.lowerString(&buf, ext_raw);
@@ -364,6 +367,8 @@ test "types: what may be shown and what is only a download" {
     try testing.expect(!classify("logo.svg").inline_view);
     try testing.expect(!classify("doc.docx").inline_view);
     try testing.expect(!classify("noext").inline_view);
+    try testing.expectEqualStrings("video/mp4", classify("Talk.MP4").content_type);
+    try testing.expect(classify("talk.ogg").inline_view);
     try testing.expect(!classify("trailing.").inline_view);
 }
 

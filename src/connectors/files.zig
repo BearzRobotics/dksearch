@@ -69,7 +69,7 @@ fn captionOf(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u
     }
     return out.items;
 }
-const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir" };
+const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude" };
 
 /// Checks a source's options without touching the filesystem.
 pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!void {
@@ -112,6 +112,10 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             },
         }
     }
+    if (source.option("exclude")) |v| if (v != .string) {
+        diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].exclude", .{source.name}) catch "exclude", "expected string", .{});
+        return error.WrongType;
+    };
     if (source.option("pdf_dir")) |v| switch (v) {
         .string => |p| if (p.len == 0) {
             diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].pdf_dir", .{source.name}) catch "pdf_dir", "must not be empty", .{});
@@ -210,6 +214,8 @@ pub const FilesConnector = struct {
     /// its EXIF description and camera data, and a perceptual fingerprint for finding the same picture again. Nothing is
     /// stored of the picture itself; the original is shown from its file when `serve_originals` is on.
     images: bool,
+    /// Names of files and folders to leave out, separated by `;` (`exclude`).
+    exclude: []const u8 = "",
     /// Pictures embedded in Markdown files are indexed as pictures of their own.
     markdown_images: bool = true,
     /// Pictures with a shorter side than this (icons, rules, scanning specks) are not.
@@ -231,6 +237,8 @@ pub const FilesConnector = struct {
         const root = try gpa.dupe(u8, source.optionString("path").?);
         errdefer gpa.free(root);
         const language = if (source.optionString("language")) |l| try gpa.dupe(u8, l) else null;
+        errdefer if (language) |l| gpa.free(l);
+        const exclude = try gpa.dupe(u8, source.optionString("exclude") orelse "");
         return .{
             .gpa = gpa,
             .io = io,
@@ -238,6 +246,7 @@ pub const FilesConnector = struct {
             .root = root,
             .max_file_bytes = @intCast(source.optionInt("max_file_bytes") orelse default_max_file_bytes),
             .language = language,
+            .exclude = exclude,
             .pdf_text = source.optionBool("pdf_text") orelse false,
             .media = source.optionBool("media") orelse false,
             .pdf_workers = @intCast(source.optionInt("pdf_workers") orelse default_pdf_workers),
@@ -254,6 +263,7 @@ pub const FilesConnector = struct {
 
     pub fn deinit(self: *FilesConnector) void {
         self.gpa.free(self.name);
+        self.gpa.free(self.exclude);
         self.gpa.free(self.root);
         if (self.language) |l| self.gpa.free(l);
         self.checkpoint_buf.deinit(self.gpa);
@@ -399,7 +409,7 @@ pub const FilesConnector = struct {
         const base_abs = Io.Dir.cwd().realPathFileAlloc(io, self.root, arena) catch return error.InvalidSource;
         self.sidecars = .empty;
         var sidecar_paths: std.ArrayList([]const u8) = .empty;
-        const paths = collect(arena, io, dir, .{ .pdf = self.pdf_text, .media = self.media, .office = self.office, .html = self.html, .code = self.code, .images = self.images }, &sidecar_paths) catch |e| switch (e) {
+        const paths = collect(arena, io, dir, .{ .pdf = self.pdf_text, .media = self.media, .office = self.office, .html = self.html, .code = self.code, .images = self.images, .exclude = self.exclude }, &sidecar_paths) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.SourceFailed,
         };
@@ -1037,7 +1047,20 @@ pub fn parsePdfInfo(arena: Allocator, out: []const u8, text: []const u8) Allocat
 }
 
 /// Paths (relative, '/'-separated) of every eligible file under `dir`.
-const Wanted = struct { pdf: bool, media: bool, office: bool, html: bool, code: bool = false, images: bool = false };
+const Wanted = struct { pdf: bool, media: bool, office: bool, html: bool, code: bool = false, images: bool = false, exclude: []const u8 = "" };
+
+/// Whether `name` is one of the `;`-separated names to leave out; a name beginning `*` matches by its ending.
+fn excluded(rules: []const u8, name: []const u8) bool {
+    var it = std.mem.splitScalar(u8, rules, ';');
+    while (it.next()) |raw| {
+        const rule = std.mem.trim(u8, raw, " \t/");
+        if (rule.len == 0) continue;
+        if (rule[0] == '*') {
+            if (std.mem.endsWith(u8, name, rule[1..])) return true;
+        } else if (std.mem.eql(u8, name, rule)) return true;
+    }
+    return false;
+}
 
 /// The language of a source or configuration file, by its name or extension (case-insensitive), or null if it is not
 /// one that `code = true` indexes.
@@ -1086,6 +1109,7 @@ fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.A
     var list: std.ArrayList([]const u8) = .empty;
     while (try walker.next(io)) |entry| {
         if (entry.basename.len == 0 or entry.basename[0] == '.') continue; // hidden: skipped, not entered
+        if (excluded(want.exclude, entry.basename)) continue;
         switch (entry.kind) {
             .directory => {
                 if (want.code and skipCodeDir(entry.basename)) continue;
@@ -1980,4 +2004,11 @@ test "pictures embedded in a Markdown book are indexed; small ones are not; prun
     try testing.expectEqual(api.Presence.gone, fc.connector().exists("lost.md/@img/0"));
     const near = try e.idx.imageSearcher().near(e.arena.allocator(), try dk_image.dhash(a, png), 2, 10);
     try testing.expectEqual(@as(usize, 1), near.hits.len);
+}
+
+test "exclude leaves out names and endings" {
+    try std.testing.expect(excluded("_catalog; *.part", "_catalog"));
+    try std.testing.expect(excluded("_catalog; *.part", "book.pdf.part"));
+    try std.testing.expect(!excluded("_catalog; *.part", "catalog"));
+    try std.testing.expect(!excluded("", "anything"));
 }

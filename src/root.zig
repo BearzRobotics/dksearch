@@ -46,6 +46,7 @@ pub const goodlaw = @import("goodlaw.zig");
 pub const jurisdiction = @import("jurisdiction.zig");
 pub const material = @import("material.zig");
 pub const legaldl = @import("legaldl.zig");
+pub const librarydl = @import("librarydl.zig");
 pub const listfetch = @import("listfetch.zig");
 pub const safesearch = @import("safesearch.zig");
 pub const embedjob = @import("embedjob.zig");
@@ -122,6 +123,7 @@ test {
     _ = listfetch;
     _ = jurisdiction;
     _ = legaldl;
+    _ = librarydl;
     _ = goodlaw;
     _ = safesearch;
     _ = embedjob;

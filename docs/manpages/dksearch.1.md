@@ -83,7 +83,7 @@ download
 
 Fetch public legal collections from the people who publish them. Nothing is fetched unless you run this.
 
-Usage: dksearch download [NAME --dir FOLDER [--reporter NAME]... [--max-files N] [--yes]]
+Usage: dksearch download [NAME --dir FOLDER [--reporter NAME]... [--state CODE]... [--group NAME]... [--work KEY]... [--text] [--discover] [--plan] [--max-files N] [--yes]]
 
 Without arguments it lists the collections, who publishes each and under what terms:
 
@@ -96,12 +96,22 @@ Without arguments it lists the collections, who publishes each and under what te
 | `statutes-at-large` | Every volume of the Statutes at Large GovInfo has as XML | `statutes` |
 | `public-laws` | The public and private laws of recent Congresses | `statutes` |
 | `caselaw` | Court decisions from the Caselaw Access Project, for the reporters you name with `--reporter` | `caselaw` |
+| `church-texts` | Church Fathers, councils, catechisms, canon law, liturgy, saints: 1,355 works, in editions dated 1930 or earlier | `files` |
+| `state-codes` | The official codes of some states, for the states you name with `--state` (text files only) | `files` |
 
 Without `--yes` it shows what it would fetch and changes nothing. Each collection goes in its own folder under `--dir`, and at the end it prints the source to add to the configuration. A run that is stopped goes on where it was, files that are already complete are left alone, and there is at most one request a second to the Michigan Legislature, as it asks.
 
 Examples:
 
+**Church texts** are found one work at a time: by searching the Internet Archive for public scans, or at CCEL, Project Gutenberg and Wikimedia Commons. Choose shelves with `--group` (part of a folder name, such as `liturgy`, `councils` or `saints`) or works with `--work` (a key, `*` allowed, as in `'anf-*'`). `--text` takes plain text where there is any, which is far smaller than PDF. `--discover` adds wider searches by author, whose results want checking. The very large Greek and Latin series (Migne) are only taken when a `--group` or `--work` names them. Without `--yes` or `--plan` nothing is asked of any site; `--plan` searches and names the files without fetching. The whole catalogue is tens of thousands of requests and many gigabytes: take a shelf at a time. A file already in the folder is never replaced, and `manifest.jsonl` there records where each came from.
+
+**State codes** come from the collection Public.Resource.Org put on the Internet Archive (the *Official State Codes* link at law.resource.org): chiefly Arkansas, the District of Columbia, Georgia, Idaho, Mississippi and Tennessee, some of Colorado and New Mexico, and single items for a few other states. `--state all` also takes what names no state, such as the bulk set of state regulations. Name states by their two letters (`--state ga`), or `--state all`. Page images are left, so what arrives is mostly text read from scans, with its mistakes. These are particular years' editions, not the law in force today.
+
+Neither is offered on the **Legal downloads** page of the admin panel.
+
     dksearch download
+    dksearch download church-texts --dir /srv/library --group liturgy --plan
+    dksearch download state-codes --dir /srv/law --state ga --state tn --yes
     dksearch download uscode --dir /srv/law --yes
     dksearch download caselaw --dir /srv/law --reporter mich --reporter mich-app --yes
 
@@ -479,6 +489,10 @@ CHAT. Asking for an answer (`/chat`, the **Chat** button beside Images, Video an
 
 **Saved chats.** With `save_chats = true` under `[answers]` (or **Keep my chats** on the Settings page), the signed-in owner's conversations are kept in `chats/` in the data directory and listed under **Past chats**, where each can be renamed or deleted. It keeps up to 200 conversations. Visitors' questions are never saved. The files hold questions, answers and cited passages; **backup** does not copy them.
 
+**Citations.** `/citations` shows a citation cheat sheet and a form that drafts a citation for a book, article, web page or court case in Indigo (legal), APA, MLA or Chicago style. The source panel of an answer links to it, and shows how to cite a source that is law. It only sets out what was typed, so check each citation before using it.
+
+**Sound and video.** With `media = true` and `serve_originals = true` on a files source, the page of an audio or video document plays it in the browser, and you can skip ahead: the file is sent in the parts the player asks for. Whether a format plays is up to the browser (MKV, AVI and WMA often do not). Files larger than `max_file_bytes` are not served.
+
 The model first rewrites a follow-up as a question that stands alone, using the last three exchanges, and fresh passages are fetched for it. Up to six exchanges of 64 conversations are held in memory, and are gone when the server restarts. A conversation is given back only to a visitor who may see the same sources.
 
 An answer is tinted by source only while its side panel is open; warnings about dissents, headnotes and courts show always.
@@ -488,6 +502,8 @@ PASSAGE RANKING. Passages are found by the question's words. With `[embeddings]`
 SOURCES OF AN ANSWER. The button at the top right, or *Check the sources* under an answer, opens the panel. In an answer each number such as [1] opens a panel at the side with the passage it names, its page, and, when the PDF is at hand, a picture of that page and a link that opens the PDF there.
 
 The PDF is the document itself, or for `name.md` the `name.pdf` in the same folders under `pdf_dir` (a `files` option; without it, beside the Markdown). It needs `serve_originals = true`, and the page pictures need the `pdftoppm` program (poppler-utils).
+
+`exclude` (a `files` option) leaves files and folders out by name, separated by semicolons, a name starting with `*` matching by its ending: `exclude = "_catalog; *.part"`. Hidden files and folders are always left out.
 
 The model is told to cite after every sentence, but it can still cite wrongly or not at all: compare the statement with the passage and the page.
 

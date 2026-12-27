@@ -43,9 +43,9 @@ Agreed 2026-12-26. Built that day and described in the manual and ADRs 0082 to 0
 1. **Michigan Court Rules** as a downloadable source.
 2. **Church law:** canon citation forms, then Catholic (1983, Eastern and 1917 codes), Orthodox and Protestant texts, each one's terms checked first.
 3. **Finding the right section:** everyday questions still miss some (ADR 0088).
-4. **Crawler and media:** a frontier without levels; an in-browser player with streaming; then optional speech-to-text.
+4. **Crawler and media:** a frontier without levels; video duration and resolution on results; then optional speech-to-text (the player is built, ADR 0096).
 5. **Management and network:** saved searches and opt-in statistics; syncing deletions between copies; serving over Tor or I2P; the public network.
-6. **Search quality:** near-duplicates, the language of pages that do not say, other languages, measuring tag ranking and a `/tags` page.
+6. **Search quality:** near-duplicates, other languages, measuring tag ranking and a `/tags` page.
 
 Not yet placed in the order: GovInfo and CourtListener, US and other countries' sources, law reviews, a fuller citation test, two-factor and organisation sign-in.
 
@@ -59,7 +59,6 @@ Not yet placed in the order: GovInfo and CourtListener, US and other countries' 
 **Search quality**
 - Near-duplicate collapse beyond the same address or text; related searches; the score breakdown on the results page (`explain=1` exists); opt-in browser-side session context.
 - Typo correction now offers only words in five or more documents (in an index of a thousand or more), which is quicker and stops one-off garbage tokens being offered ("sourdough strater" finds the Sourdough article first). The cost of searches that match many documents is addressed by ranking from the best 2,000 candidates (ADR 0072): "language" 607 ms to 120 ms.
-- The language of Latin-script pages that did not say it (a French page without `lang`) is still unknown, so the language factor cannot demote it; a small statistical guess from common words is the next step.
 - Other languages: question words, word forms and the language-of-address list are English only.
 
 **Engineering**

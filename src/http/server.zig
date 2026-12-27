@@ -406,8 +406,11 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
         var sig_time: ?[]const u8 = null;
         var sig_nonce: ?[]const u8 = null;
         var sig_sig: ?[]const u8 = null;
+        var range: ?[]const u8 = null;
         while (hdrs.next()) |h| {
-            if (std.ascii.eqlIgnoreCase(h.name, "authorization")) {
+            if (std.ascii.eqlIgnoreCase(h.name, "range") and h.value.len <= 100) {
+                range = a.dupe(u8, h.value) catch return;
+            } else if (std.ascii.eqlIgnoreCase(h.name, "authorization")) {
                 dreq.authorization = a.dupe(u8, h.value) catch return;
             } else if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
                 dreq.cookie = a.dupe(u8, h.value) catch return;
@@ -447,10 +450,32 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
 
         const keep = req.head.keep_alive and served < lim.max_requests_per_connection and
             !state.draining.load(.acquire);
-        const options: http.Server.Request.RespondOptions = .{ .status = resp.status, .keep_alive = keep, .extra_headers = headers };
+        var options: http.Server.Request.RespondOptions = .{ .status = resp.status, .keep_alive = keep, .extra_headers = headers };
         if (resp.file) |f| {
             defer f.file.close(f.io);
-            sendFile(&req, f, options) catch return;
+            var from: u64 = 0;
+            var len: u64 = f.size;
+            if (resp.status == .ok) {
+                var more: std.ArrayList(http.Header) = .empty;
+                more.appendSlice(a, headers) catch return;
+                more.append(a, .{ .name = "accept-ranges", .value = "bytes" }) catch return;
+                switch (byteRange(range, f.size)) {
+                    .whole => {},
+                    .part => |p| {
+                        from = p.from;
+                        len = p.len;
+                        options.status = .partial_content;
+                        more.append(a, .{ .name = "content-range", .value = std.fmt.allocPrint(a, "bytes {d}-{d}/{d}", .{ p.from, p.from + p.len - 1, f.size }) catch return }) catch return;
+                    },
+                    .outside => {
+                        len = 0;
+                        options.status = .range_not_satisfiable;
+                        more.append(a, .{ .name = "content-range", .value = std.fmt.allocPrint(a, "bytes */{d}", .{f.size}) catch return }) catch return;
+                    },
+                }
+                options.extra_headers = more.items;
+            }
+            sendFile(&req, f, from, len, options) catch return;
         } else if (resp.live) |live| {
             sendLive(state, slot, &req, live, options) catch return;
         } else req.respond(resp.body, options) catch return;
@@ -464,16 +489,38 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
     }
 }
 
+const ByteRange = union(enum) { whole, part: struct { from: u64, len: u64 }, outside };
+
+/// What a `Range` header asks of a file of `size` bytes. One range only; anything not understood is the whole file.
+fn byteRange(header: ?[]const u8, size: u64) ByteRange {
+    const value = header orelse return .whole;
+    if (!std.mem.startsWith(u8, value, "bytes=") or std.mem.indexOfScalar(u8, value, ',') != null) return .whole;
+    const spec = std.mem.trim(u8, value["bytes=".len..], " ");
+    const dash = std.mem.indexOfScalar(u8, spec, '-') orelse return .whole;
+    const last: ?u64 = if (dash + 1 == spec.len) null else std.fmt.parseInt(u64, spec[dash + 1 ..], 10) catch return .whole;
+    if (dash == 0) {
+        // `-n`: the last n bytes.
+        const n = @min(last orelse return .whole, size);
+        return if (n == 0) .outside else .{ .part = .{ .from = size - n, .len = n } };
+    }
+    const from = std.fmt.parseInt(u64, spec[0..dash], 10) catch return .whole;
+    if (from >= size) return .outside;
+    const to = @min(last orelse size - 1, size - 1);
+    if (to < from) return .whole;
+    return .{ .part = .{ .from = from, .len = to - from + 1 } };
+}
+
 /// Sends `f` as it is read. A file that has become shorter since its size was taken ends the connection.
-fn sendFile(req: *http.Server.Request, f: handler.FileBody, options: http.Server.Request.RespondOptions) !void {
+fn sendFile(req: *http.Server.Request, f: handler.FileBody, from: u64, len: u64, options: http.Server.Request.RespondOptions) !void {
     var buf: [4096]u8 = undefined;
-    var body = try req.respondStreaming(&buf, .{ .content_length = f.size, .respond_options = options });
+    var body = try req.respondStreaming(&buf, .{ .content_length = len, .respond_options = options });
     var chunk: [64 * 1024]u8 = undefined;
-    var at: u64 = 0;
+    var at: u64 = from;
+    const end = from + len;
     // A HEAD has the headers alone; `end` would insist that the whole length had been written.
     if (req.head.method == .HEAD) return body.flush();
-    while (at < f.size) {
-        var into = [_][]u8{chunk[0..@intCast(@min(chunk.len, f.size - at))]};
+    while (at < end) {
+        var into = [_][]u8{chunk[0..@intCast(@min(chunk.len, end - at))]};
         const n = try f.file.readPositional(f.io, &into, at);
         if (n == 0) return error.Truncated;
         try body.writer.writeAll(chunk[0..n]);
@@ -1002,4 +1049,15 @@ test "the public listener accepts the small PIN form body, and the handler answe
     const big = try open.exchange("POST /unlock HTTP/1.1\r\nHost: x\r\nContent-Length: 2000\r\nConnection: close\r\n\r\n");
     defer testing.allocator.free(big);
     try testing.expect(std.mem.startsWith(u8, big, "HTTP/1.1 413"));
+}
+
+test "a range header picks a part of a file" {
+    const t = std.testing;
+    try t.expectEqual(ByteRange{ .part = .{ .from = 0, .len = 100 } }, byteRange("bytes=0-99", 1000));
+    try t.expectEqual(ByteRange{ .part = .{ .from = 900, .len = 100 } }, byteRange("bytes=900-", 1000));
+    try t.expectEqual(ByteRange{ .part = .{ .from = 990, .len = 10 } }, byteRange("bytes=-10", 1000));
+    try t.expectEqual(ByteRange{ .part = .{ .from = 500, .len = 500 } }, byteRange("bytes=500-99999", 1000));
+    try t.expectEqual(ByteRange.outside, byteRange("bytes=1000-", 1000));
+    try t.expectEqual(ByteRange.outside, byteRange("bytes=0-", 0));
+    for ([_]?[]const u8{ null, "bytes=1-2,4-5", "items=0-1", "bytes=a-", "bytes=9-3" }) |v| try t.expectEqual(ByteRange.whole, byteRange(v, 1000));
 }

@@ -362,6 +362,7 @@ pub const Manager = struct {
     /// Starts fetching a collection of `legaldl` into `download_dir`. `reporters` are for case law, which needs some.
     pub fn startLegal(self: *Manager, arena: Allocator, name: []const u8, reporters: []const []const u8) StartError!void {
         const collection = legaldl.find(name) orelse return error.BadArgument;
+        if (collection.command_line_only) return error.BadArgument;
         const by_reporter = std.mem.eql(u8, collection.name, "caselaw");
         if (by_reporter != (reporters.len > 0) or reporters.len > 8) return error.BadArgument;
         for (reporters) |r| if (!legaldl.validReporter(r)) return error.BadArgument;

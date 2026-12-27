@@ -2,6 +2,8 @@
 
 How to write the citations you are most likely to need: law, then essays, then old and classical works.
 
+The web interface shows this sheet at `/citations`, with a form that drafts a citation for you.
+
 **Check before you file or hand in.** Courts, journals and teachers often have their own rules, and those come first.
 
 **Where this comes from**
