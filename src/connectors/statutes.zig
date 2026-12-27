@@ -285,6 +285,8 @@ const Law = struct {
     date: Gather = .{},
     body: Gather = .{},
     notes: Gather = .{},
+    /// The pages of the Statutes at Large after the first, as `100p4`.
+    pages: Gather = .{},
     child: usize = 0,
     into: enum { body, title, cited, date, notes, skip } = .body,
 };
@@ -306,6 +308,18 @@ fn readLaws(scratch: *std.heap.ArenaAllocator, rd: *xml.Reader, sink: Sink, oute
                         u = .{ .in = true, .at = depth };
                     }
                     continue;
+                }
+                if (std.mem.eql(u8, name, "page")) {
+                    const ident = attribute(s.attributes, "identifier") orelse "";
+                    if (std.mem.startsWith(u8, ident, "/us/stat/")) {
+                        var parts = std.mem.splitScalar(u8, ident["/us/stat/".len..], '/');
+                        const volume = parts.next() orelse "";
+                        const number = parts.next() orelse "";
+                        if (volume.len > 0 and number.len > 0) {
+                            u.pages.gap();
+                            try u.pages.add(a, try std.fmt.allocPrint(a, "{s}p{s}", .{ volume, number }));
+                        }
+                    }
                 }
                 if (u.child == 0) {
                     // What is about the law (its `meta` and running heads), its margin notes and its text.
@@ -383,6 +397,7 @@ fn emitLaw(a: Allocator, u: Law, sink: Sink) ReadError!void {
         .code = "statutes-at-large",
         .body = u.body.out.items,
         .notes = u.notes.out.items,
+        .history = if (u.pages.out.items.len == 0) "" else try std.fmt.allocPrint(a, "Pages of the Statutes at Large (volume p page): {s}", .{u.pages.out.items}),
         .within = if (date.len == 0) "" else try std.fmt.allocPrint(a, "Approved {s}", .{date}),
         .url = "https://www.govinfo.gov/app/collection/plaw",
     }) catch |e| return sinkError(e);
@@ -505,6 +520,15 @@ fn emitEcfr(a: Allocator, u: Ecfr, part: []const u8, sink: Sink) ReadError!void 
         .within = std.mem.trim(u8, part, " \n"),
         .url = try std.fmt.allocPrint(a, "https://www.ecfr.gov/current/title-{s}/section-{s}", .{ u.title, u.number }),
     }) catch |e| return sinkError(e);
+}
+
+/// What kind of writing a section is (material.zig).
+fn materialOf(s: Section) []const u8 {
+    if (std.mem.eql(u8, s.code, "code-of-federal-regulations")) return "material-regulation";
+    if (std.mem.eql(u8, s.code, "statutes-at-large")) return "material-session-law";
+    if (std.mem.eql(u8, s.code, "federal-rules") or std.mem.eql(u8, s.code, "michigan-court-rules")) return "material-court-rule";
+    if (std.mem.startsWith(u8, s.citation, "MCL Article ")) return "material-constitution";
+    return "material-statute";
 }
 
 /// Which rules an identifier belongs to, as they are cited, and the rule's number.
@@ -789,6 +813,7 @@ pub const StatutesConnector = struct {
             const a = sub.arena.allocator();
             var tags: std.ArrayList(doc.Extra) = .empty;
             try tags.appendSlice(a, &.{ .{ .key = "citation", .value = s.citation }, .{ .key = "tag", .value = s.code } });
+            try tags.append(a, .{ .key = "tag", .value = materialOf(s) });
             if (s.repealed) try tags.append(a, .{ .key = "tag", .value = "repealed" });
             try tags.append(a, .{ .key = "no_site_limit", .value = "true" });
             sub.sink.submit(.{

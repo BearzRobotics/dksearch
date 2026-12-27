@@ -44,6 +44,7 @@ pub const domainlist = @import("domainlist.zig");
 pub const safetags = @import("safetags.zig");
 pub const goodlaw = @import("goodlaw.zig");
 pub const jurisdiction = @import("jurisdiction.zig");
+pub const material = @import("material.zig");
 pub const legaldl = @import("legaldl.zig");
 pub const listfetch = @import("listfetch.zig");
 pub const safesearch = @import("safesearch.zig");
@@ -81,6 +82,7 @@ pub const jobs = @import("jobs.zig");
 
 test {
     _ = config;
+    _ = material;
     _ = document;
     _ = connector;
     _ = storage;

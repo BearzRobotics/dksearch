@@ -9,6 +9,7 @@
 const std = @import("std");
 const toml = @import("toml");
 const safetags = @import("safetags.zig");
+const material = @import("material.zig");
 const document = @import("document.zig");
 const fallback_mod = @import("fallback.zig");
 const ollama_mod = @import("ollama.zig");
@@ -200,6 +201,10 @@ pub const Source = struct {
     /// How much this source's results count in the ranking, in percent: 100 changes nothing, 150 ranks
     /// them half as high again, 50 halves them.
     boost: u32 = 100,
+    /// What kind of writing this source holds (`material = "church-father"`), and by folder inside it
+    /// (`material_by_folder = "folder=slug; ..."`); see material.zig.
+    material: ?[]const u8 = null,
+    material_by_folder: []const u8 = "",
     /// Peers with a key for this source may copy its documents' text (`/api/v1/export`). Off by default; never with
     /// `rights = "forbidden"`.
     share: bool = false,
@@ -832,7 +837,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
     return cfg;
 }
 
-const source_common_keys = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share" };
+const source_common_keys = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share", "material", "material_by_folder" };
 
 /// An array of strings, copied into `a`.
 fn stringList(a: Allocator, src: []const u8, key: []const u8, v: toml.Value, diag: *Diagnostic) Error![]const []const u8 {
@@ -1324,6 +1329,20 @@ fn readSources(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnost
         if (try optBool(src, where, t, "retain_text", diag)) |b| s.retain_text = b;
         if (try intIn(src, where, t, "boost", 1, 1000, diag)) |n| s.boost = @intCast(n);
         if (try optBool(src, where, t, "share", diag)) |b| s.share = b;
+        if (try str(src, where, t, "material", diag)) |m| {
+            if (!material.validSlug(m)) {
+                diag.set(src, std.fmt.bufPrint(&kbuf, "source[{d}].material", .{i}) catch "source.material", "must be lower-case letters, digits and hyphens, got \"{s}\"", .{m});
+                return error.InvalidValue;
+            }
+            s.material = try a.dupe(u8, m);
+        }
+        if (try str(src, where, t, "material_by_folder", diag)) |m| {
+            if (!material.validRules(m)) {
+                diag.set(src, std.fmt.bufPrint(&kbuf, "source[{d}].material_by_folder", .{i}) catch "source.material_by_folder", "must be rules of the form folder=kind, separated by semicolons", .{});
+                return error.InvalidValue;
+            }
+            s.material_by_folder = try a.dupe(u8, m);
+        }
         if (try str(src, where, t, "schedule", diag)) |sv| {
             s.schedule_seconds = parseInterval(sv) orelse {
                 diag.set(src, std.fmt.bufPrint(&kbuf, "source[{d}].schedule", .{i}) catch "source.schedule", "must be hourly, daily, weekly, or a number with m, h or d (30m, 6h, 2d; at least 10 minutes), got \"{s}\"", .{sv});

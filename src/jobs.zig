@@ -611,6 +611,8 @@ pub const Manager = struct {
         var pipe = pipeline.Pipeline.init(content.store(), state.documents(), index.indexer(), .{
             .retain_text = source.retain_text,
             .rights_override = source.rights,
+            .material = source.material,
+            .material_by_folder = source.material_by_folder,
             .now = now,
         });
         const r = runner.runImport(arena, &state, &pipe, inst.connector(), source.name, control, now) catch {

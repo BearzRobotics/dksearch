@@ -62,6 +62,8 @@ pub const RemoteChunk = struct {
     source: []const u8,
     title: ?[]const u8,
     url: ?[]const u8,
+    /// What kind of writing the peer says it is (material.zig).
+    material: ?[]const u8 = null,
     heading: []const []const u8,
     index: u32,
     of: u32,
@@ -604,6 +606,7 @@ fn copyChunk(a: Allocator, c: RemoteChunk) Allocator.Error!RemoteChunk {
     if (c.title) |v| o.title = try a.dupe(u8, v);
     if (c.url) |v| o.url = try a.dupe(u8, v);
     if (c.page_source) |v| o.page_source = try a.dupe(u8, v);
+    if (c.material) |v| o.material = try a.dupe(u8, v);
     o.heading = try dupeAll(a, c.heading);
     o.entries = try dupeAll(a, c.entries);
     o.text = try a.dupe(u8, c.text);
@@ -680,6 +683,7 @@ pub fn parseRetrieveAnswer(a: Allocator, body: []const u8, node: []const u8, bas
             .source = source,
             .title = try bounded(a, c.get("title"), max_field_bytes),
             .url = try bounded(a, c.get("url"), max_field_bytes * 2),
+            .material = try bounded(a, c.get("material"), 64),
             .heading = try stringArray(a, c.get("heading"), 8, 300),
             .index = smallInt(c.get("index"), u32) orelse 0,
             .of = smallInt(c.get("of"), u32) orelse 0,

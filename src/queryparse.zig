@@ -746,6 +746,7 @@ test "the Indigo Book's edition notes are not searched for" {
     for ([_][]const u8{ "5 U.S.C.A. \u{a7} 572 (West 2021)", "5 U.S.C. \u{a7} 572 (LexisNexis current through July 22, 2021)", "5 U.S.C. \u{a7} 572 (2012 & Supp. I 2013)", "5 U.S.C. \u{a7} 572 (West)", "5 U.S.C. \u{a7} 572(a) (2021)" }) |text|
         try std.testing.expectEqualStrings("\"5 u s c 572\"", try quoteStatutes(a, text));
     try std.testing.expectEqualStrings("(\"21 u s c 301\" OR \"21 u s c 399i\")", try quoteStatutes(a, "21 U.S.C. \u{a7}\u{a7} 301-399i"));
+    try std.testing.expectEqualStrings("(\"18 u s c 241\" OR \"18 u s c 242\" OR \"18 u s c 243\")", try quoteStatutes(a, "18 U.S.C. \u{a7}\u{a7} 241-243"));
     // Words in parentheses that are not such a note stay.
     try std.testing.expectEqualStrings("\"mcl 750 1\" (penalty)", try quoteStatutes(a, "MCL 750.1 (penalty)"));
 }
@@ -789,6 +790,13 @@ test "catechism, Denzinger, church orders and the old canonical collections are 
     }
     for ([_][]const u8{ "ds 3 games", "C. 23 Smith", "X 1.2", "catechism class" }) |text|
         try std.testing.expect(try referenceAt(a, text) == null);
+}
+
+test "material: asks for a kind of writing" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try std.testing.expectEqualStrings("grace tag:material-council -tag:material-papal", try quoteStatutes(a, "grace material:council -material:papal"));
 }
 
 test "a rule with a letter is not the rule without it" {
@@ -1277,7 +1285,15 @@ fn rangeEnds(arena: Allocator, phrase: []const u8) Allocator.Error![]const u8 {
     const digits = if (last.len > 1 and std.ascii.isLower(last[last.len - 1])) last[0 .. last.len - 1] else last;
     const to = std.fmt.parseInt(u32, digits, 10) catch return phrase;
     if (to <= from) return phrase;
-    return std.fmt.allocPrint(arena, "\"{s} {d}\" OR \"{s} {s}\"", .{ inside[0..at], from, inside[0..at], last });
+    var out: std.ArrayList(u8) = .empty;
+    try out.print(arena, "\"{s} {d}\"", .{ inside[0..at], from });
+    // A short range is every number in it; a long one, its ends.
+    if (to - from <= 30) {
+        var n = from + 1;
+        while (n < to) : (n += 1) try out.print(arena, " OR \"{s} {d}\"", .{ inside[0..at], n });
+    }
+    try out.print(arena, " OR \"{s} {s}\"", .{ inside[0..at], last });
+    return out.items;
 }
 
 /// The other sections of a list or range after `first`'s (`, 242`, `-242`, `and 243`): ` OR "..."` for each, and how
@@ -1328,8 +1344,16 @@ fn quoteStatutes(arena: Allocator, whole: []const u8) Allocator.Error![]const u8
     var in_quotes = false;
     while (i < text.len) : (i += 1) {
         if (text[i] == '"') in_quotes = !in_quotes;
-        if (in_quotes or (i > 0 and text[i - 1] != ' ')) continue;
+        if (in_quotes or (i > 0 and text[i - 1] != ' ' and !(text[i - 1] == '-' and std.mem.startsWith(u8, text[i..], "material:")))) continue;
         var len: usize = 0;
+        // `material:council` is the tag that says so.
+        if (std.mem.startsWith(u8, text[i..], "material:")) {
+            try out.appendSlice(arena, text[copied..i]);
+            try out.appendSlice(arena, "tag:material-");
+            copied = i + "material:".len;
+            i = copied - 1;
+            continue;
+        }
         if (try statuteAt(arena, text[i..])) |f| {
             try out.appendSlice(arena, text[copied..i]);
             len = f[1];

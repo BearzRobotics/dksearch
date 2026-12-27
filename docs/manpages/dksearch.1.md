@@ -92,6 +92,9 @@ Without arguments it lists the collections, who publishes each and under what te
 | `uscode` | The United States Code, all titles | `statutes` |
 | `michigan-laws` | The Michigan Compiled Laws | `statutes` |
 | `michigan-court-rules` | The Michigan Court Rules, one PDF of every chapter | `statutes` |
+| `ecfr` | The Code of Federal Regulations as it stands (GovInfo's eCFR) | `statutes` |
+| `statutes-at-large` | Every volume of the Statutes at Large GovInfo has as XML | `statutes` |
+| `public-laws` | The public and private laws of recent Congresses | `statutes` |
 | `caselaw` | Court decisions from the Caselaw Access Project, for the reporters you name with `--reporter` | `caselaw` |
 
 Without `--yes` it shows what it would fetch and changes nothing. Each collection goes in its own folder under `--dir`, and at the end it prints the source to add to the configuration. A run that is stopped goes on where it was, files that are already complete are left alone, and there is at most one request a second to the Michigan Legislature, as it asks.
@@ -895,7 +898,7 @@ The administration interface has the same on the *AI models* page: it says wheth
 
 **Search by meaning helps answers most.** Words cannot connect "can my boss fire me" with a law about an employer and a juror; meaning can. Set up `[embeddings]` (see SEMANTIC SEARCH), run `dksearch embed` once over the whole library, and again after imports. Without vectors, answers are found by words alone.
 
-**Citations.** A citation can be written the usual ways: `42 USC 1983`, `42 U.S. Code § 1983`, `MCL 750.1`, `Mich. Comp. Laws § 750.1`, `Michigan Compiled Laws 750.1`. In searches and questions `§`, `sec.` and `section` mean the same, as do `¶` and `paragraph`, `art.` and `article`, `cl.` and `clause`, and `v.`, `vs.` and `versus`. The annotated editions (`U.S.C.A.`, `U.S.C.S.`) find the same section, a closing edition note such as `(West 2021)` is not searched for, and after `§§` a list or a range (`§§ 241, 242`, `§§ 301-399i`) finds either section named, without the ones in between.
+**Citations.** A citation can be written the usual ways: `42 USC 1983`, `42 U.S. Code § 1983`, `MCL 750.1`, `Mich. Comp. Laws § 750.1`, `Michigan Compiled Laws 750.1`. In searches and questions `§`, `sec.` and `section` mean the same, as do `¶` and `paragraph`, `art.` and `article`, `cl.` and `clause`, and `v.`, `vs.` and `versus`. The annotated editions (`U.S.C.A.`, `U.S.C.S.`) find the same section, a closing edition note such as `(West 2021)` is not searched for, and after `§§` a list or a range (`§§ 241, 242`, `§§ 301-399i`) finds any section named; a range of up to thirty numbers also finds those in between.
 
 With `[answers] enabled = true` the search page offers *Also write an answer with the local AI model* and the API has `GET /api/v1/answer?q=QUESTION`.
 
@@ -905,13 +908,29 @@ The model is asked with a context of 8192 tokens (Ollama's own default is smalle
 
 `max_per_minute` limits the answers the whole server writes in a minute (over it: 429 `busy`); if the model does not respond: 503 `model_unavailable`. Retrieval alone, without any model, is unchanged and stays the default.
 
+# KINDS OF MATERIAL
+
+A source can say what kind of writing it holds, so that a result, and an answer in the chat, can tell a council's decree from a theologian's book, or a statute from a commentary on it:
+
+```toml
+[[source]]
+name = "religion"
+kind = "files"
+path = "/data/religion"
+material_by_folder = "01_Church_Fathers=church-father; 02_Councils_and_Creeds=council; 04_Roman_Catholic/01_Catechisms=catechism; 04_Roman_Catholic/07_Papal_Encyclicals_and_Acts=papal"
+```
+
+`material` labels the whole source; `material_by_folder` labels by folder, the deepest matching one winning over the source's. The names with labels of their own are `constitution`, `statute`, `session-law`, `regulation`, `court-rule`, `case-law`, `scripture`, `tradition`, `council`, `papal`, `catechism`, `canon-law`, `liturgy`, `church-father`, `theology`, `primary`, `commentary`, `reference`, `textbook`, `history`, `news` and `fiction`; any other word of lower-case letters, digits and hyphens may be used. The law sources label their own documents. Search for a kind with **material:council**, and leave one out with **-material:theology**.
+
+The label says what a thing is, as you have filed it. It does not say how much weight a statement in it carries: not everything a council or a pope wrote is taught with the same authority. A label added to a source already imported is stored at its next import; a source that skips unchanged files must be removed and imported again.
+
 # CANON LAW
 
 A canon is found however it is cited: **canon 915**, **can. 915**, **cann. 915**, **CIC can. 915**, **c. 915 CIC** and **CCEO c. 780** look for *can 915* and *canon 915*. A bare *c. 915* is not read as a canon, being also *circa*; a part such as *§ 2* finds the whole canon. The code's name (**CIC**, **CCEO**) does not limit the results, so the two codes' canons of the same number are both found. **canon 28 of Chalcedon** searches for the canon and the council's name. In a document's text, a canon named with its code is a link. Also read: the Catechism (**CCC 2267**), Denzinger (**DS 3074**, **DH 3074**), a Book of Church Order (**BCO 24-1**), the Westminster Confession (**WCF 25.2**), Gratian's Decretum (**C. 23 q. 4**) and the Decretals (**X 1.2.3**); the abbreviations are read only with these capitals. This works on the text of your documents; dksearch offers no download of church law.
 
 # COURT RULES AND AMENDMENTS
 
-Court rules are found under their usual short and long forms: **MCR 2.116(C)(10)**, **MRE 404(b)**, **FRCP 12**, **Fed. R. Evid. 404**, and the criminal and appellate rules. A part in parentheses finds the whole rule. **14th Amendment**, **Fourteenth Amendment** and **amend. XIV** find each other. This works on the text of your documents. The Michigan Court Rules themselves can be downloaded (`dksearch download michigan-court-rules`) and are then one result a rule; the Michigan Rules of Evidence are not offered. The Federal Rules of Civil, Criminal, Appellate and Bankruptcy Procedure and of Evidence come with the U.S. Code: they are printed in the appendices of its Titles 11, 18 and 28, and each is one result (*Fed. R. Civ. P. 12. ...*). The `statutes` kind also reads the Code of Federal Regulations (the eCFR, one result a section, *29 C.F.R. § 1910.134. ...*) and the Public Laws and Statutes at Large (one result a law, *Pub. L. 104-191 (110 Stat. 1936). ...*) from a folder holding GovInfo's bulk files as GovInfo arranges them; dksearch does not download them. A page of the Statutes at Large finds a law only if the law starts on that page. A section of Michigan's constitution is found from **Const 1963, art 1, § 14** or **Mich. Const. art. I, § 14**. In a document's text, a bare **§ 106** after a full citation is linked as a section of the same code. A question that cites a rule or a statute section is given the beginning of that provision as well as the passages that match the question's words.
+Court rules are found under their usual short and long forms: **MCR 2.116(C)(10)**, **MRE 404(b)**, **FRCP 12**, **Fed. R. Evid. 404**, and the criminal and appellate rules. A part in parentheses finds the whole rule. **14th Amendment**, **Fourteenth Amendment** and **amend. XIV** find each other. This works on the text of your documents. The Michigan Court Rules themselves can be downloaded (`dksearch download michigan-court-rules`) and are then one result a rule; the Michigan Rules of Evidence are not offered. The Federal Rules of Civil, Criminal, Appellate and Bankruptcy Procedure and of Evidence come with the U.S. Code: they are printed in the appendices of its Titles 11, 18 and 28, and each is one result (*Fed. R. Civ. P. 12. ...*). The `statutes` kind also reads the Code of Federal Regulations (the eCFR, one result a section, *29 C.F.R. § 1910.134. ...*) and the Public Laws and Statutes at Large (one result a law, *Pub. L. 104-191 (110 Stat. 1936). ...*) from a folder holding GovInfo's bulk files as GovInfo arranges them; `dksearch download ecfr`, `statutes-at-large` and `public-laws` fetch them (several gigabytes; the Statutes at Large and the public laws overlap for recent Congresses). A page of the Statutes at Large opens the law that starts on it, or one that runs over it. A section of Michigan's constitution is found from **Const 1963, art 1, § 14** or **Mich. Const. art. I, § 14**. In a document's text, a bare **§ 106** after a full citation is linked as a section of the same code. A question that cites a rule or a statute section is given the beginning of that provision as well as the passages that match the question's words.
 
 # TRANSLATING A RESULT
 

@@ -340,6 +340,7 @@ pub fn renderCase(arena: Allocator, json: []const u8, html: []const u8) Allocato
     // A denial of review and the like: a line or two that decides nothing a search is after.
     const count = courtWords(body);
     if (count < one_line_order_words) try tags.append(arena, .{ .key = "tag", .value = "one-line-order" });
+    try tags.append(arena, .{ .key = "tag", .value = "material-case-law" });
     return .{ .title = title, .text = text.items, .extra = tags.items, .date = dateOf(meta.decision_date) };
 }
 

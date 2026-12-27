@@ -110,3 +110,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0091 | A question that names a state |
 | 0092 | Translating pages and documents |
 | 0093 | Answers shown as they are written, and the owner's chats saved |
+| 0094 | Kinds of material, and GovInfo's files |

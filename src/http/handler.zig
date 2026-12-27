@@ -1429,7 +1429,9 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
             .string => |u| try orig.pdfPath(arena, src, u) != null,
             else => false,
         } else false;
-        try list.append(arena, .{ .title = title, .source = src, .text = text, .view_url = view, .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
+        // Where the source says what kind of writing this is, the answer and the reader are told.
+        const shown_source = if (o.get("material")) |m| (if (m == .string) try std.fmt.allocPrint(arena, "{s}; {s}", .{ src, m.string }) else src) else src;
+        try list.append(arena, .{ .title = title, .source = shown_source, .text = text, .view_url = view, .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
     }
     if (list.items.len == 0) return if (timed_out) .timed_out else .no_passages;
     var live: LiveWords = undefined;
@@ -2613,6 +2615,8 @@ const RetrievedChunk = struct {
     doc_id: []const u8,
     view_url: []const u8,
     source: []const u8,
+    /// What kind of writing the document is, if its source says (material.zig).
+    material: ?[]const u8 = null,
     title: ?[]const u8,
     url: ?[]const u8,
     /// Headings above the chunk, outermost first.
@@ -2689,6 +2693,7 @@ fn federateRetrieval(arena: Allocator, services: Services, params: query.Params,
                 .doc_id = c.doc_id,
                 .view_url = c.view_url,
                 .source = c.source,
+                .material = c.material,
                 .title = c.title,
                 .url = c.url,
                 .heading = c.heading,
@@ -2929,6 +2934,7 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
             .doc_id = try arena.dupe(u8, &hex),
             .view_url = try std.fmt.allocPrint(arena, "/doc/{s}", .{hex}),
             .source = d.hit.connector,
+            .material = dk.material.fromTags(d.hit.tags),
             .title = d.hit.title,
             .url = d.hit.url,
             .heading = c.heading,
@@ -3240,6 +3246,12 @@ fn citedDocument(arena: Allocator, searcher: dk.search.Searcher, base: dk.search
     const page = try searcher.search(arena, q);
     for (page.hits) |hit| {
         if (hit.node == null and dk.citelink.names(hit.title orelse continue, cited)) return hit;
+    }
+    // A page inside a law: no title has it, but the law's list of its pages does.
+    if (std.mem.indexOf(u8, cited.phrase, " stat ")) |at| {
+        q.text = try std.fmt.allocPrint(arena, "\"{s}p{s}\" tag:statutes-at-large", .{ cited.phrase[0..at], cited.phrase[at + " stat ".len ..] });
+        const within = try searcher.search(arena, q);
+        for (within.hits) |hit| if (hit.node == null) return hit;
     }
     return null;
 }

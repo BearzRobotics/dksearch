@@ -64,6 +64,36 @@ pub const collections = [_]Collection{
         .listing = "https://www.courts.michigan.gov/siteassets/rules-instructions-administrative-orders/michigan-court-rules/michigan-court-rules.pdf",
     },
     .{
+        .name = "ecfr",
+        .title = "Code of Federal Regulations (eCFR, XML, one file a title)",
+        .publisher = "U.S. Government Publishing Office (GovInfo)",
+        .licence = "A work of the U.S. government: not subject to copyright in the United States (17 U.S.C. § 105).",
+        .kind = "statutes",
+        .folder = "govinfo/ECFR",
+        .listing = "https://www.govinfo.gov/bulkdata/xml/ECFR",
+        .pause_ms = 500,
+    },
+    .{
+        .name = "statutes-at-large",
+        .title = "Statutes at Large (XML, one file a volume)",
+        .publisher = "U.S. Government Publishing Office (GovInfo)",
+        .licence = "A work of the U.S. government: not subject to copyright in the United States (17 U.S.C. § 105).",
+        .kind = "statutes",
+        .folder = "govinfo/STATUTE",
+        .listing = "https://www.govinfo.gov/bulkdata/xml/STATUTE",
+        .pause_ms = 500,
+    },
+    .{
+        .name = "public-laws",
+        .title = "Public and Private Laws (zip of XML, one a Congress)",
+        .publisher = "U.S. Government Publishing Office (GovInfo)",
+        .licence = "A work of the U.S. government: not subject to copyright in the United States (17 U.S.C. § 105).",
+        .kind = "statutes",
+        .folder = "govinfo/PLAW",
+        .listing = "https://www.govinfo.gov/bulkdata/xml/PLAW",
+        .pause_ms = 500,
+    },
+    .{
         .name = "caselaw",
         .title = "Caselaw Access Project (court decisions, by reporter)",
         .publisher = "Library Innovation Lab, Harvard Law School",
@@ -132,6 +162,42 @@ pub fn uscodeItems(arena: Allocator, base: []const u8, html: []const u8) Allocat
     return &.{};
 }
 
+/// One entry of a GovInfo bulk data listing (`<file>` in its XML form).
+const Listed = struct { name: []const u8, link: []const u8, folder: bool };
+
+fn element(block: []const u8, comptime name: []const u8) ?[]const u8 {
+    const open = "<" ++ name ++ ">";
+    const at = (std.mem.indexOf(u8, block, open) orelse return null) + open.len;
+    const end = std.mem.indexOfPos(u8, block, at, "</" ++ name ++ ">") orelse return null;
+    return block[at..end];
+}
+
+pub fn govinfoListing(arena: Allocator, xml: []const u8) Allocator.Error![]const Listed {
+    var out: std.ArrayList(Listed) = .empty;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, xml, at, "<file>")) |start| {
+        const end = std.mem.indexOfPos(u8, xml, start, "</file>") orelse break;
+        const block = xml[start..end];
+        at = end;
+        try out.append(arena, .{
+            .name = element(block, "name") orelse continue,
+            .link = element(block, "link") orelse continue,
+            .folder = std.mem.eql(u8, element(block, "folder") orelse "", "true"),
+        });
+    }
+    return out.items;
+}
+
+/// Whether a file of a listing is one the `statutes` source reads: the XML of a title or a volume, or the zip of a
+/// Congress's laws. Graphics, and the single laws the zip already holds, are left.
+fn govinfoWanted(collection: []const u8, name: []const u8) bool {
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '.') return false;
+    if (name.len == 0 or name[0] == '.' or std.mem.indexOf(u8, name, "graphics") != null) return false;
+    if (std.mem.eql(u8, collection, "public-laws")) return std.mem.startsWith(u8, name, "PLAW-") and std.mem.endsWith(u8, name, ".zip");
+    const start: []const u8 = if (std.mem.eql(u8, collection, "ecfr")) "ECFR-" else "STATUTE-";
+    return std.mem.startsWith(u8, name, start) and std.mem.endsWith(u8, name, ".xml");
+}
+
 /// The chapter files directly in the Michigan directory (not its yearly archive).
 pub fn michiganItems(arena: Allocator, base: []const u8, html: []const u8) Allocator.Error![]const Item {
     var out: std.ArrayList(Item) = .empty;
@@ -191,6 +257,29 @@ pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, li
         const one = try arena.alloc(Item, 1);
         one[0] = .{ .url = listing, .path = "michigan-court-rules.pdf" };
         return one;
+    }
+    // GovInfo's bulk data is a tree of folders, each with its own listing, two deep at most.
+    if (std.mem.startsWith(u8, collection.listing, "https://www.govinfo.gov/")) {
+        var found: std.ArrayList(Item) = .empty;
+        const Folder = struct { url: []const u8, path: []const u8, depth: u8 };
+        var waiting: std.ArrayList(Folder) = .empty;
+        try waiting.append(arena, .{ .url = listing, .path = "", .depth = 0 });
+        var next: usize = 0;
+        while (next < waiting.items.len) : (next += 1) {
+            if (next >= 1000) return error.BadAddress;
+            const folder = waiting.items[next];
+            for (try govinfoListing(arena, try page(gpa, io, arena, folder.url, options))) |entry| {
+                if (entry.folder) {
+                    const name = (try fileName(arena, entry.link)) orelse continue;
+                    if (folder.depth < 2 and !std.mem.eql(u8, name, "resources") and std.mem.startsWith(u8, entry.link, listing))
+                        try waiting.append(arena, .{ .url = entry.link, .path = try std.fmt.allocPrint(arena, "{s}{s}/", .{ folder.path, name }), .depth = folder.depth + 1 });
+                } else if (govinfoWanted(collection.name, entry.name) and schemeOk(entry.link, options)) {
+                    try found.append(arena, .{ .url = entry.link, .path = try std.fmt.allocPrint(arena, "{s}{s}", .{ folder.path, entry.name }) });
+                }
+            }
+            io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return error.Cancelled;
+        }
+        return found.items;
     }
     if (std.mem.eql(u8, collection.name, "uscode")) return uscodeItems(arena, listing, try page(gpa, io, arena, listing, options));
     if (std.mem.eql(u8, collection.name, "michigan-laws")) return michiganItems(arena, listing, try page(gpa, io, arena, listing, options));
@@ -384,4 +473,20 @@ test "a file is fetched, left alone when whole, resumed when partly there, and a
     const page: Item = .{ .url = srv.url(&ub2, "/page.xml"), .path = "page.xml" };
     try testing.expectError(error.NotTheFile, fetch(testing.allocator, testing.io, a, page, dir, &control, options));
     try testing.expectError(error.BadAddress, fetch(testing.allocator, testing.io, a, item, dir, &control, .{}));
+}
+
+test "a GovInfo listing gives its folders and the files the statutes source reads" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const got = try govinfoListing(ar.allocator(),
+        \\<data><files><file><folder>true</folder><link>https://www.govinfo.gov/bulkdata/xml/STATUTE/100</link><name>100</name></file>
+        \\<file><folder>false</folder><link>https://www.govinfo.gov/bulkdata/STATUTE/100/STATUTE-100.xml</link><name>STATUTE-100.xml</name></file></files></data>
+    );
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expect(got[0].folder and !got[1].folder);
+    try std.testing.expect(govinfoWanted("statutes-at-large", got[1].name));
+    try std.testing.expect(!govinfoWanted("statutes-at-large", "STATUTE-100-graphics.zip"));
+    try std.testing.expect(govinfoWanted("public-laws", "PLAW-119-public.zip"));
+    try std.testing.expect(!govinfoWanted("public-laws", "PLAW-119publ1.xml"));
+    try std.testing.expect(!govinfoWanted("ecfr", "../ECFR-title1.xml"));
 }

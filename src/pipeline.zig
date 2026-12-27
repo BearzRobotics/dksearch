@@ -16,6 +16,7 @@ const doc = @import("document.zig");
 const connector = @import("connector.zig");
 const storage = @import("storage.zig");
 const indexer = @import("indexer.zig");
+const material = @import("material.zig");
 
 pub const Stats = struct {
     /// New documents stored and indexed.
@@ -36,6 +37,10 @@ pub const Options = struct {
     retain_text: bool = true,
     /// Replaces the redistribution flag of every document, when set.
     rights_override: ?doc.Redistribution = null,
+    /// What kind of writing the source holds (material.zig), for all of it, and by folder (`folder=slug; ...`),
+    /// which goes first. Both take the place of what the connector says.
+    material: ?[]const u8 = null,
+    material_by_folder: []const u8 = "",
     /// Unix time in seconds, used when a document carries no `acquired_at`.
     now: *const fn () doc.Timestamp,
 };
@@ -112,6 +117,29 @@ pub const Pipeline = struct {
 
         var d = d_in;
         if (self.options.rights_override) |r| d.rights.redistribution = r;
+        // The label is one of the tags, put first so that it is among those a result carries.
+        var labelled: []doc.Extra = &.{};
+        defer std.heap.page_allocator.free(labelled);
+        var tag_buf: [48]u8 = undefined;
+        var revision_buf: [256]u8 = undefined;
+        if (material.byFolder(self.options.material_by_folder, d.source_id) orelse self.options.material) |slug| {
+            const tag = std.fmt.bufPrint(&tag_buf, material.prefix ++ "{s}", .{slug}) catch return error.Rejected;
+            labelled = std.heap.page_allocator.alloc(doc.Extra, d.extra.len + 1) catch return error.OutOfMemory;
+            labelled[0] = .{ .key = "tag", .value = tag };
+            var n: usize = 1;
+            for (d.extra) |e| {
+                if (std.mem.eql(u8, e.key, "tag") and std.mem.startsWith(u8, e.value, material.prefix)) continue;
+                labelled[n] = e;
+                n += 1;
+            }
+            d.extra = labelled[0..n];
+        }
+        // A new or changed label, from the configuration or the connector, is a changed document: the next import
+        // stores it even when the text is the same.
+        for (d.extra) |e| if (std.mem.eql(u8, e.key, "tag") and std.mem.startsWith(u8, e.value, material.prefix)) {
+            d.revision = std.fmt.bufPrint(&revision_buf, "{s}+{s}", .{ d.revision orelse "", e.value }) catch d.revision;
+            break;
+        };
 
         const id = d.id();
         const hash = d.contentHash();
@@ -346,4 +374,20 @@ test "NoSpace from the index stops the connector" {
     h.init(.{});
     defer h.deinit();
     try testing.expectError(error.Stopped, h.pipe.submit(.{ .connector = "c", .source_id = "1", .text = "x" }));
+}
+
+test "a label from the configuration is stored, and a changed one is a change" {
+    var h: Harness = undefined;
+    h.idx = .{};
+    h.init(.{});
+    defer h.deinit();
+    h.pipe.options.material = "theology";
+    h.pipe.options.material_by_folder = "Fathers=church-father";
+    try h.pipe.submit(.{ .connector = "a", .source_id = "Fathers/x.txt", .text = "grace" });
+    try h.pipe.submit(.{ .connector = "a", .source_id = "Fathers/x.txt", .text = "grace" });
+    h.pipe.options.material_by_folder = "Fathers=council";
+    try h.pipe.submit(.{ .connector = "a", .source_id = "Fathers/x.txt", .text = "grace" });
+    try std.testing.expectEqual(@as(u64, 1), h.pipe.stats.added);
+    try std.testing.expectEqual(@as(u64, 1), h.pipe.stats.unchanged);
+    try std.testing.expectEqual(@as(u64, 1), h.pipe.stats.updated);
 }
