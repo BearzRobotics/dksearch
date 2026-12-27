@@ -174,6 +174,12 @@ pub fn sentences(arena: Allocator, text: []const u8) Allocator.Error![]const Ran
             while (k < text.len and text[k] == ' ') k += 1;
             const next_starts = k < text.len and (std.ascii.isUpper(text[k]) or text[k] == '"' or text[k] == '[' or text[k] == '\n');
             if (k == text.len or (k > j and next_starts and !abbreviation(text[start..i]))) end = j;
+            // "... may acquit. [1]": the number belongs to the sentence it follows.
+            var after = j;
+            while (citationGroup(text, after)) |past| after = past;
+            if (after > j and !abbreviation(text[start..i]) and (after == text.len or std.ascii.isWhitespace(text[after]) or text[after] == '.')) {
+                end = if (after < text.len and text[after] == '.') after + 1 else after;
+            }
         }
         if (end) |e| {
             try addRange(arena, &out, text, start, e);
@@ -193,12 +199,85 @@ fn addRange(arena: Allocator, out: *std.ArrayList(Range), text: []const u8, from
     if (e > s) try out.append(arena, .{ .start = s, .end = e });
 }
 
+/// Past a `[1]` or `[2, 3]` that begins at `from` or after spaces there; null if none does.
+fn citationGroup(text: []const u8, from: usize) ?usize {
+    var i = from;
+    while (i < text.len and text[i] == ' ') i += 1;
+    if (i >= text.len or text[i] != '[') return null;
+    var digits = false;
+    i += 1;
+    while (i < text.len and text[i] != ']') : (i += 1) {
+        if (std.ascii.isDigit(text[i])) digits = true else if (text[i] != ',' and text[i] != ' ') return null;
+    }
+    return if (i < text.len and digits) i + 1 else null;
+}
+
+/// Whether every number the statement gives is somewhere in the passages. A list marker at its start is not one.
+fn numbersFound(statement: []const u8, passages: []const []const u8, cites: []const u32) bool {
+    var i: usize = 0;
+    while (i < statement.len and (std.ascii.isWhitespace(statement[i]) or statement[i] == '*' or statement[i] == '-')) i += 1;
+    var k = i;
+    while (k < statement.len and std.ascii.isDigit(statement[k])) k += 1;
+    if (k > i and k < statement.len and (statement[k] == '.' or statement[k] == ')')) i = k;
+    while (i < statement.len) {
+        if (!std.ascii.isDigit(statement[i])) {
+            i += 1;
+            continue;
+        }
+        var end = i;
+        while (end < statement.len and std.ascii.isDigit(statement[end])) end += 1;
+        const digits = statement[i..end];
+        i = end;
+        const there = for (cites) |n| {
+            var at: usize = 0;
+            const p = passages[n - 1];
+            const hit = while (std.mem.indexOfPos(u8, p, at, digits)) |pos| {
+                const before = pos > 0 and std.ascii.isDigit(p[pos - 1]);
+                const after = pos + digits.len < p.len and std.ascii.isDigit(p[pos + digits.len]);
+                if (!before and !after) break true;
+                at = pos + 1;
+            } else false;
+            if (hit) break true;
+        } else false;
+        if (!there) return false;
+    }
+    return true;
+}
+
+fn negations(text: []const u8) usize {
+    var count: usize = 0;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n.,;:!?\"()[]*_");
+    while (it.next()) |w| {
+        for ([_][]const u8{ "not", "no", "never", "cannot", "neither", "nor", "without" }) |n| if (std.ascii.eqlIgnoreCase(w, n)) {
+            count += 1;
+            break;
+        };
+        if (std.ascii.endsWithIgnoreCase(w, "n't")) count += 1;
+    }
+    return count;
+}
+
+/// A passage sentence that says nearly the same words as the statement, but with a different number of denials.
+fn contradicted(arena: Allocator, statement: []const u8, words: []const []const u8, passages: []const []const u8, cites: []const u32) Allocator.Error!bool {
+    if (words.len < 3) return false;
+    var denied = false;
+    for (cites) |n| {
+        const p = passages[n - 1];
+        for (try sentences(arena, p)) |r| {
+            if (found(words, p[r.start..r.end]) * 10 < words.len * 8) continue;
+            if (negations(statement) == negations(p[r.start..r.end])) return false;
+            denied = true;
+        }
+    }
+    return denied;
+}
+
 fn abbreviation(before: []const u8) bool {
     var i = before.len;
     while (i > 0 and before[i - 1] != ' ') i -= 1;
     const word = before[i..];
     if (word.len == 1 or std.mem.indexOfScalar(u8, word, '.') != null) return true;
-    for ([_][]const u8{ "No", "Mr", "Mrs", "Dr", "Co", "Inc", "Id", "cf", "see", "Rev", "Supp", "Cir", "Ch" }) |a| if (std.mem.eql(u8, word, a)) return true;
+    for ([_][]const u8{ "No", "Mr", "Mrs", "Dr", "Co", "Inc", "Id", "cf", "see", "Rev", "Supp", "Cir", "Ch", "St", "Art", "Fr", "Sec" }) |a| if (std.mem.eql(u8, word, a)) return true;
     return false;
 }
 
@@ -261,12 +340,16 @@ pub fn claims(arena: Allocator, text: []const u8, passages: []const []const u8, 
         }
         try bare.appendSlice(arena, sentence[at..]);
         const words = try contentWords(arena, bare.items);
-        var cited: std.ArrayList(u8) = .empty;
-        for (cites.items) |n| {
-            try cited.appendSlice(arena, passages[n - 1]);
-            try cited.append(arena, ' ');
+        var in_passages: usize = 0;
+        for (words) |word| {
+            for (cites.items) |n| if (std.ascii.findIgnoreCase(passages[n - 1], word) != null) {
+                in_passages += 1;
+                break;
+            };
         }
-        try out.append(arena, .{ .start = r.start, .end = r.end, .cites = cites.items, .supported = cites.items.len > 0 and (words.len == 0 or found(words, cited.items) * 10 >= words.len * 6), .caution = try caution(arena, sentence, headings, cites.items) });
+        const supported = cites.items.len > 0 and (words.len == 0 or in_passages * 10 >= words.len * 6) and
+            numbersFound(bare.items, passages, cites.items) and !try contradicted(arena, bare.items, words, passages, cites.items);
+        try out.append(arena, .{ .start = r.start, .end = r.end, .cites = cites.items, .supported = supported, .caution = try caution(arena, sentence, headings, cites.items) });
     }
     return out.items;
 }
@@ -424,11 +507,57 @@ pub const full_passages = 14;
 pub const full_per_document = 3;
 const full_max_chars = 18_000;
 
+const max_prompt_chars = 22_000;
+
+/// What a text takes of the model's context, in bytes of English: letters beyond ASCII cost about twice as much
+/// (measured: 5 bytes a token for English, 3.4 for Greek, 2.3 for pointed Hebrew).
+fn cost(text: []const u8) usize {
+    var n: usize = 0;
+    for (text) |c| n += if (c < 0x80) 1 else 2;
+    return n;
+}
+
+/// The most any one passage may take so that all fit in `room`: short ones leave their unused share to long ones.
+fn passageShare(arena: Allocator, passages: []const Passage, room: usize) Allocator.Error!usize {
+    const lengths = try arena.alloc(usize, passages.len);
+    for (passages, lengths) |p, *l| l.* = cost(p.text);
+    std.mem.sort(usize, lengths, {}, std.sort.asc(usize));
+    var left = room;
+    for (lengths, 0..) |len, i| {
+        const share = left / (lengths.len - i);
+        if (len > share) return share;
+        left -= len;
+    }
+    return room;
+}
+
+/// The longest start of `text` costing at most `room`, ending on a character boundary.
+fn within(text: []const u8, room: usize) []const u8 {
+    var used: usize = 0;
+    var end: usize = 0;
+    while (end < text.len) : (end += 1) {
+        used += if (text[end] < 0x80) 1 else 2;
+        if (used > room) break;
+    }
+    while (end > 0 and end < text.len and (text[end] & 0xC0) == 0x80) end -= 1;
+    return text[0..end];
+}
+
+/// Cuts the passages to what the model will be given, so that what is shown as cited and what its statements are
+/// checked against is what it read.
+pub fn fit(arena: Allocator, passages: []Passage, depth: Depth, max_chars: usize) Allocator.Error!void {
+    const room = @min(if (depth != .strict) @max(max_chars, full_max_chars) else max_chars, max_prompt_chars);
+    const each = try passageShare(arena, passages, room);
+    for (passages) |*p| p.text = within(p.text, each);
+}
+
 /// The user message: the passages (each cut so that all fit in `max_chars`) and then the question.
 pub fn userPrompt(arena: Allocator, question: []const u8, passages: []const Passage, max_chars: usize) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "Passages:\n\n");
-    const each = if (passages.len == 0) max_chars else max_chars / passages.len;
+    // The model's context holds about this much besides its instructions and the answer; more would be dropped
+    // without a word.
+    const each = try passageShare(arena, passages, @min(max_chars, max_prompt_chars));
     for (passages, 1..) |p, n| {
         try out.print(arena, "[{d}] ", .{n});
         if (p.title) |t| try out.print(arena, "{s} ({s})", .{ t, p.source }) else try out.print(arena, "({s})", .{p.source});
@@ -436,9 +565,7 @@ pub fn userPrompt(arena: Allocator, question: []const u8, passages: []const Pass
         if (p.year) |y| try out.print(arena, "Published: {d}\n", .{y});
         // Where in the document: for a court case, which opinion (a dissent is not the holding).
         if (p.heading.len > 0) try out.print(arena, "Section: {s}\n", .{p.heading});
-        var end = @min(p.text.len, each);
-        while (end > 0 and end < p.text.len and (p.text[end] & 0xC0) == 0x80) end -= 1;
-        try out.appendSlice(arena, p.text[0..end]);
+        try out.appendSlice(arena, within(p.text, each));
         try out.appendSlice(arena, "\n\n");
     }
     try out.print(arena, "Question: {s}\n", .{question});
@@ -1101,4 +1228,17 @@ test "question lists are told from questions, and forums from other sources" {
     try testing.expect(!isListPage("Highest Voted Questions in Parliament"));
     try testing.expect(isForum("christianity-stackexchange-com-en-all"));
     try testing.expect(!isForum("catholic-pdf"));
+}
+
+test "a citation after the full stop stays with its sentence, and wrong numbers or a lost 'not' are not supported" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const text = "Jurors may acquit. [1] Judges decide the law. [2]";
+    const parts = try sentences(a, text);
+    try std.testing.expectEqual(@as(usize, 2), parts.len);
+    try std.testing.expectEqualStrings("Jurors may acquit. [1]", text[parts[0].start..parts[0].end]);
+    const passage = "A tenant may not be evicted without 30 days written notice from the landlord.";
+    const got = try claims(a, "A tenant may be evicted without 90 days written notice from the landlord [1]. A tenant may not be evicted without 30 days written notice [1]. A tenant may be evicted without 30 days written notice from the landlord [1].", &.{passage}, &.{""});
+    try std.testing.expect(!got[0].supported and got[1].supported and !got[2].supported);
 }

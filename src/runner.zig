@@ -159,6 +159,11 @@ pub fn runImport(
     const job = state.startJob(source, kind, now()) catch return error.StateUnavailable;
 
     var js: JobSink = .{ .pipe = pipe, .state = state, .job = job, .control = control, .arena = arena };
+    // The new job carries the position it starts from, so a run that stops before its first checkpoint loses none.
+    if (resume_from) |from| {
+        js.last_checkpoint = from;
+        state.saveCheckpoint(job, from, 0, 0, null) catch return error.StateUnavailable;
+    }
 
     var final: state_sqlite.JobState = .completed;
     var failure: ?[]const u8 = null;

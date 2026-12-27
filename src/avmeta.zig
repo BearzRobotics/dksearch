@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const htmltext = @import("htmltext.zig");
 
 pub const Kind = enum { audio, video };
 
@@ -79,8 +80,10 @@ pub const Info = struct {
 };
 
 const max_value_bytes = 4096;
+/// The words of a whole song or a long track, which are the text to be searched.
+const max_lyrics_bytes = 256 * 1024;
 
-fn tagString(arena: Allocator, obj: std.json.ObjectMap, names: []const []const u8) Allocator.Error!?[]const u8 {
+fn tagString(arena: Allocator, obj: std.json.ObjectMap, names: []const []const u8, max_bytes: usize) Allocator.Error!?[]const u8 {
     // Tag names are case-insensitive and differ between formats (TITLE, Title, title).
     var it = obj.iterator();
     while (it.next()) |e| {
@@ -88,7 +91,7 @@ fn tagString(arena: Allocator, obj: std.json.ObjectMap, names: []const []const u
             if (e.value_ptr.* != .string) continue;
             const t = std.mem.trim(u8, e.value_ptr.string, " \t\r\n\x00");
             if (t.len == 0 or !std.unicode.utf8ValidateSlice(t)) continue;
-            return try arena.dupe(u8, t[0..@min(t.len, max_value_bytes)]);
+            return try arena.dupe(u8, htmltext.utf8Prefix(t, max_bytes));
         };
     }
     return null;
@@ -127,7 +130,7 @@ pub fn parseProbe(arena: Allocator, json: []const u8) (Allocator.Error || error{
         for (streams.array.items) |s| {
             if (s != .object) continue;
             const kind = if (s.object.get("codec_type")) |k| (if (k == .string) k.string else "") else "";
-            const codec: ?[]const u8 = if (s.object.get("codec_name")) |c| (if (c == .string) try arena.dupe(u8, c.string[0..@min(c.string.len, 32)]) else null) else null;
+            const codec: ?[]const u8 = if (s.object.get("codec_name")) |c| (if (c == .string) try arena.dupe(u8, htmltext.utf8Prefix(c.string, 32)) else null) else null;
             if (std.mem.eql(u8, kind, "audio") and info.audio_codec == null) info.audio_codec = codec;
             if (std.mem.eql(u8, kind, "video") and info.video_codec == null) {
                 // Cover art in an audio file shows up as a video stream; it has no frame rate worth knowing,
@@ -150,16 +153,16 @@ pub fn parseProbe(arena: Allocator, json: []const u8) (Allocator.Error || error{
 }
 
 fn readTags(arena: Allocator, info: *Info, tags: std.json.ObjectMap) Allocator.Error!void {
-    if (info.title == null) info.title = try tagString(arena, tags, &.{"title"});
-    if (info.artist == null) info.artist = try tagString(arena, tags, &.{ "artist", "author", "performer" });
-    if (info.album == null) info.album = try tagString(arena, tags, &.{"album"});
-    if (info.album_artist == null) info.album_artist = try tagString(arena, tags, &.{ "album_artist", "albumartist" });
-    if (info.genre == null) info.genre = try tagString(arena, tags, &.{"genre"});
-    if (info.composer == null) info.composer = try tagString(arena, tags, &.{"composer"});
-    if (info.comment == null) info.comment = try tagString(arena, tags, &.{ "comment", "description" });
-    if (info.date == null) info.date = try tagString(arena, tags, &.{ "date", "year", "creation_time" });
-    if (info.track == null) info.track = try tagString(arena, tags, &.{"track"});
-    if (info.lyrics == null) info.lyrics = try tagString(arena, tags, &.{ "lyrics", "unsyncedlyrics", "lyrics-eng" });
+    if (info.title == null) info.title = try tagString(arena, tags, &.{"title"}, max_value_bytes);
+    if (info.artist == null) info.artist = try tagString(arena, tags, &.{ "artist", "author", "performer" }, max_value_bytes);
+    if (info.album == null) info.album = try tagString(arena, tags, &.{"album"}, max_value_bytes);
+    if (info.album_artist == null) info.album_artist = try tagString(arena, tags, &.{ "album_artist", "albumartist" }, max_value_bytes);
+    if (info.genre == null) info.genre = try tagString(arena, tags, &.{"genre"}, max_value_bytes);
+    if (info.composer == null) info.composer = try tagString(arena, tags, &.{"composer"}, max_value_bytes);
+    if (info.comment == null) info.comment = try tagString(arena, tags, &.{ "comment", "description" }, max_value_bytes);
+    if (info.date == null) info.date = try tagString(arena, tags, &.{ "date", "year", "creation_time" }, max_value_bytes);
+    if (info.track == null) info.track = try tagString(arena, tags, &.{"track"}, max_value_bytes);
+    if (info.lyrics == null) info.lyrics = try tagString(arena, tags, &.{ "lyrics", "unsyncedlyrics", "lyrics-eng" }, max_lyrics_bytes);
 }
 
 /// Unix time of the start of the year in a `date` tag (`1975`, `1975-03-01`, `1975-03-01T10:00:00Z`), or null.
@@ -360,4 +363,18 @@ test "odd sidecar input never crashes" {
     for ([_][]const u8{ "", "\n\n\n", "<", "{", "[", "[00:01", "-->", "<<<<>>>>", "{\\", "\xff\xfe" }) |s| {
         for ([_][]const u8{ "srt", "vtt", "lrc" }) |e| _ = try sidecarText(a, s, e);
     }
+}
+
+test "long tags are cut between characters, and lyrics have more room" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var long: std.ArrayList(u8) = .empty;
+    try long.append(a, 'a');
+    for (0..5000) |_| try long.appendSlice(a, "\u{e9}");
+    const json = try std.fmt.allocPrint(a, "{{\"format\":{{\"tags\":{{\"title\":\"{s}\",\"lyrics\":\"{s}\"}}}}}}", .{ long.items, long.items });
+    const info = try parseProbe(a, json);
+    try testing.expectEqual(@as(usize, max_value_bytes - 1), info.title.?.len);
+    try testing.expect(std.unicode.utf8ValidateSlice(info.title.?));
+    try testing.expectEqualStrings(long.items, info.lyrics.?);
 }

@@ -1049,16 +1049,7 @@ fn readImageImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, s
             const hex = std.fmt.allocPrint(arena, "{s}", .{dk_image.toHex(h)}) catch return .out_of_memory;
             extras.append(arena, .{ .key = "phash", .value = hex }) catch return .out_of_memory;
         } else |_| {}
-        if (dk_exif.read(bytes)) |x| {
-            appendLine(arena, &text, "Description", x.description) catch return .out_of_memory;
-            appendLine(arena, &text, "Camera", x.model) catch return .out_of_memory;
-            appendLine(arena, &text, "Make", x.make) catch return .out_of_memory;
-            appendLine(arena, &text, "Lens", x.lens) catch return .out_of_memory;
-            appendLine(arena, &text, "Artist", x.artist) catch return .out_of_memory;
-            appendLine(arena, &text, "Copyright", x.copyright) catch return .out_of_memory;
-            appendLine(arena, &text, "Software", x.software) catch return .out_of_memory;
-            appendLine(arena, &text, "Taken", x.taken) catch return .out_of_memory;
-        }
+        if (dk_exif.read(bytes)) |x| appendExif(arena, &text, x) catch return .out_of_memory;
     }
     extras.appendSlice(arena, fileSizeExtra(arena, st.size) catch return .out_of_memory) catch return .out_of_memory;
     const url = fileUrl(arena, base_abs, rel) catch return .out_of_memory;
@@ -1085,6 +1076,23 @@ fn fileSizeExtra(arena: Allocator, size: u64) Allocator.Error![]const doc.Extra 
 fn appendLine(arena: Allocator, text: *std.ArrayList(u8), label: []const u8, value: ?[]const u8) Allocator.Error!void {
     const v = value orelse return;
     try text.print(arena, "{s}: {s}\n", .{ label, v });
+}
+
+/// What a photograph says about itself, a line each; strings that are not UTF-8 are converted.
+fn appendExif(arena: Allocator, text: *std.ArrayList(u8), x: dk_exif.Exif) Allocator.Error!void {
+    const lines = [_]struct { []const u8, ?[]const u8 }{
+        .{ "Description", x.description }, .{ "Camera", x.model },        .{ "Make", x.make },         .{ "Lens", x.lens },
+        .{ "Artist", x.artist },           .{ "Copyright", x.copyright }, .{ "Software", x.software }, .{ "Taken", x.taken },
+    };
+    for (lines) |l| if (l[1]) |v| try appendLine(arena, text, l[0], try dk_exif.toUtf8(arena, v));
+}
+
+test "EXIF strings that are not UTF-8 do not make the picture's text invalid" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    try appendExif(arena.allocator(), &text, .{ .artist = "Ren\xe9", .copyright = "\xa9 Ren\xe9" });
+    try std.testing.expectEqualStrings("Artist: Ren\u{e9}\nCopyright: \u{a9} Ren\u{e9}\n", text.items);
 }
 
 fn readMediaImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, st: Io.File.Stat, base_abs: []const u8, rel: []const u8, fmt: avmeta.Format) FilesConnector.Read {
@@ -1170,7 +1178,7 @@ fn mediaExtras(arena: Allocator, extras: *std.ArrayList(doc.Extra), info: avmeta
         .{ "video_codec", info.video_codec },
     };
     for (strings) |kv| if (kv[1]) |v| if (v.len <= 256) try extras.append(arena, .{ .key = kv[0], .value = v });
-    if (info.date) |d| if (d.len >= 4) try extras.append(arena, .{ .key = "year", .value = d[0..4] });
+    if (info.date) |d| if (d.len >= 4) try extras.append(arena, .{ .key = "year", .value = htmltext.utf8Prefix(d, 4) });
     if (info.duration_seconds) |d| try extras.append(arena, .{ .key = "duration_seconds", .value = try std.fmt.allocPrint(arena, "{d}", .{d}) });
     if (info.bit_rate_kbps) |b| try extras.append(arena, .{ .key = "bitrate_kbps", .value = try std.fmt.allocPrint(arena, "{d}", .{b}) });
     if (info.width != null and info.height != null) try extras.append(arena, .{ .key = "resolution", .value = try std.fmt.allocPrint(arena, "{d}x{d}", .{ info.width.?, info.height.? }) });
@@ -1383,7 +1391,7 @@ pub fn parsePdfInfo(arena: Allocator, out: []const u8, text: []const u8) Allocat
         const key = line[0..colon];
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t\r");
         if (value.len == 0 or !std.unicode.utf8ValidateSlice(value)) continue;
-        const v = try arena.dupe(u8, value[0..@min(value.len, 1000)]);
+        const v = try arena.dupe(u8, htmltext.utf8Prefix(value, 1000));
         if (std.mem.eql(u8, key, "Title")) info.title = v else if (std.mem.eql(u8, key, "Author")) info.author = v else if (std.mem.eql(u8, key, "Subject")) info.subject = v else if (std.mem.eql(u8, key, "Keywords")) {
             var kw: std.ArrayList([]const u8) = .empty;
             var it = std.mem.tokenizeAny(u8, v, ",;");
@@ -2286,6 +2294,17 @@ test "pdfinfo output becomes document properties" {
     try testing.expectEqualStrings("Imaginary PDF 2", info.custom[0].value);
     const none = try parsePdfInfo(a, "Pages: 2\nTitle:\n", "body");
     try testing.expect(none.title == null and none.keywords.len == 0);
+}
+
+test "a long pdfinfo value is cut between characters" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const e: [600][2]u8 = @splat("\u{e9}".*);
+    const out = try std.fmt.allocPrint(a, "Title: a{s}\n", .{std.mem.asBytes(&e)});
+    const info = try parsePdfInfo(a, out, "body");
+    try testing.expectEqual(@as(usize, 999), info.title.?.len);
+    try testing.expect(std.unicode.utf8ValidateSlice(info.title.?));
 }
 
 test "an empty folder says nothing about what is gone; a NUL byte does not lose a Markdown book" {

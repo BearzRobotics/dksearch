@@ -114,6 +114,7 @@ fn tick(gpa: Allocator, io: Io, manager: *jobs.Manager, state_path: [:0]const u8
         const j = (state.lastJob(arena, s.name) catch continue) orelse continue;
         last.append(arena, .{ .source = s.name, .started_at = j.started_at, .resume_now = j.state == .interrupted }) catch return;
     }
+    manager.retryQueued();
     startDue(io, manager, sources, last.items, changed.items, log);
 }
 

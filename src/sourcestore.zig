@@ -17,6 +17,8 @@ pub const Store = struct {
     gpa: Allocator,
     io: Io,
     mutex: Io.Mutex = .init,
+    /// Held around every read, change and write of the configuration file.
+    edit_mutex: Io.Mutex = .init,
     current: []const config.Source,
     /// Every configuration that was ever current and was loaded through
     /// `replace` (the first one belongs to the caller of `init`).
@@ -54,6 +56,16 @@ pub const Store = struct {
         self.current = boxed.sources;
     }
 };
+
+/// After a source's documents are removed, what its crawl kept about each page must go too: otherwise the next run is
+/// told "not changed" and the documents never come back.
+pub fn forgetValidators(io: std.Io, sources: []const config.Source, name: []const u8) void {
+    for (sources) |s| {
+        if (!std.mem.eql(u8, s.name, name)) continue;
+        const path = s.optionString("validators_file") orelse return;
+        std.Io.Dir.cwd().deleteFile(io, path) catch {};
+    }
+}
 
 const testing = std.testing;
 

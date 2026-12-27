@@ -304,7 +304,7 @@ pub const Searcher = struct {
         doc_freq: ?*const fn (ptr: *anyopaque, arena: Allocator, words: []const []const u8) Error![]const u32 = null,
         words: ?*const fn (ptr: *anyopaque, arena: Allocator, word: []const u8, kind: WordKind, limit: u32) Error![]const []const u8 = null,
         /// The tags documents carry, most used first, without those that only describe a picture. Optional.
-        tags: ?*const fn (ptr: *anyopaque, arena: Allocator, limit: u32) Error![]const []const u8 = null,
+        tags: ?*const fn (ptr: *anyopaque, arena: Allocator, limit: u32, scope: ?[]const []const u8, safe: bool) Error![]const []const u8 = null,
         export_page: ?*const fn (ptr: *anyopaque, arena: Allocator, connector: []const u8, after: i64, limit: u32) Error![]const ExportRow = null,
     };
 
@@ -328,9 +328,9 @@ pub const Searcher = struct {
     }
 
     /// See `VTable.tags`; empty if the index cannot say.
-    pub fn tags(self: Searcher, arena: Allocator, limit: u32) Error![]const []const u8 {
+    pub fn tags(self: Searcher, arena: Allocator, limit: u32, scope: ?[]const []const u8, safe: bool) Error![]const []const u8 {
         const f = self.vtable.tags orelse return &.{};
-        return f(self.ptr, arena, limit);
+        return f(self.ptr, arena, limit, scope, safe);
     }
 
     /// Documents per source (empty if the index cannot say).

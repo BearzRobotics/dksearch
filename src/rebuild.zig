@@ -48,6 +48,8 @@ pub fn rebuildWith(gpa: Allocator, index: indexer.Indexer, content: storage.Cont
         total: u64,
         /// First fatal (non-per-record) error; iteration stops when set.
         fatal: ?Error = null,
+        /// Records left out of the new index.
+        left_out: std.ArrayList(doc.Id) = .empty,
 
         fn visit(ptr: *anyopaque, rec: storage.Record) storage.Error!void {
             const self: *@This() = @ptrCast(@alignCast(ptr));
@@ -61,6 +63,7 @@ pub fn rebuildWith(gpa: Allocator, index: indexer.Indexer, content: storage.Cont
             const text = self.content.get(self.gpa, rec.id) catch |e| switch (e) {
                 error.NotFound => {
                     self.stats.unrecoverable += 1;
+                    self.left_out.append(self.gpa, rec.id) catch return error.OutOfMemory;
                     return;
                 },
                 error.OutOfMemory => {
@@ -69,6 +72,7 @@ pub fn rebuildWith(gpa: Allocator, index: indexer.Indexer, content: storage.Cont
                 },
                 error.Corrupt, error.Io, error.NoSpace => {
                     self.stats.failed += 1;
+                    self.left_out.append(self.gpa, rec.id) catch return error.OutOfMemory;
                     return;
                 },
             };
@@ -85,8 +89,16 @@ pub fn rebuildWith(gpa: Allocator, index: indexer.Indexer, content: storage.Cont
     };
 
     var ctx: Ctx = .{ .gpa = gpa, .index = index, .content = content, .control = control, .total = total };
+    defer ctx.left_out.deinit(gpa);
     docs.forEach(.{ .ptr = &ctx, .visit = Ctx.visit }) catch |e| return ctx.fatal orelse e;
     try index.commit();
+    // Their records forget the content they had, so the next import indexes them again instead of calling them
+    // unchanged.
+    for (ctx.left_out.items) |id| {
+        var rec = (try docs.find(id)) orelse continue;
+        rec.content_hash = null;
+        try docs.upsert(rec);
+    }
     return ctx.stats;
 }
 
@@ -153,6 +165,10 @@ test "rebuild reports records whose text was not retained and is re-runnable" {
     const first = try rebuild(testing.allocator, idx.indexer(), content.store(), docs.store());
     try testing.expectEqual(@as(u64, 1), first.reindexed);
     try testing.expectEqual(@as(u64, 1), first.unrecoverable);
+    // The next import must add it again, not call it unchanged.
+    try testing.expectEqual(@as(u64, 1), try idx.count());
+    try no_keep.submit(.{ .connector = "c", .source_id = "gone", .text = "unretained words" });
+    try testing.expectEqual(@as(u64, 2), try idx.count());
     const second = try rebuild(testing.allocator, idx.indexer(), content.store(), docs.store());
     try testing.expectEqual(first.reindexed, second.reindexed);
     try testing.expectEqual(@as(u64, 1), try idx.count());

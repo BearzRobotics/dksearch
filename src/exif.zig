@@ -12,9 +12,11 @@
 //!
 //! Every offset and length is checked against the data before use, the number
 //! of directory entries read is capped, strings are capped, and nothing is
-//! allocated except by the caller.
+//! allocated except by the caller. Strings are the file's bytes, which need not
+//! be UTF-8: pass them through `toUtf8` before storing them.
 
 const std = @import("std");
+const htmltext = @import("htmltext.zig");
 
 pub const Exif = struct {
     description: ?[]const u8 = null,
@@ -192,11 +194,38 @@ fn entryCount(t: Tiff, ifd: usize) ?usize {
 /// An ASCII value, cut at its first NUL, trimmed and capped.
 fn ascii(t: Tiff, e: Entry) ?[]const u8 {
     if (e.kind != 2 and e.kind != 7) return null;
-    const len = @min(e.count, max_string);
-    var s = t.data[e.value_at..][0..len];
+    var s = t.data[e.value_at..][0..e.count];
     if (std.mem.indexOfScalar(u8, s, 0)) |z| s = s[0..z];
+    s = htmltext.utf8Prefix(s, max_string);
     s = std.mem.trim(u8, s, " \t\r\n");
     return if (s.len == 0) null else s;
+}
+
+/// `s` as UTF-8. A string that is UTF-8 up to a character cut short at its end loses that character; anything else
+/// that is not UTF-8 is read as Latin-1, its control bytes (0x80 to 0x9F) left out.
+pub fn toUtf8(arena: std.mem.Allocator, s: []const u8) std.mem.Allocator.Error![]const u8 {
+    if (std.unicode.utf8ValidateSlice(s)) return s;
+    var back: usize = 1;
+    while (back <= @min(3, s.len)) : (back += 1) {
+        const c = s[s.len - back];
+        if ((c & 0xC0) == 0x80) continue;
+        const need = std.unicode.utf8ByteSequenceLength(c) catch break;
+        const head = s[0 .. s.len - back];
+        // Only when the rest shows it is UTF-8: a lone accented letter at the end of Latin-1 text looks the same.
+        if (need > back and std.unicode.utf8ValidateSlice(head)) {
+            for (head) |b| if (b >= 0x80) return head;
+        }
+        break;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |b| {
+        if (b < 0x80) {
+            try out.append(arena, b);
+        } else if (b >= 0xA0) {
+            try out.appendSlice(arena, &.{ 0xC0 | (b >> 6), 0x80 | (b & 0x3F) });
+        }
+    }
+    return out.items;
 }
 
 fn rational(t: Tiff, at: usize) ?f64 {
@@ -361,4 +390,24 @@ test "damaged EXIF never crashes the reader" {
         _ = parseTiff(&noise);
         _ = parseTiff(noise[0..rnd.uintLessThan(usize, 256)]);
     }
+}
+
+test "strings that are not UTF-8 are read as Latin-1, and a character cut short is dropped" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("Ren\u{e9} \u{a9} 2024", try toUtf8(a, "Ren\xe9 \xa9 2024"));
+    try testing.expectEqualStrings("Ren\u{e9}", try toUtf8(a, "Ren\xe9"));
+    try testing.expectEqualStrings("Ren\u{e9} Jos", try toUtf8(a, "Ren\u{e9} Jos\xc3"));
+    try testing.expectEqualStrings("ab", try toUtf8(a, "a\x93b"));
+    try testing.expectEqualStrings("\u{65e5}", try toUtf8(a, "\u{65e5}"));
+    // The reader's own cap does not split a character: "a" and 200 two-byte letters.
+    var value: [401]u8 = undefined;
+    value[0] = 'a';
+    for (0..200) |k| @memcpy(value[1 + 2 * k ..][0..2], "\u{e9}");
+    const tiff = "II\x2a\x00\x08\x00\x00\x00" ++ "\x01\x00" ++ "\x3b\x01\x02\x00\x91\x01\x00\x00\x1a\x00\x00\x00" ++ "\x00\x00\x00\x00";
+    const whole = try std.mem.concat(a, u8, &.{ tiff, &value });
+    const artist = parseTiff(whole).?.artist.?;
+    try testing.expectEqual(@as(usize, 255), artist.len);
+    try testing.expect(std.unicode.utf8ValidateSlice(artist));
 }

@@ -230,7 +230,13 @@ pub const Store = struct {
     pub fn open(path: [:0]const u8) !Store {
         const db = try sqlite.open(path);
         errdefer _ = sqlite.c.sqlite3_close(db);
+        _ = sqlite.c.sqlite3_busy_timeout(db, 60_000); // a serving process may be reading the whole file
         try sqlite.execSql(db, schema);
+        // The content each vector was made from (added later; null in older rows).
+        const col = sqlite.Stmt.prepare(db, "SELECT 1 FROM pragma_table_info('vectors') WHERE name = 'src'") catch return error.Sqlite;
+        const have = col.step() catch false;
+        col.deinit();
+        if (!have) try sqlite.execSql(db, "ALTER TABLE vectors ADD COLUMN src BLOB;");
         return .{ .db = db };
     }
 
@@ -260,6 +266,54 @@ pub const Store = struct {
         st.blob(1, &id) catch return false;
         st.text(2, model) catch return false;
         return st.step() catch false;
+    }
+
+    /// Whether the vector there is still is of `src`, the document's content now. One made before that was recorded
+    /// is taken as current and marked, so that the next change is seen.
+    pub fn current(self: *Store, id: doc.Id, model: []const u8, src: ?doc.ContentHash) bool {
+        const want = src orelse return self.has(id, model);
+        {
+            const st = sqlite.Stmt.prepare(self.db, "SELECT src FROM vectors WHERE id = ?1 AND model = ?2") catch return false;
+            defer st.deinit();
+            st.blob(1, &id) catch return false;
+            st.text(2, model) catch return false;
+            if (!(st.step() catch return false)) return false;
+            if (st.colBlob(0)) |got| return std.mem.eql(u8, got, &want);
+        }
+        self.mark(id, model, want);
+        return true;
+    }
+
+    /// Records what the vector of `id` was made from.
+    pub fn mark(self: *Store, id: doc.Id, model: []const u8, src: doc.ContentHash) void {
+        const st = sqlite.Stmt.prepare(self.db, "UPDATE vectors SET src = ?3 WHERE id = ?1 AND model = ?2") catch return;
+        defer st.deinit();
+        st.blob(1, &id) catch return;
+        st.text(2, model) catch return;
+        st.blob(3, &src) catch return;
+        _ = st.step() catch return;
+    }
+
+    /// Deletes the vectors of documents that are not in `keep`. Returns how many documents lost theirs.
+    pub fn prune(self: *Store, arena: Allocator, keep: *const std.AutoHashMapUnmanaged(doc.Id, void)) !u64 {
+        var gone: std.ArrayList(doc.Id) = .empty;
+        {
+            const st = try sqlite.Stmt.prepare(self.db, "SELECT DISTINCT id FROM vectors");
+            defer st.deinit();
+            while (try st.step()) {
+                const bytes = st.colBlob(0) orelse continue;
+                if (bytes.len != @sizeOf(doc.Id)) continue;
+                const id = bytes[0..@sizeOf(doc.Id)].*;
+                if (!keep.contains(id)) try gone.append(arena, id);
+            }
+        }
+        for (gone.items) |id| {
+            const st = try sqlite.Stmt.prepare(self.db, "DELETE FROM vectors WHERE id = ?1");
+            defer st.deinit();
+            try st.blob(1, &id);
+            _ = try st.step();
+        }
+        return gone.items.len;
     }
 
     /// The vector of `id` made by `model` (copied into `arena`), or null.

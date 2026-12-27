@@ -8,12 +8,13 @@
 //! close a tag of the page it sits in. Links and image addresses go through an
 //! optional hook so a caller can rewrite or refuse them.
 //!
-//! The scanner is linear: it never rescans input, so hostile markup cannot
-//! make it slow.
+//! The scanner is linear: each search that can fail to the end of the input is
+//! made a limited number of times, so hostile markup cannot make it slow.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const htmltext = @import("htmltext.zig");
 
 pub const UrlKind = enum { link, image };
 
@@ -61,9 +62,14 @@ const Tag = struct {
     end: usize,
 };
 
+/// The searches for the end of a long tag that have failed.
+const Budget = struct { long_failures: u32 = 0 };
+/// Searches past the window that found no `>` outside quotes (each costs the rest of the input); after them, none.
+const max_long_failures = 4;
+
 /// A tag starting at `i` (the `<`), or null if the text there is not a tag. The `>` is found
 /// outside quoted attribute values.
-fn tagAt(s: []const u8, i: usize) ?Tag {
+fn tagAt(s: []const u8, i: usize, budget: *Budget) ?Tag {
     var j = i + 1;
     var closing = false;
     if (j < s.len and s[j] == '/') {
@@ -77,18 +83,28 @@ fn tagAt(s: []const u8, i: usize) ?Tag {
     const attrs_start = j;
     const limit = @min(s.len, i + 16 * 1024);
     var quote: u8 = 0;
-    while (j < limit) : (j += 1) {
-        const c = s[j];
-        if (quote != 0) {
-            if (c == quote) quote = 0;
+    const gt: usize = quotedEnd(s[0..limit], j, &quote) orelse past: {
+        // Longer than the window: only a real element is followed further (an inline picture).
+        if (limit == s.len or budget.long_failures >= max_long_failures or !htmltext.mayBeLongTag(name, s[attrs_start])) return null;
+        break :past quotedEnd(s, limit, &quote) orelse {
+            budget.long_failures += 1;
+            return null;
+        };
+    };
+    const attrs = s[attrs_start..gt];
+    return .{ .name = name, .closing = closing, .self_closing = attrs.len > 0 and attrs[attrs.len - 1] == '/', .attrs = attrs, .end = gt + 1 };
+}
+
+/// The first `>` outside quotes from `from`; `quote` carries the open quote across calls.
+fn quotedEnd(s: []const u8, from: usize, quote: *u8) ?usize {
+    for (s[from..], from..) |c, j| {
+        if (quote.* != 0) {
+            if (c == quote.*) quote.* = 0;
         } else if (c == '"' or c == '\'') {
-            quote = c;
-        } else if (c == '>') {
-            const attrs = s[attrs_start..j];
-            return .{ .name = name, .closing = closing, .self_closing = attrs.len > 0 and attrs[attrs.len - 1] == '/', .attrs = attrs, .end = j + 1 };
-        }
+            quote.* = c;
+        } else if (c == '>') return j;
     }
-    return null; // never closed within reason: it is text
+    return null;
 }
 
 const Attr = struct { name: []const u8, value: []const u8 };
@@ -281,6 +297,9 @@ pub fn sanitize(arena: Allocator, html: []const u8, w: *Io.Writer, options: Opti
     var written: usize = 0;
     var i: usize = 0;
     var text_from: usize = 0;
+    var budget: Budget = .{};
+    // A dropped tag whose end tag is missing is searched for only once: after that it is just a tag.
+    var missing_end: [dropped_with_content.len]bool = @splat(false);
     // Text is copied in runs; `flushText` handles the runs, escaping what must be escaped.
     const Flush = struct {
         fn run(wr: *Io.Writer, s_full: []const u8, written_ptr: *usize, limit: usize) Io.Writer.Error!void {
@@ -354,7 +373,7 @@ pub fn sanitize(arena: Allocator, html: []const u8, w: *Io.Writer, options: Opti
             text_from = i;
             continue;
         }
-        const tag = tagAt(html, lt) orelse {
+        const tag = tagAt(html, lt, &budget) orelse {
             // A stray "<": text (it is escaped when flushed).
             i = lt + 1;
             continue;
@@ -363,12 +382,16 @@ pub fn sanitize(arena: Allocator, html: []const u8, w: *Io.Writer, options: Opti
         i = tag.end;
         text_from = tag.end;
 
-        if (!tag.closing and inList(tag.name, &dropped_with_content)) {
+        const dropped: ?usize = for (dropped_with_content, 0..) |n, k| {
+            if (std.ascii.eqlIgnoreCase(tag.name, n)) break k;
+        } else null;
+        if (dropped != null and !tag.closing) {
             // Skip to the end tag of the same name (once; a missing end tag only drops the tag).
-            if (!tag.self_closing) {
+            const k = dropped.?;
+            if (!tag.self_closing and !missing_end[k]) {
                 var search_from = tag.end;
                 while (std.mem.indexOfScalarPos(u8, html, search_from, '<')) |p| {
-                    if (tagAt(html, p)) |et| {
+                    if (tagAt(html, p, &budget)) |et| {
                         if (et.closing and std.ascii.eqlIgnoreCase(et.name, tag.name)) {
                             i = et.end;
                             text_from = et.end;
@@ -376,7 +399,7 @@ pub fn sanitize(arena: Allocator, html: []const u8, w: *Io.Writer, options: Opti
                         }
                         search_from = et.end;
                     } else search_from = p + 1;
-                }
+                } else missing_end[k] = true;
             }
             continue;
         }
@@ -562,4 +585,28 @@ test "random markup never crashes and never leaves a script behind" {
             try testing.expect(std.mem.indexOf(u8, lower, bad) == null);
         }
     }
+}
+
+test "a tag longer than the window is still a tag: an inline picture is kept or dropped, never shown as text" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data: [40_000]u8 = @splat('Q');
+    const img = try std.fmt.allocPrint(a, "<img src=\"data:image/png;base64,{s}\">", .{data});
+    try testing.expectEqualStrings(img, try sanitizeAlloc(a, img, .{}));
+    const div = try std.fmt.allocPrint(a, "<div data-x=\"{s}\">t</div>", .{data});
+    try testing.expectEqualStrings("<div>t</div>", try sanitizeAlloc(a, div, .{}));
+    var open: std.ArrayList(u8) = .empty;
+    for (0..20_000) |_| try open.appendSlice(a, "<a \"x ");
+    _ = try sanitizeAlloc(a, open.items, .{});
+}
+
+test "many unclosed elements whose content is dropped stay linear" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var src: std.ArrayList(u8) = .empty;
+    for (0..30_000) |_| try src.appendSlice(a, "<svg><title><select>x");
+    const out = try sanitizeAlloc(a, src.items, .{});
+    try testing.expectEqual(@as(usize, 30_000), out.len);
 }

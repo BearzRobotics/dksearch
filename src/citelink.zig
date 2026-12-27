@@ -183,7 +183,7 @@ fn write(arena: Allocator, w: *std.Io.Writer, html: []const u8, within: Within) 
         }
         if (skip == 0 and boundary and std.mem.startsWith(u8, html[i..], "\u{a7}")) {
             const stop = std.mem.indexOfScalarPos(u8, html, i, '<') orelse html.len;
-            if (try short(arena, html[i..stop], last)) |found| {
+            if (try short(arena, html[i..stop], if (otherNumbering(html[0..i])) .{} else last)) |found| {
                 try w.writeAll(html[copied..i]);
                 try anchor(w, found.cite, html[i .. i + found.len]);
                 i += found.len;
@@ -215,6 +215,14 @@ fn lastCode(phrase: []const u8) Within {
     if (std.mem.startsWith(u8, phrase, "mcl ")) return .{ .michigan = true };
     const at_code = std.mem.indexOf(u8, phrase, " u s c ") orelse return .{};
     return .{ .usc_title = phrase[0..at_code] };
+}
+
+/// Whether what stands just before a section sign says it numbers something else than the code last cited: "U.S.
+/// Const. art. I, \u{a7} 8", "Act \u{a7} 5", "C.F.R. \u{a7} 2".
+fn otherNumbering(before: []const u8) bool {
+    const near = before[before.len -| 40..];
+    for ([_][]const u8{ "art.", "Art.", "Const", "Act", "Pub. L.", "C.F.R.", "CFR", "amend." }) |word| if (std.mem.indexOf(u8, near, word) != null) return true;
+    return false;
 }
 
 /// `\u{a7} 106` after a full citation is a section of the same code. `\u{a7} 5 of the Act` is some other numbering.

@@ -259,6 +259,8 @@ pub const Options = struct {
     user_agent: []const u8 = "dksearch-legal-download/0.1",
     /// Only for tests against a local server.
     allow_http: bool = false,
+    /// A server silent for this long is given up on; what arrived is kept for resuming.
+    stall_seconds: u32 = 120,
 };
 
 fn schemeOk(url: []const u8, options: Options) bool {
@@ -323,8 +325,46 @@ const redirects: http.Client.Request.RedirectBehavior = @fromBackingInt(3);
 
 pub const Outcome = enum { fetched, resumed, already_here };
 
+const Task = union(enum) {
+    done: Error!Outcome,
+    watch: kiwix.Error,
+};
+
 /// Fetches one item into `dir`. See the module comment for what "already here" means.
 pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const u8, control: *connector.Control, options: Options) Error!Outcome {
+    var activity: kiwix.Activity = .{};
+    activity.last_ns.store(kiwix.nowNs(io), .monotonic);
+    var buffer: [2]Task = undefined;
+    var select: Io.Select(Task) = .init(io, &buffer);
+    select.concurrent(.done, transfer1, .{ gpa, io, arena, item, dir, control, options, &activity }) catch return error.Network;
+    select.concurrent(.watch, kiwix.watchTask, .{ io, control, &activity, options.stall_seconds }) catch {
+        select.cancelDiscard();
+        return error.Network;
+    };
+    const first = select.await() catch {
+        select.cancelDiscard();
+        return error.Cancelled;
+    };
+    select.cancelDiscard();
+    return switch (first) {
+        .done => |r| r,
+        .watch => |e| if (e == error.Cancelled) error.Cancelled else error.Network,
+    };
+}
+
+/// What the server calls this version of a file, for `If-Range`; empty when it says nothing usable.
+fn versionOf(head: http.Client.Response.Head) []const u8 {
+    var modified: []const u8 = "";
+    var it = head.iterateHeaders();
+    while (it.next()) |h| {
+        if (h.value.len > 200) continue;
+        if (std.ascii.eqlIgnoreCase(h.name, "etag") and !std.mem.startsWith(u8, h.value, "W/")) return h.value;
+        if (std.ascii.eqlIgnoreCase(h.name, "last-modified")) modified = h.value;
+    }
+    return modified;
+}
+
+fn transfer1(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const u8, control: *connector.Control, options: Options, activity: *kiwix.Activity) Error!Outcome {
     if (!have_http) return error.NotAvailable;
     if (!schemeOk(item.url, options)) return error.BadAddress;
     const cwd = Io.Dir.cwd();
@@ -340,7 +380,7 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
 
     if (cwd.statFile(io, final, .{})) |st| {
         // Complete already, if the size is the server's.
-        var request = client.request(.HEAD, uri, .{ .redirect_behavior = redirects, .keep_alive = false, .headers = .{ .user_agent = .{ .override = options.user_agent } } }) catch return error.Network;
+        var request = client.request(.HEAD, uri, .{ .redirect_behavior = redirects, .keep_alive = false, .headers = .{ .user_agent = .{ .override = options.user_agent }, .accept_encoding = .{ .override = "identity" } } }) catch return error.Network;
         defer request.deinit();
         request.sendBodiless() catch return error.Network;
         var moved: [8 * 1024]u8 = undefined;
@@ -352,16 +392,22 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
     var file = cwd.createFile(io, part, .{ .truncate = false, .read = true }) catch return error.Io;
     defer file.close(io);
     var have = file.length(io) catch return error.Io;
-    // A zip is named for its release, so its bytes do not change. Any other file may have been published again under
-    // the same name, and its new end must not be joined to the old beginning.
-    if (have > 0 and !std.mem.endsWith(u8, item.path, ".zip")) {
-        file.setLength(io, 0) catch return error.Io;
-        have = 0;
+    // A file may be published again under the same name, and its new end must not be joined to the old beginning:
+    // only a zip is resumed, and only if the server still has the version the partial file was taken from.
+    const tag_path = try std.fmt.allocPrint(arena, "{s}.tag", .{part});
+    var version: []const u8 = "";
+    if (have > 0) {
+        if (std.mem.endsWith(u8, item.path, ".zip")) version = cwd.readFileAlloc(io, tag_path, arena, .limited(256)) catch "";
+        if (version.len == 0) {
+            file.setLength(io, 0) catch return error.Io;
+            have = 0;
+        }
     }
     var range_buf: [48]u8 = undefined;
-    var extra_buf: [1]http.Header = undefined;
+    var extra_buf: [2]http.Header = undefined;
     const extra: []const http.Header = if (have > 0) blk: {
         extra_buf[0] = .{ .name = "range", .value = std.fmt.bufPrint(&range_buf, "bytes={d}-", .{have}) catch unreachable };
+        extra_buf[1] = .{ .name = "if-range", .value = version };
         break :blk &extra_buf;
     } else &.{};
     var request = client.request(.GET, uri, .{
@@ -388,6 +434,10 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
         file.setLength(io, 0) catch return error.Io;
         have = 0;
     }
+    if (status == 200) {
+        const tag = versionOf(response.head);
+        cwd.writeFile(io, .{ .sub_path = tag_path, .data = tag }) catch {};
+    }
     const total: ?u64 = if (response.head.content_length) |n| have + n else null;
     if (total) |t| if (kiwix.freeBytes(dir)) |free| if (free < (t - have) + kiwix.free_margin) return error.DiskFull;
 
@@ -403,13 +453,16 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
         file.writePositionalAll(io, chunk[0..n], done) catch return error.Io;
         done += n;
         control.setProgress(done, total orelse 0);
+        activity.last_ns.store(kiwix.nowNs(io), .monotonic);
     }
     if (total) |t| if (done != t) return error.Incomplete;
     if (!looksRight(io, file, done, item.path)) {
         cwd.deleteFile(io, part) catch {};
+        cwd.deleteFile(io, tag_path) catch {};
         return error.NotTheFile;
     }
     cwd.rename(part, cwd, final, io) catch return error.Io;
+    cwd.deleteFile(io, tag_path) catch {};
     return if (resumed) .resumed else .fetched;
 }
 
@@ -420,7 +473,9 @@ fn looksRight(io: Io, file: Io.File, size: u64, path: []const u8) bool {
     var bufs = [_][]u8{&head};
     const n = file.readPositional(io, &bufs, 0) catch return false;
     const start = std.mem.trimStart(u8, head[0..n], " \r\n\t");
-    if (std.ascii.startsWithIgnoreCase(start, "<!doctype html") or std.ascii.startsWithIgnoreCase(start, "<html")) return false;
+    // Some state codes are published as web pages; anything else that opens like one is an error page.
+    const is_page = std.ascii.endsWithIgnoreCase(path, ".html") or std.ascii.endsWithIgnoreCase(path, ".htm");
+    if (!is_page and (std.ascii.startsWithIgnoreCase(start, "<!doctype html") or std.ascii.startsWithIgnoreCase(start, "<html"))) return false;
     if (std.mem.endsWith(u8, path, ".pdf")) return std.mem.startsWith(u8, head[0..n], "%PDF-");
     if (!std.mem.endsWith(u8, path, ".zip")) return true;
     var tail: [66 * 1024]u8 = undefined;
@@ -496,7 +551,12 @@ test "a file is fetched, left alone when whole, resumed when partly there, and a
     try testing.expectEqualStrings("<law>0123456789</law>", try tmp.dir.readFileAlloc(testing.io, "sub/a.xml", a, .limited(100)));
     var ub3: [64]u8 = undefined;
     const zip: Item = .{ .url = try a.dupe(u8, srv.url(&ub3, "/r.zip")), .path = "r.zip" };
+    // Without knowing which version the beginning came from, a zip is not resumed either.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "r.zip.part", .data = "XXXXX" });
+    try testing.expectEqual(Outcome.fetched, try fetch(testing.allocator, testing.io, a, zip, dir, &control, options));
+    try tmp.dir.deleteFile(testing.io, "r.zip");
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "r.zip.part", .data = "01234" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "r.zip.part.tag", .data = "\"v1\"" });
     try testing.expectEqual(Outcome.resumed, try fetch(testing.allocator, testing.io, a, zip, dir, &control, options));
     try testing.expectEqualStrings("0123456789PK\x05\x06", try tmp.dir.readFileAlloc(testing.io, "r.zip", a, .limited(100)));
     var ub2: [64]u8 = undefined;

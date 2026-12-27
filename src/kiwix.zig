@@ -499,9 +499,9 @@ fn resolveLocation(arena: Allocator, base: []const u8, location: []const u8) All
     return std.fmt.allocPrint(arena, "{s}/{s}", .{ base[0..host_end], location });
 }
 
-const Activity = struct { last_ns: std.atomic.Value(i64) = .init(0) };
+pub const Activity = struct { last_ns: std.atomic.Value(i64) = .init(0) };
 
-fn nowNs(io: Io) i64 {
+pub fn nowNs(io: Io) i64 {
     return @intCast(Io.Timestamp.now(io, .awake).nanoseconds);
 }
 
@@ -510,7 +510,7 @@ const Task = union(enum) {
     watch: Error,
 };
 
-fn watchTask(io: Io, control: *connector.Control, activity: *Activity, stall_seconds: u32) Error {
+pub fn watchTask(io: Io, control: *connector.Control, activity: *Activity, stall_seconds: u32) Error {
     while (true) {
         io.sleep(.{ .nanoseconds = 500 * std.time.ns_per_ms }, .awake) catch return error.Cancelled;
         if (control.isCancelled()) return error.Cancelled;
@@ -588,6 +588,28 @@ fn attempt(gpa: Allocator, io: Io, arena: Allocator, start_url: []const u8, part
     if (have > meta.size) {
         file.setLength(io, 0) catch return error.Io;
         have = 0;
+    }
+
+    // All of it arrived before, and only the check or the rename was missed: asking again would get "range not
+    // satisfiable" and throw the whole file away.
+    if (have == meta.size and have > 0) {
+        activity.last_ns.store(nowNs(io) + 30 * 60 * std.time.ns_per_s, .monotonic);
+        var whole = std.crypto.hash.sha2.Sha256.init(.{});
+        var pos: u64 = 0;
+        var rbuf: [64 * 1024]u8 = undefined;
+        while (pos < have) {
+            if (control.isCancelled()) return error.Cancelled;
+            var bufs = [_][]u8{rbuf[0..@intCast(@min(rbuf.len, have - pos))]};
+            const n = file.readPositional(io, &bufs, pos) catch return error.Io;
+            if (n == 0) return error.Io;
+            whole.update(rbuf[0..n]);
+            pos += n;
+        }
+        activity.last_ns.store(nowNs(io), .monotonic);
+        var digest: [32]u8 = undefined;
+        whole.final(&digest);
+        if (std.mem.eql(u8, &digest, &meta.sha256)) return have;
+        return error.Checksum;
     }
 
     var client: http.Client = .{ .allocator = gpa, .io = io };

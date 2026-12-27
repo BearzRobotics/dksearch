@@ -9,6 +9,8 @@ const answer = @import("answer.zig");
 pub const dir_name = "chats";
 /// The oldest conversation is removed when a new one would be one too many.
 pub const max_chats = 200;
+/// The owner's own: research is kept for much longer before the oldest makes room.
+pub const max_owner_chats = 2000;
 /// Turns kept in one conversation; the oldest go first.
 pub const max_turns = 100;
 pub const max_title_bytes = 80;

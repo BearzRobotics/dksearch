@@ -30,6 +30,8 @@ pub const Result = struct {
     made: u64 = 0,
     skipped: u64 = 0,
     failed: ?embed.Error = null,
+    /// A vector could not be saved (disk full, or the file kept busy).
+    unwritten: bool = false,
     cancelled: bool = false,
 };
 
@@ -39,6 +41,9 @@ const Work = struct {
     ids: std.ArrayList(doc.Id) = .empty,
     texts: std.ArrayList([]const u8) = .empty,
     res: Result = .{},
+    /// Every document there is, so that the vectors of removed ones can go.
+    seen: std.AutoHashMapUnmanaged(doc.Id, void) = .empty,
+    sources: std.ArrayList(?doc.ContentHash) = .empty,
 
     fn visit(ptr: *anyopaque, rec: storage.Record) storage.Error!void {
         const self: *Work = @ptrCast(@alignCast(ptr));
@@ -46,7 +51,8 @@ const Work = struct {
             self.res.cancelled = true;
             return error.Io;
         };
-        if (self.d.store.has(rec.id, self.d.settings.vectorKey())) {
+        self.seen.put(self.d.gpa, rec.id, {}) catch return error.OutOfMemory;
+        if (self.d.store.current(rec.id, self.d.settings.vectorKey(), rec.content_hash)) {
             self.res.skipped += 1;
             return;
         }
@@ -61,6 +67,7 @@ const Work = struct {
         if (std.mem.trim(u8, t, " \t\r\n").len == 0) return;
         self.ids.append(a, rec.id) catch return error.OutOfMemory;
         self.texts.append(a, t) catch return error.OutOfMemory;
+        self.sources.append(a, rec.content_hash) catch return error.OutOfMemory;
         if (self.ids.items.len >= self.d.settings.batch) self.flush() catch return error.Io;
     }
 
@@ -71,13 +78,20 @@ const Work = struct {
             self.res.failed = e;
             return error.EmbedFailed;
         };
-        for (self.ids.items, vecs) |id, v| self.d.store.put(id, self.d.settings.vectorKey(), v) catch return error.EmbedFailed;
+        for (self.ids.items, vecs, self.sources.items) |id, v, src| {
+            self.d.store.put(id, self.d.settings.vectorKey(), v) catch {
+                self.res.unwritten = true;
+                return error.EmbedFailed;
+            };
+            if (src) |h| self.d.store.mark(id, self.d.settings.vectorKey(), h);
+        }
         self.res.made += self.ids.items.len;
         if (self.d.control) |c| c.submitted.store(self.res.made, .monotonic);
         if (self.d.on_batch) |f| f(self.d.ctx, self.res.made);
         _ = self.batch_arena.reset(.retain_capacity);
         self.ids = .empty;
         self.texts = .empty;
+        self.sources = .empty;
     }
 };
 
@@ -86,8 +100,15 @@ const Work = struct {
 pub fn run(d: Deps) Result {
     var work: Work = .{ .d = d, .batch_arena = .init(d.gpa) };
     defer work.batch_arena.deinit();
+    defer work.seen.deinit(d.gpa);
     d.documents.forEach(.{ .ptr = &work, .visit = Work.visit }) catch return work.res;
-    work.flush() catch {};
+    work.flush() catch return work.res;
+    // Only after every document was seen: a stopped run knows nothing about the rest.
+    var gone = std.heap.ArenaAllocator.init(d.gpa);
+    defer gone.deinit();
+    _ = d.store.prune(gone.allocator(), &work.seen) catch {
+        work.res.unwritten = true;
+    };
     return work.res;
 }
 

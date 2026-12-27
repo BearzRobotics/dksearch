@@ -178,7 +178,7 @@ rebuild
 
 Delete the search index and rebuild it from the retained content and document records, without reading any source. Use it after deleting or losing `index.db`, after a version change, or after changing `index.tokenizer` (rebuild is the one command that recreates the index with a new tokenizer).
 
-Documents whose text was not retained (`retain_text = false`) cannot be rebuilt and are reported as skipped. It is safe to run again if interrupted. Searches made while it runs see a partial index, so stop **serve** first if that matters.
+Documents whose text was not retained (`retain_text = false`) cannot be rebuilt and are reported as skipped; the next import of their source adds them again. It is safe to run again if interrupted. Searches made while it runs see a partial index, so stop **serve** first if that matters.
 
 Usage: dksearch rebuild [--config FILE]
 
@@ -533,7 +533,7 @@ An unsaved conversation is held in memory, its last 30 exchanges, until the serv
 
 **Where a passage came from.** Each source of an answer, and each checked sentence of a fuller one, has a badge: *My documents* (a files source or an attached file), *ZIM*, *Web* (a crawl) or *Other*. Pointing at it names the source.
 
-**Tags in chat.** The model is shown the tags the index holds (the 60 most used) and may narrow a question to one, when the question plainly asks for that kind of document ("what did the church fathers say about…"). The answer then says so, and if nothing with the tag fits, it is answered without it. Tags are searched in the index only, so a narrowed question leaves ZIM files out.
+**Tags in chat.** The model is shown the tags the index holds (the 60 most used) and may narrow a question to one, when the question plainly asks for that kind of document ("what did the church fathers say about…"). Passages found under the tag and passages found without it then take turns, so a wrong tag cannot hide the answer, and the page says which tag was looked at first. Because the list of tags is of everything indexed, no tag is chosen for someone limited to some sources or with safe search on. Tags are searched in the index only, so a narrowed question leaves ZIM files out.
 
 **Weighing sources.** Pages that only list a forum's questions are not used for answers. Passages from question-and-answer sites are labelled as forum posts, and the model is told that a book, official text or reference work counts for more.
 
@@ -543,7 +543,7 @@ An unsaved conversation is held in memory, its last 30 exchanges, until the serv
 
 **Answer modes.** **Strict**, **Balanced**, **Fuller** and **General chat** (`mode=general`), which uses the library when it helps and answers from the model's own knowledge when it does not, marking each sentence that names no source. An administrator ticks, per account, which may be used and which a new chat starts in. General chat is off for an account until ticked, and is not offered to visitors without one.\n\n**Settings and profile.** Someone signed in has a **Settings** link at the foot of the chat list: the mode a new chat starts in, diagrams, log out, and a **profile** of things to keep in mind about them, one a line. It is off until ticked, kept as TOML beside the account's chats, and given to the model only to choose tone and emphasis, never as a source. **Suggest from my recent chats** has the model propose lines; nothing is kept until **Save**.\n\n**Attachment limits.** Each account has a most number of attached files (200) and a most space (100 MB).\n\n**Sources the chat leaves alone.** A library may hold things that are good to search and poor to answer from. `leave_out` under `[answers]` (or **Sources to leave out of answers** on the Settings page) names sources, separated by `;`, a `*` at the end matching the rest: `leave_out = "anime-*; xkcd-*"`. Answers draw on them only when the person picks them under **Answer from**. Search is not affected.
 
-**Saved chats.** With `save_chats = true` under `[answers]` (or **Keep my chats** on the Settings page), the signed-in owner's conversations are kept in `chats/` in the data directory and listed under **Past chats**, where each can be renamed or deleted. It keeps up to 200 conversations. Visitors' questions are never saved. The files hold questions, answers and cited passages; **backup** does not copy them.
+**Saved chats.** With `save_chats = true` under `[answers]` (or **Keep my chats** on the Settings page), the signed-in owner's conversations are kept in `chats/` in the data directory and listed under **Past chats**, where each can be renamed or deleted. It keeps up to 2000 conversations; past that the oldest makes room. Visitors' questions are never saved. The files hold questions, answers and cited passages; **backup** does not copy them.
 
 **Citations.** `/citations` shows a citation cheat sheet and a form that drafts a citation for a book, article, web page or court case in Indigo (legal), APA, MLA or Chicago style. The source panel of an answer links to it, and shows how to cite a source that is law. It only sets out what was typed, so check each citation before using it.
 
@@ -567,7 +567,7 @@ The model is told to cite after every sentence, but it can still cite wrongly or
 
 Each statement is tinted in the colour of the source it names, and the sentences of the passage it most likely drew from are highlighted; a dashed line marks a statement whose words are mostly not in the passage it cites, or that cites none. Both are found by matching words, so they are a guide and not proof.
 
-Office documents and ebooks with `office = true`: a `.docx`, `.odt` or `.epub` file is a zip of XML and HTML parts, read in memory (nothing is written to disk) with limits against zip bombs (a part over `max_file_bytes` of text is refused as a whole; a part that shrank by more than 1000 times is refused).
+Office documents and ebooks with `office = true`: a `.docx`, `.odt` or `.epub` file is a zip of XML and HTML parts, read in memory (nothing is written to disk) with limits against zip bombs (a part over `max_file_bytes` of text is refused as a whole; a part that shrank by more than 1000 times is refused, and a document may unpack to at most 256 MiB in all).
 
 Only text is taken: paragraphs, headings, tabs, line breaks, list items, table cells (tab separated) and, for Word, footnotes and endnotes; tracked deletions, field codes, images, styles and macros are not.
 
@@ -939,7 +939,7 @@ Because anyone who can reach the public page can type a pattern, everything is b
 The matcher works on bytes, not characters (so `.` matches one byte of a multi-byte character) and has no Unicode properties (`\p{L}`); it is regex-zig (vendor/regex-zig, docs/decisions/0020). Set `regex = false` to switch the feature off.
 
 
-After editing the configuration file by hand, **Check the file** on the Settings page of the administration interface reports what is wrong, and **Reload** takes it into use: at once when only sources changed, otherwise by restarting. A file with a problem changes nothing.
+After editing the configuration file by hand, **Check the file** on the Settings page of the administration interface reports what is wrong, and **Reload** takes it into use: at once when only sources changed, otherwise by restarting. A file with a problem changes nothing, and before a restart it also looks at what the new start would need (the ports, the files named, the lists, the index tokenizer) and refuses if that would fail.
 
 # OLLAMA, MODELS AND WRITTEN ANSWERS
 
@@ -1040,7 +1040,7 @@ A question that names one U.S. state, or cites Michigan law (MCL, MCR, MRE), is 
 
 # LEGAL DOWNLOADS IN THE ADMIN PANEL
 
-The **Legal downloads** page fetches the same collections as **dksearch download**, in the background. It needs `actions = true` and `download_dir` under `[admin]` (the **Legal downloads folder** setting). Each collection shows its publisher and terms beside the button. For case law, name the reporters. A download can be cancelled and started again; whole files are not fetched twice. Afterwards, add a source for the folder and import it.
+The **Legal downloads** page fetches the same collections as **dksearch download**, in the background. It needs `actions = true` and `download_dir` under `[admin]` (the **Legal downloads folder** setting). Each collection shows its publisher and terms beside the button. For case law, name the reporters. A download can be cancelled and started again; whole files are not fetched twice. A server that sends nothing for two minutes is given up on, and a partly fetched zip is resumed only if the server still has the version it was taken from. Afterwards, add a source for the folder and import it.
 
 # LATER CASES THAT CITE A CASE
 
@@ -1071,7 +1071,7 @@ Semantic search is opt-in and uses a model server that you run (nothing in dksea
     # The memory the vector index may use. 0 turns the index off.
     # index_mb = 2048
 
-**dksearch embed** asks that server for a vector for each stored document (its title and the first *max_chars* of its text) and keeps them in `data_dir/vectors.db`, one per document and model. Documents that already have one are skipped, so it can be stopped, run again, and run again after an import.
+**dksearch embed** asks that server for a vector for each stored document (its title and the first *max_chars* of its text) and keeps them in `data_dir/vectors.db`, one per document and model. Documents that already have one are skipped, so it can be stopped, run again, and run again after an import; a document whose content has changed gets a new one, and the vectors of documents that are gone are deleted by a run that reaches the end.
 
 Then `semantic=1` on `/api/v1/search` re-orders the lexical results: the search finds its candidates by words as usual (a wider pool than the page), the query is embedded, and the order is the reciprocal-rank fusion (k = 60) of the lexical order and the order of similarity to the query, so a result that both lists like rises and one that only one likes is not dropped.
 
@@ -1169,7 +1169,7 @@ The *Access* page can mark a new API key as adult. Its pages use a sidebar with 
 
 Safe search applies to a request unless it comes with an API key marked adult (`dksearch api-key add NAME ... --adult`) or from a browser that has been unlocked: `dksearch safesearch-pin` sets a PIN (stored as a hash in `data_dir/safesearch-pin.toml`), and a visitor enters it at `/unlock`; a cookie then marks that browser for `unlock_hours`, and *Turn it back on* ends it.
 
-After five wrong PINs in a minute further tries are refused for the rest of the minute. The pages say whether safe search is on. With no PIN set, safe search cannot be unlocked from a page (only by a key marked adult). With `enabled = false`, safe search is off for everybody and only the ban applies.
+After five wrong PINs in a minute further tries are refused, and each further five double the wait, up to an hour, until the right PIN is given. Changing or removing the PIN locks unlocked browsers again. The pages say whether safe search is on. With no PIN set, safe search cannot be unlocked from a page (only by a key marked adult). With `enabled = false`, safe search is off for everybody and only the ban applies.
 
 A hidden domain's documents are removed inside the search itself (so paging, counts, excerpts, similar documents, retrieval and answers never see them) and are also refused where a document is opened by its address (`/doc/ID`, its original file and pictures: not found) and dropped from the results of peers and of fallback search engines.
 
@@ -1195,13 +1195,13 @@ Only the small copy is kept; for pictures of the web (`index_images`, `[images] 
 
 `thumbnail_dir` is an absolute folder (default `thumbs` in the data directory), `thumbnail_cache_mb` the most it may hold (16 to 1048576, default 1024: about 70,000 thumbnails, at roughly 12 KB each), `thumbnail_px` the longer side (64 to 1024, default 320) and `thumbnail_quality` the JPEG quality (30 to 95, default 75).
 
-Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. Photos are turned upright by their EXIF orientation. A picture format that is not shrunk here (SVG, AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead.
+Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. The thumbnail of a local file is made again when the file has changed; a browser may keep showing the old one for up to a day. Photos are turned upright by their EXIF orientation. A picture format that is not shrunk here (SVG, AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead.
 
 The Maintenance page of the administration interface shows the cache and has a button to empty it; the settings are under Settings, Pictures. Changes apply after a restart.
 
 **Login on the search page.** Set a password with `dksearch owner-password` (or on the Access page of the administration interface) and the search page shows a **Login** button at the top right. The owner who logs in sees everything the server holds (every source, safe search lifted); visitors see only what `[access] anonymous_collections` allows.
 
-A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Wrong passwords are limited to five a minute. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
+A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Wrong passwords are limited to five a minute. A password may not begin or end with a space, or begin with `dkk_`. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
 
 **The search box.** With scripts on, the box is a multi-line field: **Enter** searches, **Shift+Enter** starts a new line, and it grows with its text (a line break counts as a space). Without scripts it is a one-line box that searches on Enter.
 
@@ -1297,7 +1297,7 @@ Collections can also be added and removed on the Access page of the administrati
 
 Visitors without a key then see only the members of those collections everywhere: in results, on the page, in the document viewer (`/doc/ID`, its original file and pictures), in ZIM articles and in retrieval. A document or article outside a caller's scope is answered as if it did not exist. With an empty list the API answers 401 `key_required`, and the search page finds nothing.
 
-**Limiting visitors.** A search that asks for meaning, other nodes or the web costs more than a search of the index, and so do a written answer and, with `[embeddings]`, passage retrieval. Visitors without a key may set off 60 of these a minute between them; after that searches and retrieval go without the extras, and no answer is written until the next minute. Change it with `anonymous_costly_per_minute` under `[access]` (0 for no limit). Keys and the owner are not limited by it.
+**Limiting visitors.** A search that asks for meaning, other nodes or the web costs more than a search of the index, and so do a written answer and, with `[embeddings]`, passage retrieval. Visitors without a key may set off 60 of these a minute between them; after that searches and retrieval go without the extras, and no answer is written until the next minute. Change it with `anonymous_costly_per_minute` under `[access]` (0 for no limit). Keys and the owner are not limited by it; accounts are limited like visitors while registration is open to anyone.
 
 An API key (made with **api-key add**) replaces the anonymous scope by the union of its collections' sources (or all of them with `--all`). It is sent as `Authorization: Bearer dkk_...`; a key that is not valid is refused with 401 `invalid_key` and is never treated as anonymous.
 
@@ -1335,7 +1335,7 @@ On the node that owns the documents, a source is shared only if its owner says s
 
 The other node also needs an API key (`dksearch api-key add`) whose collections include that source.
 
-`GET /api/v1/export?source=NAME` (see **dksearch-api**(7)) then hands out the source's documents with their full text, a page at a time; it always needs a key, even on a server that answers anonymous searches, and a source that is not shared, is off, is forbidden or is outside the key's collections looks like one that does not exist.
+`GET /api/v1/export?source=NAME` (see **dksearch-api**(7)) then hands out the source's documents with their full text, a page at a time; it always needs a key (or the owner's sign-in; an account's sign-in does not count), even on a server that answers anonymous searches, and a source that is not shared, is off, is forbidden or is outside the key's collections looks like one that does not exist.
 
 On the node that wants the copy, a source of kind `peer` pulls it:
 

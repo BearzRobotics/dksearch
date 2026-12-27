@@ -66,7 +66,7 @@ Each document has `id`, `ident` (see `/api/v1/search`), `source`, `url`, `title`
 
 GET /api/v1/peers
 
-The peers this node is willing to introduce to the nodes it answers (`introduce = true` on the `[[peer]]`, and enabled). Needs an API key, like `/api/v1/export`. The answer is `{"node": NAME, "peers": [{"name": ..., "url": ...}]}`: names and addresses only, never keys. They are suggestions: the asking node's operator decides whether to add any, and needs a key from that peer's own node.
+The peers this node is willing to introduce to the nodes it answers (`introduce = true` on the `[[peer]]`, and enabled). Needs an API key, like `/api/v1/export`; a signed-in account is not one. The answer is `{"node": NAME, "peers": [{"name": ..., "url": ...}]}`: names and addresses only, never keys. They are suggestions: the asking node's operator decides whether to add any, and needs a key from that peer's own node.
 
 GET /api/v1/health
 

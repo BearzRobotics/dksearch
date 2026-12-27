@@ -16,7 +16,9 @@ var stop_control: dkhttp.server.Control = .{};
 var import_control: dk.connector.Control = .{};
 /// Set by the administration interface's "Restart dksearch": the server stops cleanly, then starts again.
 var restart_flag: std.atomic.Value(bool) = .init(false);
-var restart_dummy: u8 = 0;
+
+/// What the restart button and a reload are checked against.
+const RestartContext = struct { io: Io, gpa: std.mem.Allocator, running: *const dk.config.Config, config_path: ?[]const u8 };
 
 fn requestRestart(_: *anyopaque) void {
     restart_flag.store(true, .release);
@@ -1441,6 +1443,10 @@ fn ownerPasswordCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8
         err(io, "the password must be {d} to {d} characters; nothing was changed", .{ least, dk.owner.max_password_len });
         return exit_usage;
     }
+    if (!std.mem.eql(u8, pw, std.mem.trim(u8, pw, " \t")) or std.mem.startsWith(u8, pw, "dkk_")) {
+        err(io, "the password cannot begin or end with a space, or begin with dkk_: the sign-in form could not send it; nothing was changed", .{});
+        return exit_config;
+    }
     s.setPassword(gpa, io, pw) catch |e| {
         err(io, "cannot set the password: {t}", .{e});
         return exit_usage;
@@ -1580,10 +1586,19 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     // An older state.db is brought up to date now (a quick, idempotent step), because the
     // administration pages read it without writing.
     if (Io.Dir.cwd().access(io, paths.state, .{})) |_| {
-        if (openState(io, gpa, paths.state)) |st| {
-            var s = st;
-            s.close();
-        } else return exit_io;
+        // While an import holds the data, state.db cannot be written; a current one needs nothing done to it.
+        if (lockIfFree(io, cfg.data_dir)) |lock| {
+            defer lock.release(io);
+            var st = openState(io, gpa, paths.state) orelse return exit_io;
+            defer st.close();
+            st.recoverJobs() catch {};
+        } else if (dk.state_sqlite.SqliteStateStore.inspect(gpa, paths.state)) |opened| {
+            var st = opened;
+            st.close();
+        } else |_| {
+            var st = openState(io, gpa, paths.state) orelse return exit_io;
+            st.close();
+        }
     } else |_| {}
 
     // Searches run on several read-only connections so that concurrent
@@ -1824,6 +1839,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     };
     if (peer_service) |p| p.cache_ttl_seconds = cfg.search.peer_cache_seconds;
     defer source_store.deinit();
+    var restart_context: RestartContext = .{ .io = io, .gpa = gpa, .running = &cfg, .config_path = config_path };
     var job_manager: dk.jobs.Manager = undefined;
     var job_manager_ready = false;
     defer if (job_manager_ready) job_manager.deinit();
@@ -1886,7 +1902,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         admin_app = dkhttp.admin.App.init(gpa, io, .{
             .store = &source_store,
             .config_path = config_path,
-            .restart = .{ .ctx = &restart_dummy, .request = requestRestart },
+            .restart = .{ .ctx = &restart_context, .request = requestRestart, .problem = startProblem },
             .running = &cfg,
             .jobs = if (job_manager_ready) &job_manager else null,
             .searcher = searcher,
@@ -2028,7 +2044,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     var retrieve_cache = dk.retrievecache.Cache.init(gpa, io, @as(usize, cfg.search.retrieve_cache_mb) * 1024 * 1024);
     defer retrieve_cache.deinit();
     var throttle: dkhttp.handler.Throttle = .{ .per_minute = cfg.access.anonymous_costly_per_minute, .io = io };
-    var chat_store: dk.chats.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.chats.dir_name }) catch return exit_io };
+    var chat_store: dk.chats.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.chats.dir_name }) catch return exit_io, .max = dk.chats.max_owner_chats };
     var public_services: dkhttp.handler.Services = .{ .library_folder = cfg.answers.library_folder, .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store };
     if (admin_listener != null) {
         admin_app.public_port = cfg.server.port;
@@ -2046,6 +2062,47 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
 }
 
 /// Takes the data directory's writer lock, or explains why not.
+/// Why `serve` would not start with `next`, looking at what can be looked at while the old server still runs
+/// (the steps of `serve` that stop it). Null: nothing found.
+fn startProblem(ctx: *anyopaque, arena: std.mem.Allocator, next: *const dk.config.Config) std.mem.Allocator.Error!?[]const u8 {
+    const c: *const RestartContext = @ptrCast(@alignCast(ctx));
+    const io = c.io;
+    const running = c.running;
+    if (next.tokenizer != running.tokenizer and std.mem.eql(u8, next.data_dir, running.data_dir))
+        return "index.tokenizer differs from the one the index was built with: stop the server and run `dksearch rebuild`";
+    Io.Dir.cwd().createDirPath(io, next.data_dir) catch |e| return try std.fmt.allocPrint(arena, "data_dir {s} cannot be made: {t}", .{ next.data_dir, e });
+    const ports = [_]struct { name: []const u8, address: []const u8, port: u16, on: bool, was: []const u8 }{
+        .{ .name = "server", .address = next.server.address, .port = next.server.port, .on = true, .was = running.server.address },
+        .{ .name = "admin", .address = next.admin.address, .port = next.admin.port, .on = next.admin_configured, .was = running.admin.address },
+    };
+    for (ports) |p| {
+        if (!p.on) continue;
+        // A port this process holds now is free by the time it starts again; only the address is then tried.
+        const ours = p.port == running.server.port or (running.admin_configured and p.port == running.admin.port);
+        if (ours and std.mem.eql(u8, p.address, p.was)) continue;
+        const address = Io.net.IpAddress.parse(p.address, if (ours) 0 else p.port) catch continue;
+        var listener = dkhttp.server.listen(io, address) catch |e| return try std.fmt.allocPrint(arena, "{s}: cannot listen on {s}:{d}: {t}", .{ p.name, p.address, p.port, e });
+        listener.deinit(io);
+    }
+    for ([_]?[]const u8{ next.search.stop_words_file, next.search.synonyms_file, if (next.docserver) |d| d.jwt_secret_file else null }) |maybe| {
+        const path = maybe orelse continue;
+        _ = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4 * 1024 * 1024)) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return try std.fmt.allocPrint(arena, "the file {s} cannot be read: {t}", .{ path, e }),
+        };
+    }
+    for ([_]?[]const u8{ next.server.access_log, if (next.admin_configured) next.admin.access_log else null }) |maybe| {
+        const dest = maybe orelse continue;
+        var log = dkhttp.server.AccessLog.open(io, dest) catch |e| return try std.fmt.allocPrint(arena, "the access log {s} cannot be opened: {t}", .{ dest, e });
+        log.close();
+    }
+    var lists = std.heap.ArenaAllocator.init(c.gpa);
+    defer lists.deinit();
+    if (buildSafeTags(io, lists.allocator(), next.*, c.config_path) == null) return "the safe-search tag file cannot be used (see the server's messages)";
+    if (buildDomainLists(io, lists.allocator(), next.*, false, c.config_path) == null) return "a domain list cannot be read (see the server's messages)";
+    return null;
+}
+
 /// Runs the program again as `dksearch serve [--config FILE]`, in place of this process (same process id, same
 /// working directory). `argv0` is how it was started, so a new binary put in the same place is the one that runs.
 /// Returns only when that failed.
@@ -2055,6 +2112,13 @@ fn restartSelf(io: Io, argv0: []const u8, config_path: ?[]const u8) void {
     const n: usize = if (config_path != null) 4 else 2;
     const e = std.process.replace(io, .{ .argv = argv[0..n] });
     err(io, "cannot restart ({t}); start dksearch again by hand", .{e});
+}
+
+/// The writer lock if nobody holds it, saying nothing when someone does.
+fn lockIfFree(io: Io, data_dir: []const u8) ?dk.maintenance.WriterLock {
+    var dir = Io.Dir.cwd().openDir(io, data_dir, .{}) catch return null;
+    defer dir.close(io);
+    return dk.maintenance.WriterLock.acquire(io, dir, "write.lock") catch null;
 }
 
 fn lockWriters(io: Io, data_dir: []const u8, what: []const u8) ?dk.maintenance.WriterLock {
@@ -2118,6 +2182,10 @@ fn embedCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
             }
         }.say,
     });
+    if (result.unwritten) {
+        err(io, "a vector could not be saved (is the disk full?); run it again to continue", .{});
+        return exit_io;
+    }
     if (result.failed) |f| {
         err(io, "the embedding server failed ({t}); {d} vectors were saved, run `embed` again to continue", .{ f, result.made });
         return exit_failure;
@@ -2141,6 +2209,7 @@ fn rebuildCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
 
     var state = openState(io, gpa, paths.state) orelse return exit_io;
     defer state.close();
+    state.recoverJobs() catch {};
     var content = openContent(io, gpa, paths.content) orelse return exit_io;
     defer content.close();
     var index = openIndex(io, paths.index, &cfg, true) orelse return exit_io;
@@ -2169,6 +2238,7 @@ fn repairCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8, dry_run: 
 
     var state = openState(io, gpa, paths.state) orelse return exit_io;
     defer state.close();
+    state.recoverJobs() catch {};
     var content = openContent(io, gpa, paths.content) orelse return exit_io;
     defer content.close();
     var index = openIndex(io, paths.index, &cfg, false) orelse return exit_io;
@@ -2208,6 +2278,7 @@ fn word(f: dk.maintenance.FileState) []const u8 {
         .damaged => "DAMAGED",
         .newer_version => "written by a newer version of dksearch; not touched",
         .needs_upgrade => "older format; any other command upgrades it first",
+        .in_use => "in use by another process; not checked",
         .unreadable => "UNREADABLE (cannot be opened; check permissions and the disk)",
     };
 }
@@ -2443,6 +2514,7 @@ fn removeCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, source: []
 
     var state = openState(io, gpa, paths.state) orelse return exit_io;
     defer state.close();
+    state.recoverJobs() catch {};
     var content = openContent(io, gpa, paths.content) orelse return exit_io;
     defer content.close();
     var index = openIndex(io, paths.index, &cfg, false) orelse return exit_io;
@@ -2464,6 +2536,7 @@ fn removeCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, source: []
         err(io, "removal failed: {t}. Run it again to finish", .{e});
         return exit_io;
     };
+    if (r.removed > 0) dk.sourcestore.forgetValidators(io, cfg.sources, source);
     out(io, "{s}: removed {d} of {d} document{s}{s}\n", .{ source, r.removed, n, if (n == 1) "" else "s", if (r.complete) "" else " (stopped early; run again to finish)" });
     return if (r.complete) exit_ok else exit_failure;
 }
@@ -2489,6 +2562,7 @@ fn removeBlockedCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, yes
 
     var state = openState(io, gpa, paths.state) orelse return exit_io;
     defer state.close();
+    state.recoverJobs() catch {};
     var content = openContent(io, gpa, paths.content) orelse return exit_io;
     defer content.close();
     var index = openIndex(io, paths.index, &cfg, false) orelse return exit_io;
@@ -2687,6 +2761,7 @@ fn importCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, one: ?[]co
 
     var state = openState(io, gpa, paths.state) orelse return exit_io;
     defer state.close();
+    state.recoverJobs() catch {};
     var content = openContent(io, gpa, paths.content) orelse return exit_io;
     defer content.close();
     var index = openIndex(io, paths.index, &cfg, false) orelse return exit_io;

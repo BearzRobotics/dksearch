@@ -39,6 +39,9 @@ pub const Archive = struct {
     reader: Io.File.Reader,
     buf: [8192]u8 = undefined,
     entries: []Entry = &.{},
+    /// Decompressed bytes that may still be read; each part read is taken from it. A caller that reads many parts of
+    /// one document sets it, so that many parts (or one part many times) cannot add up without limit.
+    budget: u64 = std.math.maxInt(u64),
 
     /// Opens the archive in place (the reader points into this struct, so it must not move).
     pub fn open(self: *Archive, arena: Allocator, io: Io, file: Io.File) Error!void {
@@ -48,6 +51,7 @@ pub const Archive = struct {
     /// As `open`, for archives that hold more entries than a document does.
     pub fn openUpTo(self: *Archive, arena: Allocator, io: Io, file: Io.File, limit: usize) Error!void {
         self.io = io;
+        self.budget = std.math.maxInt(u64);
         self.reader = file.reader(io, &self.buf);
         var it = std.zip.Iterator.init(&self.reader) catch |e| return switch (e) {
             error.ReadFailed => error.Io,
@@ -90,7 +94,7 @@ pub const Archive = struct {
     /// The bytes of an entry of `entries`.
     pub fn readEntry(self: *Archive, arena: Allocator, entry: Entry, max_bytes: u64) Error![]u8 {
         const size = entry.zip.uncompressed_size;
-        if (size > max_bytes) return error.TooLarge;
+        if (size > max_bytes or size > self.budget) return error.TooLarge;
         if (size > ratio_checked_above and entry.zip.compressed_size > 0 and size / entry.zip.compressed_size > max_ratio) return error.TooLarge;
         var out: Io.Writer.Allocating = .init(arena);
         errdefer out.deinit();
@@ -101,12 +105,70 @@ pub const Archive = struct {
             else => error.Damaged,
         };
         const bytes = out.written();
-        if (bytes.len > max_bytes) return error.TooLarge;
+        if (bytes.len > max_bytes or bytes.len > self.budget) return error.TooLarge;
+        self.budget -= bytes.len;
         return bytes;
     }
 };
 
 const testing = std.testing;
+
+/// A ZIP file of stored parts, for tests here and in the readers of documents.
+pub fn testZip(a: Allocator, parts: []const [2][]const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var central: std.ArrayList(u8) = .empty;
+    const put = struct {
+        fn int(list: *std.ArrayList(u8), gpa: Allocator, comptime T: type, v: usize) Allocator.Error!void {
+            var b: [@sizeOf(T)]u8 = undefined;
+            std.mem.writeInt(T, &b, @intCast(v), .little);
+            try list.appendSlice(gpa, &b);
+        }
+    }.int;
+    for (parts) |p| {
+        const name = p[0];
+        const data = p[1];
+        const crc = std.hash.Crc32.hash(data);
+        const at = out.items.len;
+        try out.appendSlice(a, "PK\x03\x04");
+        for ([_]u16{ 20, 0, 0, 0, 0 }) |v| try put(&out, a, u16, v);
+        for ([_]usize{ crc, data.len, data.len }) |v| try put(&out, a, u32, v);
+        try put(&out, a, u16, name.len);
+        try put(&out, a, u16, 0);
+        try out.appendSlice(a, name);
+        try out.appendSlice(a, data);
+        try central.appendSlice(a, "PK\x01\x02");
+        for ([_]u16{ 20, 20, 0, 0, 0, 0 }) |v| try put(&central, a, u16, v);
+        for ([_]usize{ crc, data.len, data.len }) |v| try put(&central, a, u32, v);
+        try put(&central, a, u16, name.len);
+        for (0..4) |_| try put(&central, a, u16, 0);
+        try put(&central, a, u32, 0);
+        try put(&central, a, u32, at);
+        try central.appendSlice(a, name);
+    }
+    const start = out.items.len;
+    try out.appendSlice(a, central.items);
+    try out.appendSlice(a, "PK\x05\x06");
+    for ([_]usize{ 0, 0, parts.len, parts.len }) |v| try put(&out, a, u16, v);
+    try put(&out, a, u32, central.items.len);
+    try put(&out, a, u32, start);
+    try put(&out, a, u16, 0);
+    return out.items;
+}
+
+test "the budget bounds what all the parts read add up to" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var file = try writeTmp(&tmp, "b.zip", try testZip(a, &.{.{ "p", "0123456789" }}));
+    defer file.close(testing.io);
+    var ar: Archive = undefined;
+    try ar.open(a, testing.io, file);
+    ar.budget = 25;
+    for (0..2) |_| try testing.expectEqualStrings("0123456789", try ar.read(a, "p", 100));
+    try testing.expectError(error.TooLarge, ar.read(a, "p", 100));
+}
 
 fn writeTmp(tmp: *testing.TmpDir, name: []const u8, bytes: []const u8) !Io.File {
     try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = bytes });

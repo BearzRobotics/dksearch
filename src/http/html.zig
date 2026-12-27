@@ -538,8 +538,9 @@ fn writeBadge(w: *Writer, cited: ?dk.answer.Cited, supported: ?bool) Writer.Erro
 
 /// `badges` marks each sentence of a fuller answer with what stands behind it.
 fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Writer.Error!void {
-    var buf: [64 * 1024]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    // Its own memory, sized by the answer: a fixed buffer ran out on long answers and the marks were dropped.
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
     var texts: [max_answer_sources][]const u8 = undefined;
     var headings: [max_answer_sources][]const u8 = undefined;
     const n = @min(a.sources.len, texts.len);
@@ -548,7 +549,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         h.* = s.heading;
     }
     // An answer too large to take apart is shown without the tints.
-    const list = dk.answer.claims(fixed.allocator(), a.answer, texts[0..n], headings[0..n]) catch return writeCited(w, a.answer, a.sources.len, turn);
+    const list = dk.answer.claims(scratch.allocator(), a.answer, texts[0..n], headings[0..n]) catch return writeCited(w, a.answer, a.sources.len, turn);
     var at: usize = 0;
     for (list) |c| {
         try writeCited(w, a.answer[at..c.start], a.sources.len, turn);
@@ -656,9 +657,9 @@ test "a diagram in a fuller answer: SVG as a picture, other text as written, not
 
 /// A source's passage with the sentences the answer drew from highlighted.
 fn writePassage(w: *Writer, answer: []const u8, s: AnswerSource) Writer.Error!void {
-    var buf: [64 * 1024]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&buf);
-    const marks = drawn(fixed.allocator(), answer, s) catch return writeEscaped(w, s.text);
+    var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer scratch.deinit();
+    const marks = drawn(scratch.allocator(), answer, s) catch return writeEscaped(w, s.text);
     var at: usize = 0;
     for (marks) |r| {
         try writeEscaped(w, s.text[at..r.start]);
@@ -692,7 +693,7 @@ fn drawn(a: std.mem.Allocator, answer: []const u8, s: AnswerSource) std.mem.Allo
 }
 
 /// Under a source: how to cite it, if it is law that says so in its title, and the way to the generator.
-fn writeCiteAs(w: *Writer, title: []const u8, year: ?u16, page: ?u32) Writer.Error!void {
+fn writeCiteAs(w: *Writer, title: []const u8, year: ?u16) Writer.Error!void {
     var buf: [1024]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buf);
     if (citations.ofLaw(fixed.allocator(), title) catch null) |cited| {
@@ -705,7 +706,6 @@ fn writeCiteAs(w: *Writer, title: []const u8, year: ?u16, page: ?u32) Writer.Err
         if (std.ascii.isAlphanumeric(c)) try w.writeByte(c) else try w.print("%{X:0>2}", .{c});
     }
     if (year) |y| try w.print("&amp;year={d}", .{y});
-    if (page) |p| try w.print("&amp;pin={d}", .{p});
     try w.writeAll("#make\">Make a citation</a></p>");
 }
 
@@ -758,7 +758,7 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool, may_mark
             try writeEscaped(w, markedAs(s));
             try w.writeAll("\">For this question: </p>");
         }
-        try writeCiteAs(w, s.title, s.year, s.page);
+        try writeCiteAs(w, s.title, s.year);
         try w.writeAll("</article>\n");
     }
     try w.writeAll("</aside>\n");

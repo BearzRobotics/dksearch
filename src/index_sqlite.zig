@@ -113,6 +113,11 @@ pub const OpenError = idx_api.Error || error{
 const Stmt = sqlite.Stmt;
 const mapRc = sqlite.mapRc;
 
+/// Whether the last statement on `db` failed only because someone else was writing.
+pub fn busy(db: anytype) bool {
+    return c.sqlite3_errcode(db) & 0xff == c.SQLITE_BUSY;
+}
+
 pub const SqliteIndex = struct {
     db: *c.sqlite3,
     /// True: the query language is off and every word is plain text (`[search] query_syntax = "simple"`).
@@ -922,12 +927,28 @@ pub const SqliteIndex = struct {
         }
         return out.items;
     }
-    pub fn tagsImpl(ptr: *anyopaque, arena: Allocator, limit: u32) search.Error![]const []const u8 {
+    pub fn tagsImpl(ptr: *anyopaque, arena: Allocator, limit: u32, scope: ?[]const []const u8, safe: bool) search.Error![]const []const u8 {
         const self: *SqliteIndex = @ptrCast(@alignCast(ptr));
         if (!self.has_meta) return &.{};
-        const sql = try std.fmt.allocPrint(arena, "SELECT value FROM doc_meta WHERE key = 'tag' AND value NOT IN ('image', 'portrait', 'landscape', 'square', 'material-editorial') GROUP BY value ORDER BY COUNT(*) DESC, value LIMIT {d}", .{limit});
-        const st = Stmt.prepare(self.db, try arena.dupeSentinel(u8, sql, 0)) catch |e| return searchError(e);
+        // A limited or safe-search caller is told only the tags of documents they may see.
+        var sql: std.ArrayList(u8) = .empty;
+        try sql.appendSlice(arena, "SELECT m.value FROM doc_meta m");
+        if (scope != null or safe) try sql.appendSlice(arena, " JOIN docs d ON d.rowid = m.doc");
+        try sql.appendSlice(arena, " WHERE m.key = 'tag' AND m.value NOT IN ('image', 'portrait', 'landscape', 'square', 'material-editorial')");
+        if (scope) |list| {
+            if (list.len == 0) return &.{};
+            try sql.appendSlice(arena, " AND d.connector IN (");
+            for (0..list.len) |n| try sql.print(arena, "{s}?{d}", .{ if (n > 0) ", " else "", n + 1 });
+            try sql.append(arena, ')');
+        }
+        if (scope != null or safe) {
+            try sql.appendSlice(arena, self.banClause(safe));
+            if (safe) try sql.appendSlice(arena, self.safe_tags_clause);
+        }
+        try sql.print(arena, " GROUP BY m.value ORDER BY COUNT(*) DESC, m.value LIMIT {d}", .{limit});
+        const st = Stmt.prepare(self.db, try arena.dupeSentinel(u8, sql.items, 0)) catch |e| return searchError(e);
         defer st.deinit();
+        if (scope) |list| for (list, 1..) |name, n| st.text(@intCast(n), name) catch |e| return searchError(e);
         var out: std.ArrayList([]const u8) = .empty;
         while (st.step() catch |e| return searchError(e)) {
             const tag = st.colText(0) orelse continue;
@@ -1984,14 +2005,14 @@ pub const SearchPool = struct {
         }
         unreachable;
     }
-    fn poolTags(ptr: *anyopaque, arena: Allocator, limit: u32) search.Error![]const []const u8 {
+    fn poolTags(ptr: *anyopaque, arena: Allocator, limit: u32, scope: ?[]const []const u8, safe: bool) search.Error![]const []const u8 {
         const self: *SearchPool = @ptrCast(@alignCast(ptr));
         self.idle.waitUncancelable(self.io);
         defer self.idle.post(self.io);
         for (self.slots) |*slot| {
             if (slot.busy.cmpxchgStrong(false, true, .acquire, .monotonic) == null) {
                 defer slot.busy.store(false, .release);
-                return SqliteIndex.tagsImpl(&slot.index, arena, limit);
+                return SqliteIndex.tagsImpl(&slot.index, arena, limit, scope, safe);
             }
         }
         unreachable;

@@ -186,6 +186,23 @@ pub const Service = struct {
         return null;
     }
 
+    /// When the file behind `url` (its PDF, when a picture of it is drawn from one) was last written, renamed or
+    /// replaced: the change time, which a copy that keeps the old modification time still moves. Null when unknown.
+    pub fn changedAt(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Allocator.Error!?i96 {
+        const root = self.rootFor(connector) orelse return null;
+        if (!std.mem.startsWith(u8, url, "file://")) return null;
+        const bare = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
+        const path = (try self.pdfPath(arena, connector, url)) orelse blk: {
+            const named = try decodePath(arena, bare["file://".len..]);
+            const real_root = Io.Dir.cwd().realPathFileAlloc(self.io, root.base, arena) catch return null;
+            const real = Io.Dir.cwd().realPathFileAlloc(self.io, named, arena) catch return null;
+            if (!within(real_root, real)) return null;
+            break :blk real;
+        };
+        const st = Io.Dir.cwd().statFile(self.io, path, .{}) catch return null;
+        return st.ctime.nanoseconds;
+    }
+
     /// Page `page` (from 1) of the PDF at `path` (from `pdfPath`) as a PNG, drawn by `pdftoppm`. One page is small
     /// however large the book is.
     pub fn pdfPage(self: *const Service, arena: Allocator, path: []const u8, page: u32) (Error || error{Busy})![]const u8 {

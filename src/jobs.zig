@@ -247,6 +247,8 @@ pub const Manager = struct {
         // Being shut down is not being told to forget.
         if (self.closing) return;
         var out: std.ArrayList(Saved) = .empty;
+        // The running import first, so that a restart takes it up again from its checkpoint.
+        if (self.running) |r| if (r.op == .import) out.append(arena, .{ .op = "import", .name = r.source }) catch return;
         if (self.fetching) |r| if (self.fetching_dl) |d| out.append(arena, .{ .op = "download", .name = r.source, .size = d.size, .meta4 = d.meta4_url }) catch return;
         for (self.queue.items) |q| out.append(arena, .{ .op = @tagName(q.op), .name = q.name, .size = if (q.dl) |d| d.size else 0, .meta4 = if (q.dl) |d| d.meta4_url else "" }) catch return;
         const text = std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out.items, .{})}) catch return;
@@ -338,6 +340,7 @@ pub const Manager = struct {
             }
         }
         self.startNext();
+        self.keepQueue();
         return self.queued();
     }
 
@@ -425,7 +428,7 @@ pub const Manager = struct {
                 else => self.start(item.name),
             };
             started catch |e| {
-                if (e == error.AlreadyRunning) {
+                if (e == error.AlreadyRunning or e == error.LockHeld) {
                     // Something else started in between: put this back at the front; its end starts the next.
                     self.mutex.lockUncancelable(self.io);
                     defer self.mutex.unlock(self.io);
@@ -441,9 +444,15 @@ pub const Manager = struct {
                     };
                     return;
                 }
+                events.add(self.io, .warning, .scheduler, "queued {s} of {s} dropped: {t}", .{ @tagName(item.op), item.name, e });
                 continue;
             };
         }
+    }
+
+    /// Tries the waiting items again: one put back because another program held the data has nothing else to start it.
+    pub fn retryQueued(self: *Manager) void {
+        self.startNext();
     }
 
     /// Starts importing `name` in the background and returns at once.
@@ -715,6 +724,7 @@ pub const Manager = struct {
             return;
         };
         defer state.close();
+        state.recoverJobs() catch {};
         var content = content_sqlite.SqliteContentStore.open(self.gpa, self.opts.content_path, self.opts.sync_off) catch {
             self.fail(out, "cannot open content.db");
             return;
@@ -821,6 +831,8 @@ pub const Manager = struct {
     fn addDownloadedSource(self: *Manager, arena: Allocator, path: []const u8, file_name: []const u8) ?[]const u8 {
         const cfg_path = self.opts.config_path orelse return null;
         const store = self.opts.store orelse return null;
+        store.edit_mutex.lockUncancelable(self.io);
+        defer store.edit_mutex.unlock(self.io);
         const text = Io.Dir.cwd().readFileAlloc(self.io, cfg_path, arena, .limited(16 * 1024 * 1024)) catch return null;
         var nbuf: [80]u8 = undefined;
         const base = kiwix.sourceNameFor(&nbuf, file_name);
@@ -866,6 +878,10 @@ pub const Manager = struct {
             self.summaryPrint(out, "Stopped after making {d} vectors; run it again to continue.", .{r.made});
             return;
         }
+        if (r.unwritten) {
+            self.fail(out, "a vector could not be saved (is the disk full?); run it again to continue");
+            return;
+        }
         out.state = .completed;
         self.summaryPrint(out, "Made {d} vectors with {s}; {d} documents already had one or have no retained text. {d} documents now have a vector.", .{ r.made, e.settings.model, r.skipped, store.count(e.settings.vectorKey()) });
     }
@@ -894,6 +910,7 @@ pub const Manager = struct {
     fn runRebuild(self: *Manager, control: *connector.Control, out: *Outcome) void {
         var state = state_sqlite.SqliteStateStore.open(self.gpa, self.opts.state_path, self.opts.sync_off) catch return self.fail(out, "cannot open state.db");
         defer state.close();
+        state.recoverJobs() catch {};
         var content = content_sqlite.SqliteContentStore.open(self.gpa, self.opts.content_path, self.opts.sync_off) catch return self.fail(out, "cannot open content.db");
         defer content.close();
         var index = index_sqlite.SqliteIndex.open(self.opts.index_path, .{ .tokenizer = self.opts.tokenizer, .chunk_min_bytes = self.opts.chunk_min_bytes, .sync = if (self.opts.sync_off) .off else .normal }) catch |e|
@@ -1022,6 +1039,7 @@ pub const Manager = struct {
             .damaged => "DAMAGED",
             .newer_version => "written by a newer version",
             .needs_upgrade => "needs an upgrade",
+            .in_use => "in use, not checked",
             .unreadable => "UNREADABLE",
         };
     }
@@ -1098,6 +1116,8 @@ pub const Manager = struct {
         var gone: std.ArrayList([]const u8) = .empty;
         const cfg_path = self.opts.config_path orelse return gone.items;
         const store = self.opts.store orelse return gone.items;
+        store.edit_mutex.lockUncancelable(self.io);
+        defer store.edit_mutex.unlock(self.io);
         var text: []const u8 = Io.Dir.cwd().readFileAlloc(self.io, cfg_path, arena, .limited(16 * 1024 * 1024)) catch return gone.items;
         for (store.snapshot()) |s| {
             const at = s.optionString("path") orelse continue;
@@ -1135,6 +1155,7 @@ pub const Manager = struct {
             return;
         };
         out.submitted = r.removed;
+        if (r.removed > 0) sourcestore.forgetValidators(self.io, self.sources(), name);
         if (r.complete) {
             out.state = .completed;
             self.summaryPrint(out, "Removed {d} documents of {s} and forgot its import history.", .{ r.removed, name });

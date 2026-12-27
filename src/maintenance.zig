@@ -36,6 +36,8 @@ pub const FileState = enum {
     newer_version,
     /// Older than this program; any normal command upgrades it first.
     needs_upgrade,
+    /// Another process is writing it, so it could not be checked.
+    in_use,
     /// Could not be opened or read (permissions, I/O error).
     unreadable,
 };
@@ -161,7 +163,8 @@ pub fn checkWith(gpa: Allocator, io: Io, paths: Paths, control: ?*connector.Cont
                 idx.indexer().check() catch break :blk false;
                 break :blk true;
             };
-            r.index = if (intact) .ok else .damaged;
+            const busy = !intact and index_sqlite.busy(idx.db);
+            r.index = if (intact) .ok else if (busy) .in_use else .damaged;
             r.indexed = idx.count() catch null;
         } else |e| r.index = switch (e) {
             error.SchemaMismatch => .newer_version,

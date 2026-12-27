@@ -109,15 +109,28 @@ pub const OwnerLogin = struct {
             // Counted before the slow check, so that requests sent at once cannot all get past the limit.
             self.failures += 1;
         }
-        const ok = self.secret.verifyPassword(self.gpa, self.io, password);
+        // A copy of the hash: the password may be changed while the slow check runs.
+        var buf: [512]u8 = undefined;
+        const hash = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const h = self.secret.password_hash orelse return .not_set;
+            if (h.len > buf.len) return .wrong;
+            @memcpy(buf[0..h.len], h);
+            break :blk buf[0..h.len];
+        };
+        var check = self.secret;
+        check.password_hash = hash;
+        const ok = check.verifyPassword(self.gpa, self.io, password);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (!ok) return .wrong;
+        if (!std.mem.eql(u8, hash, self.secret.password_hash orelse return .wrong)) return .wrong;
         self.failures -|= 1;
         const max_age: u32 = self.days * 86400;
         const expiry = self.wall() + max_age;
         var v: [value_len]u8 = undefined;
-        sign(self.secret.password_hash.?, expiry, &v);
+        sign(hash, expiry, &v);
         return .{ .ok = .{ .value = v, .max_age = max_age } };
     }
 

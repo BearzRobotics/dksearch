@@ -59,6 +59,16 @@ pub const Cache = struct {
         return Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(4 * 1024 * 1024)) catch null;
     }
 
+    /// The stored thumbnail, unless what it was made from has changed (`changed`, nanoseconds) since it was stored.
+    pub fn getSince(self: *Cache, arena: Allocator, id: doc.Id, changed: ?i96) ?[]const u8 {
+        if (changed) |at| {
+            const path = self.pathOf(arena, id) catch return null;
+            const st = Io.Dir.cwd().statFile(self.io, path, .{}) catch return null;
+            if (at > st.mtime.nanoseconds) return null;
+        }
+        return self.get(arena, id);
+    }
+
     /// Keeps `bytes` as the thumbnail of `id`. A failure to write is not an error for the visitor: the thumbnail is just
     /// made again next time.
     pub fn put(self: *Cache, arena: Allocator, id: doc.Id, bytes: []const u8) void {

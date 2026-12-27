@@ -181,6 +181,10 @@ fn run(client: *http.Client, arena: Allocator, req: Request) Failure!Response {
         error.OutOfMemory => return error.OutOfMemory,
         error.ReadFailed => return if (response.bodyErr()) |_| error.BadResponse else error.Network,
     };
+    // A connection dropped part-way ends a counted body without an error: what is short is not the page.
+    if (response.head.content_encoding == .identity and req.method != .HEAD) if (response.head.content_length) |n| {
+        if (out.body.len != n) return error.Network;
+    };
     return out;
 }
 

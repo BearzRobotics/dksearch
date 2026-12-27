@@ -40,6 +40,9 @@ const failure_memory_ns: i96 = 15 * 60 * std.time.ns_per_s;
 pub const Restart = struct {
     ctx: *anyopaque,
     request: *const fn (ctx: *anyopaque) void,
+    /// Why a start with `next` would fail (a port in use, a file that cannot be read), or null. Asked before anything
+    /// is stopped.
+    problem: ?*const fn (ctx: *anyopaque, arena: Allocator, next: *const dk.config.Config) Allocator.Error!?[]const u8 = null,
 };
 
 pub const Options = struct {
@@ -624,6 +627,10 @@ pub const App = struct {
 
     /// Checks the configuration (the posted `text`, or the file) as `check-config` does; with `apply`, takes the file
     /// into use, all of it or none (docs/decisions/0111).
+    fn editMutex(self: *App) *Io.Mutex {
+        return if (self.opts.store) |st| &st.edit_mutex else &self.edit_mutex;
+    }
+
     fn configAction(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool, apply: bool) error{OutOfMemory}!Response {
         const params = switch (try self.checkAction(arena, req, auth, is_api)) {
             .ok => |p| p,
@@ -631,8 +638,8 @@ pub const App = struct {
         };
         const path = self.opts.config_path orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_config_file", .message = "the server was started without --config, so there is no configuration file" });
 
-        self.edit_mutex.lockUncancelable(self.io);
-        defer self.edit_mutex.unlock(self.io);
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
         // Posted text is only ever checked; a reload takes what is in the file.
         const posted: ?[]const u8 = if (apply) null else if (params.get("text")) |t| (if (t.len > 0) t else null) else null;
         const text = posted orelse (self.readConfigText(arena) orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "config_unreadable", .message = "cannot read the configuration file" }));
@@ -659,6 +666,7 @@ pub const App = struct {
             .restart => {
                 const hook = self.opts.restart orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "needs_restart", .message = "these changes need a restart, which this server cannot do itself; nothing was changed" });
                 if ((self.opts.jobs.?.current(arena) catch return error.OutOfMemory) != null) return actionFailure(arena, is_api, .{ .status = .conflict, .code = "busy", .message = "these changes need a restart, and an import is running; nothing was changed" });
+                if (hook.problem) |check| if (try check(hook.ctx, arena, &cfg)) |why| return configReport(arena, is_api, .conflict, .{ .outcome = "invalid", .message = try std.fmt.allocPrint(arena, "{s}; dksearch was not restarted and nothing was changed", .{why}) });
                 hook.request(hook.ctx);
                 return configReport(arena, is_api, .ok, .{ .outcome = "restarting", .message = "these changes need a restart; dksearch is restarting" });
             },
@@ -812,8 +820,8 @@ pub const App = struct {
         else
             return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be save, delete or toggle" });
 
-        self.edit_mutex.lockUncancelable(self.io);
-        defer self.edit_mutex.unlock(self.io);
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
 
         // Always start from the file as it is now, so edits made by hand meanwhile are kept.
         const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
@@ -900,8 +908,8 @@ pub const App = struct {
         };
         const path = self.opts.config_path orelse return actionFailure(arena, false, .{ .status = .conflict, .code = "no_config_file", .message = "the server was started without --config, so there is no configuration file to edit" });
         if (!self.canEditSources()) return actionFailure(arena, false, .{ .status = .conflict, .code = "no_config_file", .message = "editing settings is not available here" });
-        self.edit_mutex.lockUncancelable(self.io);
-        defer self.edit_mutex.unlock(self.io);
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
         const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" }),
@@ -956,8 +964,11 @@ pub const App = struct {
         var bad: ?[]const u8 = null;
         if (dk.config.loadFromSlice(self.gpa, path, text, &d)) |checked| {
             var c = checked;
-            c.deinit();
+            defer c.deinit();
             bad = try self.brandProblem(arena, path, text);
+            if (bad == null) if (hook.problem) |check| {
+                bad = try check(hook.ctx, arena, &c);
+            };
         } else |_| {
             bad = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ d.key(), if (d.key().len > 0) ": " else "", d.message() });
         }
@@ -982,7 +993,7 @@ pub const App = struct {
     /// The restart button, where a page says that something applies after a restart.
     fn writeRestartForm(self: *App, w: *Io.Writer, csrf: []const u8) !void {
         if (self.opts.restart == null or self.opts.config_path == null or self.opts.jobs == null) return;
-        try w.writeAll("<form class=\"inline\" action=\"/actions/restart\" method=\"post\" onsubmit=\"return confirm('Restart dksearch now? Searches in progress finish first; imports started here are cancelled and can be run again.')\"><input type=\"hidden\" name=\"csrf\" value=\"");
+        try w.writeAll("<form class=\"inline\" action=\"/actions/restart\" method=\"post\" data-confirm=\"Restart dksearch now? Searches in progress finish first; imports started here are cancelled and can be run again.\"><input type=\"hidden\" name=\"csrf\" value=\"");
         try html.writeEscaped(w, csrf);
         try w.writeAll("\"><button type=\"submit\" class=\"btn secondary\">Restart dksearch</button></form>");
     }
@@ -1802,8 +1813,8 @@ pub const App = struct {
             .{ .delete = name }
         else
             return actionFailure(arena, false, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be save or delete" });
-        self.edit_mutex.lockUncancelable(self.io);
-        defer self.edit_mutex.unlock(self.io);
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
         const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" }),
@@ -1864,8 +1875,8 @@ pub const App = struct {
         else
             return actionFailure(arena, false, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be save, delete, toggle or introduce" });
 
-        self.edit_mutex.lockUncancelable(self.io);
-        defer self.edit_mutex.unlock(self.io);
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
         const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" }),
@@ -1942,6 +1953,7 @@ pub const App = struct {
         if (!std.mem.eql(u8, pw, params.get("password2") orelse "")) return self.pageAccessWith(arena, csrf, "The two passwords are not the same.", .bad_request);
         const least = try self.minPassword(arena);
         if (pw.len < least or pw.len > dk.owner.max_password_len or !std.unicode.utf8ValidateSlice(pw)) return self.pageAccessWith(arena, csrf, try std.fmt.allocPrint(arena, "The password must be {d} to {d} characters.", .{ least, dk.owner.max_password_len }), .bad_request);
+        if (!std.mem.eql(u8, pw, std.mem.trim(u8, pw, " \t")) or std.mem.startsWith(u8, pw, "dkk_")) return self.pageAccessWith(arena, csrf, "The password cannot begin or end with a space, or begin with dkk_: the sign-in form could not send it.", .bad_request);
         owner.setPassword(pw) catch return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "owner_password_failed", .message = "the password could not be saved" });
         return self.pageAccess(arena, csrf, null, "The password is saved and works at once. The search page now has a Login button; anyone logged in with the old password is logged out.");
     }
@@ -1966,6 +1978,7 @@ pub const App = struct {
 
     fn writeUsers(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
         const store = self.opts.accounts orelse return w.writeAll("<section class=\"card\"><p>Accounts are not available on this server.</p></section>");
+        if (!try store.readable(arena)) try w.writeAll("<p class=\"notice err\" role=\"alert\">The accounts file (users.json in the data directory) cannot be read, so nobody can sign in to an account and no change is saved. Repair it or restore it from a copy.</p>");
         const data = try store.load(arena);
         const token = if (self.opts.jobs != null) csrf else null;
         if (token == null) try w.writeAll("<p class=\"muted\">Sign in with the password, with <code>actions = true</code> under <code>[admin]</code>, to change accounts here.</p>");
@@ -2518,8 +2531,8 @@ pub const App = struct {
         if (hours < 1 or hours > 720) return self.pageSafe(arena, csrf, "The unlock time must be a number of hours (1 to 720).", true);
         const tag_filter = params.get("tag_filter") orelse "moderate";
         if (!std.mem.eql(u8, tag_filter, "off") and !std.mem.eql(u8, tag_filter, "moderate") and !std.mem.eql(u8, tag_filter, "strict")) return self.pageSafe(arena, csrf, "The tag filter must be off, moderate or strict.", true);
-        self.edit_mutex.lockUncancelable(self.io);
-        defer self.edit_mutex.unlock(self.io);
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
         const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" }),
@@ -3539,8 +3552,8 @@ pub const App = struct {
                 const path = self.opts.config_path orelse return actionFailure(arena, false, .{ .status = .conflict, .code = "no_config_file", .message = "the server was started without --config, so there is no configuration file to edit" });
                 if (!self.canEditConfig()) return actionFailure(arena, false, .{ .status = .conflict, .code = "no_config_file", .message = "editing the configuration is not available here" });
                 const target = params.get("for") orelse "";
-                self.edit_mutex.lockUncancelable(self.io);
-                defer self.edit_mutex.unlock(self.io);
+                self.editMutex().lockUncancelable(self.io);
+                defer self.editMutex().unlock(self.io);
                 const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" }),
@@ -3588,8 +3601,8 @@ pub const App = struct {
         const folder_z = try arena.dupeSentinel(u8, folder, 0);
         if (dk.kiwix.freeBytes(folder_z) == null) return actionFailure(arena, false, .{ .status = .bad_request, .code = "folder_failed", .message = "that folder cannot be used (no such disk, or not writable)" });
         {
-            self.edit_mutex.lockUncancelable(self.io);
-            defer self.edit_mutex.unlock(self.io);
+            self.editMutex().lockUncancelable(self.io);
+            defer self.editMutex().unlock(self.io);
             const text = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(16 * 1024 * 1024)) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" }),
@@ -4618,7 +4631,7 @@ fn writeThumbsCard(app: *App, arena: Allocator, w: *Io.Writer, token: []const u8
     try w.writeAll("; when it is full the oldest are deleted. Now: ");
     try w.print("{d} thumbnails, ", .{st.files});
     try writeBytes(w, st.bytes);
-    try w.writeAll(".</p><form action=\"/actions/thumbs-clear\" method=\"post\" onsubmit=\"return confirm('Delete every thumbnail? They are made again when pictures are shown.')\"><input type=\"hidden\" name=\"csrf\" value=\"");
+    try w.writeAll(".</p><form action=\"/actions/thumbs-clear\" method=\"post\" data-confirm=\"Delete every thumbnail? They are made again when pictures are shown.\"><input type=\"hidden\" name=\"csrf\" value=\"");
     try html.writeEscaped(w, token);
     try w.writeAll("\"><button type=\"submit\" class=\"btn secondary\">Clear the thumbnail cache</button></form></section>\n");
 }

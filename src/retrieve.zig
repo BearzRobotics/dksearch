@@ -252,6 +252,8 @@ fn blocks(arena: Allocator, text: []const u8) Allocator.Error![]Block {
         const raw = text[pos..end];
         const trimmed = std.mem.trim(u8, raw, " \t\r\n");
         var b: Block = .{ .start = pos, .end = end, .kind = .text };
+        // The page of a block that has text ahead of its page break.
+        var before_break: ?u32 = null;
         if (pageMarker(trimmed)) |n| {
             // `<!-- page N -->`: what follows is on printed page N (0: not known).
             saw_pages = true;
@@ -265,6 +267,9 @@ fn blocks(arena: Allocator, text: []const u8) Allocator.Error![]Block {
             // A form feed or the marker: the next text is on the next page. Text sharing the block with a
             // form feed is kept.
             saw_pages = true;
+            if (std.mem.indexOfScalar(u8, raw, 0x0c)) |ff| {
+                if (std.mem.trim(u8, raw[0..ff], " \t\r\n").len > 0) before_break = page;
+            }
             page += @intCast(std.mem.count(u8, raw, "\x0c") + @intFromBool(std.mem.eql(u8, trimmed, "<!-- page break -->")));
             if (std.mem.eql(u8, trimmed, "<!-- page break -->")) {
                 b.kind = .page_break;
@@ -287,7 +292,7 @@ fn blocks(arena: Allocator, text: []const u8) Allocator.Error![]Block {
             b.images = refs.items;
             b.label = leadingLabel(b.text);
         }
-        b.page = if (saw_pages) page else null;
+        b.page = before_break orelse if (saw_pages) page else null;
         const path = try arena.alloc([]const u8, stack.items.len);
         for (stack.items, path) |s, *p| p.* = s.text;
         b.path = path;
@@ -741,11 +746,31 @@ pub fn isReferenceList(text: []const u8) bool {
 /// taking more than `per_document` of the first `n` while others have something to say. `document[i]` is the
 /// document of candidate `i`. Returns at most `n`.
 pub fn arrange(arena: Allocator, order: []const Scored, texts: []const []const u8, headings: []const []const u8, document: []const u32, per_document: usize, n: usize) Allocator.Error![]const Scored {
+    return arrangeWith(arena, order, texts, headings, document, &.{}, per_document, n);
+}
+
+/// Whether a title or a heading path names a preface or notes: matter about a work, not the work.
+pub fn isFrontOrBackMatter(title: []const u8, heading_path: []const u8) bool {
+    const names = [_][]const u8{ "preface", "foreword", "endnotes", "footnotes", "translator's preface", "editor's preface" };
+    var parts = std.mem.splitSequence(u8, heading_path, " / ");
+    while (parts.next()) |part| {
+        const p = std.mem.trim(u8, part, " .:*_");
+        for (names) |name| if (std.ascii.eqlIgnoreCase(p, name)) return true;
+    }
+    for (names) |name| {
+        if (!std.ascii.startsWithIgnoreCase(title, name)) continue;
+        if (title.len == name.len or std.mem.startsWith(u8, title[name.len..], " (")) return true;
+    }
+    return false;
+}
+
+/// `arrange`, with the passages marked in `editorial` (by place in the texts; empty: none) also moved behind.
+pub fn arrangeWith(arena: Allocator, order: []const Scored, texts: []const []const u8, headings: []const []const u8, document: []const u32, editorial: []const bool, per_document: usize, n: usize) Allocator.Error![]const Scored {
     var out: std.ArrayList(Scored) = .empty;
     const taken = try arena.alloc(bool, order.len);
     @memset(taken, false);
     const notes = try arena.alloc(bool, order.len);
-    for (order, notes) |s, *flag| flag.* = isReferenceList(texts[s.at]) or answer.standing(headings[s.at]) == .headnotes;
+    for (order, notes) |s, *flag| flag.* = isReferenceList(texts[s.at]) or answer.standing(headings[s.at]) == .headnotes or (s.at < editorial.len and editorial[s.at]);
     // First round: real text within each document's share. Then the rest of the real text, then the lists.
     for (0..3) |round| {
         for (order, 0..) |s, i| {
@@ -925,8 +950,11 @@ pub fn isTranslation(title: []const u8) bool {
     return false;
 }
 
-/// A document address without its extension: the same work in several file formats has the same stem.
+/// A file's address without its extension: the same work in several file formats has the same stem. Only a plain
+/// file in a known format has one. Any other address is its own: a web address often differs from its neighbours only
+/// after a dot (`section-1910.134`, `view.xhtml?req=...`), and `#page=` names one work inside a book.
 pub fn stemOf(url: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, url, "file://") or std.mem.indexOfAny(u8, url, "?#") != null or formatRank(url) >= 8) return url;
     const slash = std.mem.lastIndexOfScalar(u8, url, '/') orelse 0;
     const dot = std.mem.lastIndexOfScalar(u8, url, '.') orelse return url;
     return if (dot > slash) url[0..dot] else url;
@@ -1034,6 +1062,7 @@ test "a question becomes its meaningful words joined by OR; query-language queri
     try testing.expectEqualStrings("the of", try candidateQuery(a, "the of")); // nothing meaningful: as typed
     try testing.expectEqualStrings("file:///b/Book", stemOf("file:///b/Book.pdf"));
     try testing.expectEqualStrings("https://x.org/a.b/c", stemOf("https://x.org/a.b/c"));
+    for ([_][]const u8{ "https://ecfr.gov/current/title-29/section-1910.134", "https://uscode.house.gov/view.xhtml?req=a", "file:///r/court-rules.pdf#page=4", "file:///b/St._Louis" }) |u| try testing.expectEqualStrings(u, stemOf(u));
     try testing.expect(formatRank("x.md") < formatRank("x.epub") and formatRank("x.epub") < formatRank("x.pdf") and formatRank("x.pdf") < formatRank("x.zzz"));
 }
 

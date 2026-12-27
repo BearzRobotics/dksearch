@@ -100,7 +100,37 @@ const max_tag_bytes = 8192;
 /// (each such tag costs a scan to `max_tag_bytes`, so hostile input could otherwise make the work quadratic).
 const max_quote_failures = 64;
 
-const Budget = struct { failures: u32 = 0 };
+/// Scans past the window that found no closing quote and `>` (each costs the rest of the page).
+const max_long_failures = 4;
+
+const Budget = struct {
+    failures: u32 = 0,
+    long_failures: u32 = 0,
+    /// A search went to the end of the page without meeting a `>`: no later one can.
+    no_gt: bool = false,
+};
+
+/// Elements that can carry a very long attribute (an inline `data:` picture, embedded JSON). Only these are followed
+/// past the window, so that "a <b" in running text cannot swallow what comes after it.
+const long_tags = [_][]const u8{
+    "a",      "area",     "article", "body",   "button",  "canvas", "div",     "embed",  "figure", "form", "h1",    "h2",     "h3",
+    "h4",     "h5",       "h6",      "iframe", "image",   "img",    "input",   "label",  "li",     "link", "meta",  "object", "ol",
+    "option", "p",        "param",   "path",   "picture", "script", "section", "select", "source", "span", "style", "svg",    "table",
+    "td",     "textarea", "th",      "tr",     "track",   "ul",     "use",     "video",  "audio",
+};
+
+/// Whether `name`, followed by `after`, is the start of a real element that may be longer than the window.
+pub fn mayBeLongTag(name: []const u8, after: u8) bool {
+    return (std.ascii.isWhitespace(after) or after == '/') and isOneOf(name, &long_tags);
+}
+
+/// The longest prefix of `s` that is at most `max` bytes and does not end inside a UTF-8 character.
+pub fn utf8Prefix(s: []const u8, max: usize) []const u8 {
+    if (s.len <= max) return s;
+    var n = max;
+    while (n > 0 and (s[n] & 0xC0) == 0x80) n -= 1;
+    return s[0..n];
+}
 
 /// A tag starting at `i` (the `<`), if it looks like one. The tag ends at the first `>` that is not inside a quoted
 /// attribute value, as in a browser, so `<span data-x='{"a":"<b>"}'>` is one tag; if a quote never closes the first
@@ -115,28 +145,66 @@ fn tagAt(s: []const u8, i: usize, budget: *Budget) ?Tag {
     if (j == start) return null; // "a < b" or "<>" is text
     const name_end = j;
     var gt: ?usize = null;
+    var quote: u8 = 0;
+    var last: u8 = 0; // the last character that is not white space, outside quotes
+    var gt_in_quote = false; // the quoted value open now has a `>` in it
+    var scanned = false;
     if (budget.failures < max_quote_failures) {
-        var quote: u8 = 0;
-        var last: u8 = 0; // the last character that is not white space, outside quotes
+        scanned = true;
         var k = name_end;
         while (k < limit) : (k += 1) {
             const c = s[k];
             if (quote != 0) {
-                if (c == quote) quote = 0;
+                if (c == quote) quote = 0 else if (c == '>') gt_in_quote = true;
                 continue;
             }
             if ((c == '"' or c == '\'') and last == '=') {
                 quote = c;
+                gt_in_quote = false;
             } else if (c == '>') {
                 gt = k;
                 break;
             }
             if (!std.ascii.isWhitespace(c)) last = c;
         }
-        if (gt == null) budget.failures += 1;
     }
-    const end = gt orelse (std.mem.indexOfScalarPos(u8, s[0..limit], i + 1, '>') orelse return null);
+    const end = gt orelse found: {
+        const near = std.mem.indexOfScalarPos(u8, s[0..limit], i + 1, '>');
+        // A real element with a very long attribute is followed past the window: when the window has no `>` at all,
+        // or only inside values that closed. (A `>` in the value still open means a quote that was never meant.)
+        const follow = limit < s.len and mayBeLongTag(s[start..name_end], s[name_end]) and (near == null or (scanned and !(quote != 0 and gt_in_quote)));
+        if (follow and scanned and budget.long_failures < max_long_failures) {
+            if (quotedEnd(s, limit, quote, last)) |e| break :found e;
+            budget.long_failures += 1;
+        }
+        if (scanned) budget.failures += 1;
+        if (near) |n| break :found n;
+        if (!follow or budget.no_gt) return null;
+        break :found std.mem.indexOfScalarPos(u8, s, limit, '>') orelse {
+            budget.no_gt = true;
+            return null;
+        };
+    };
     return .{ .name = s[start..name_end], .closing = closing, .self_closing = s[end - 1] == '/', .end = end + 1 };
+}
+
+/// The `>` that ends a tag, from `from`, with `quote` and `last` as the scan up to there left them.
+fn quotedEnd(s: []const u8, from: usize, quote_in: u8, last_in: u8) ?usize {
+    var quote = quote_in;
+    var last = last_in;
+    var k = from;
+    while (k < s.len) : (k += 1) {
+        const c = s[k];
+        if (quote != 0) {
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if ((c == '"' or c == '\'') and last == '=') {
+            quote = c;
+        } else if (c == '>') return k;
+        if (!std.ascii.isWhitespace(c)) last = c;
+    }
+    return null;
 }
 
 fn indexOf(name: []const u8, list: []const []const u8) ?usize {
@@ -166,23 +234,33 @@ fn entity(arena: Allocator, out: *std.ArrayList(u8), s: []const u8, i: *usize) A
     const semi = std.mem.indexOfScalarPos(u8, s[0..@min(s.len, start + 12)], start + 1, ';') orelse return false;
     const name = s[start + 1 .. semi];
     const named = [_]struct { []const u8, []const u8 }{
-        .{ "nbsp", " " },          .{ "amp", "&" },          .{ "lt", "<" },           .{ "gt", ">" },
-        .{ "quot", "\"" },         .{ "apos", "'" },         .{ "ndash", "\u{2013}" }, .{ "mdash", "\u{2014}" },
-        .{ "hellip", "\u{2026}" }, .{ "rsquo", "\u{2019}" }, .{ "lsquo", "\u{2018}" }, .{ "rdquo", "\u{201d}" },
-        .{ "ldquo", "\u{201c}" },  .{ "copy", "\u{a9}" },    .{ "times", "\u{d7}" },   .{ "deg", "\u{b0}" },
-        .{ "bull", "\u{2022}" },   .{ "middot", "\u{b7}" },  .{ "laquo", "\u{ab}" },   .{ "raquo", "\u{bb}" },
-        .{ "reg", "\u{ae}" },      .{ "trade", "\u{2122}" }, .{ "euro", "\u{20ac}" },  .{ "pound", "\u{a3}" },
-        .{ "yen", "\u{a5}" },      .{ "cent", "\u{a2}" },    .{ "sect", "\u{a7}" },    .{ "para", "\u{b6}" },
-        .{ "larr", "\u{2190}" },   .{ "rarr", "\u{2192}" },  .{ "uarr", "\u{2191}" },  .{ "darr", "\u{2193}" },
-        .{ "sbquo", "\u{201a}" },  .{ "bdquo", "\u{201e}" }, .{ "prime", "\u{2032}" }, .{ "minus", "\u{2212}" },
-        .{ "ensp", " " },          .{ "emsp", " " },         .{ "thinsp", " " },       .{ "shy", "" },
-        .{ "plusmn", "\u{b1}" },   .{ "frac12", "\u{bd}" },  .{ "micro", "\u{b5}" },   .{ "check", "\u{2713}" },
+        .{ "nbsp", " " },         .{ "amp", "&" },           .{ "lt", "<" },             .{ "gt", ">" },
+        .{ "OElig", "\u{152}" },  .{ "oelig", "\u{153}" },   .{ "Scaron", "\u{160}" },   .{ "scaron", "\u{161}" },
+        .{ "Yuml", "\u{178}" },   .{ "fnof", "\u{192}" },    .{ "thetasym", "\u{3d1}" }, .{ "upsih", "\u{3d2}" },
+        .{ "piv", "\u{3d6}" },    .{ "quot", "\"" },         .{ "apos", "'" },           .{ "ndash", "\u{2013}" },
+        .{ "mdash", "\u{2014}" }, .{ "hellip", "\u{2026}" }, .{ "rsquo", "\u{2019}" },   .{ "lsquo", "\u{2018}" },
+        .{ "rdquo", "\u{201d}" }, .{ "ldquo", "\u{201c}" },  .{ "copy", "\u{a9}" },      .{ "times", "\u{d7}" },
+        .{ "deg", "\u{b0}" },     .{ "bull", "\u{2022}" },   .{ "middot", "\u{b7}" },    .{ "laquo", "\u{ab}" },
+        .{ "raquo", "\u{bb}" },   .{ "reg", "\u{ae}" },      .{ "trade", "\u{2122}" },   .{ "euro", "\u{20ac}" },
+        .{ "pound", "\u{a3}" },   .{ "yen", "\u{a5}" },      .{ "cent", "\u{a2}" },      .{ "sect", "\u{a7}" },
+        .{ "para", "\u{b6}" },    .{ "larr", "\u{2190}" },   .{ "rarr", "\u{2192}" },    .{ "uarr", "\u{2191}" },
+        .{ "darr", "\u{2193}" },  .{ "sbquo", "\u{201a}" },  .{ "bdquo", "\u{201e}" },   .{ "prime", "\u{2032}" },
+        .{ "minus", "\u{2212}" }, .{ "ensp", " " },          .{ "emsp", " " },           .{ "thinsp", " " },
+        .{ "shy", "" },           .{ "plusmn", "\u{b1}" },   .{ "frac12", "\u{bd}" },    .{ "micro", "\u{b5}" },
+        .{ "check", "\u{2713}" },
     };
     for (named) |n| if (std.mem.eql(u8, name, n[0])) {
         try out.appendSlice(arena, n[1]);
         i.* = semi + 1;
         return true;
     };
+    if (namedLetter(name)) |cp| {
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(cp, &buf) catch return false;
+        try out.appendSlice(arena, buf[0..n]);
+        i.* = semi + 1;
+        return true;
+    }
     if (name.len >= 2 and name[0] == '#') {
         const cp = (if (name[1] == 'x' or name[1] == 'X')
             std.fmt.parseInt(u21, name[2..], 16)
@@ -196,6 +274,31 @@ fn entity(arena: Allocator, out: *std.ArrayList(u8), s: []const u8, i: *usize) A
         return true;
     }
     return false;
+}
+
+/// The names of U+00A0 to U+00FF, in order (the Latin-1 set of HTML).
+const latin1_names = [96][]const u8{
+    "nbsp",   "iexcl",  "cent",   "pound",  "curren", "yen",    "brvbar", "sect",   "uml",    "copy",   "ordf",   "laquo",
+    "not",    "shy",    "reg",    "macr",   "deg",    "plusmn", "sup2",   "sup3",   "acute",  "micro",  "para",   "middot",
+    "cedil",  "sup1",   "ordm",   "raquo",  "frac14", "frac12", "frac34", "iquest", "Agrave", "Aacute", "Acirc",  "Atilde",
+    "Auml",   "Aring",  "AElig",  "Ccedil", "Egrave", "Eacute", "Ecirc",  "Euml",   "Igrave", "Iacute", "Icirc",  "Iuml",
+    "ETH",    "Ntilde", "Ograve", "Oacute", "Ocirc",  "Otilde", "Ouml",   "times",  "Oslash", "Ugrave", "Uacute", "Ucirc",
+    "Uuml",   "Yacute", "THORN",  "szlig",  "agrave", "aacute", "acirc",  "atilde", "auml",   "aring",  "aelig",  "ccedil",
+    "egrave", "eacute", "ecirc",  "euml",   "igrave", "iacute", "icirc",  "iuml",   "eth",    "ntilde", "ograve", "oacute",
+    "ocirc",  "otilde", "ouml",   "divide", "oslash", "ugrave", "uacute", "ucirc",  "uuml",   "yacute", "thorn",  "yuml",
+};
+
+/// The Greek letters' names from U+0391; "" where there is no letter.
+const greek_capitals = [_][]const u8{ "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa", "Lambda", "Mu", "Nu", "Xi", "Omicron", "Pi", "Rho", "", "Sigma", "Tau", "Upsilon", "Phi", "Chi", "Psi", "Omega" };
+const greek_small = [_][]const u8{ "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "sigmaf", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega" };
+
+/// The character of a Latin-1 or Greek letter's entity name (case matters).
+fn namedLetter(name: []const u8) ?u21 {
+    if (name.len == 0 or name[0] == '#') return null;
+    for (latin1_names, 0xA0..) |n, cp| if (std.mem.eql(u8, name, n)) return @intCast(cp);
+    for (greek_capitals, 0x391..) |n, cp| if (std.mem.eql(u8, name, n)) return @intCast(cp);
+    for (greek_small, 0x3B1..) |n, cp| if (std.mem.eql(u8, name, n)) return @intCast(cp);
+    return null;
 }
 
 /// Trims lines, collapses runs of spaces and of blank lines.
@@ -616,10 +719,8 @@ fn readMetaFacts(arena: Allocator, name: []const u8, content: []const u8, out: *
 fn cleanDescription(arena: Allocator, raw: []const u8) Allocator.Error!?[]const u8 {
     const t = std.mem.trim(u8, raw, " \t\r\n");
     if (t.len == 0) return null;
-    const decoded = try decodeEntities(arena, t[0..@min(t.len, max_description * 2)]);
-    var end = @min(decoded.len, max_description);
-    while (end > 0 and end < decoded.len and (decoded[end] & 0xC0) == 0x80) end -= 1; // not inside a character
-    return decoded[0..end];
+    const decoded = try decodeEntities(arena, utf8Prefix(t, max_description * 2));
+    return utf8Prefix(decoded, max_description);
 }
 
 pub fn scanWith(arena: Allocator, html: []const u8, max_links: usize, max_images: usize) Allocator.Error!Scan {
@@ -1162,4 +1263,39 @@ test "author, dates, type, duration and size come from metas and JSON-LD" {
     // An author that is an address, a date that is not one, and a duration of nonsense give nothing.
     const bad = try scanWith(a, "<meta name=author content='https://example.org/u/1'><meta name=date content='soon'><meta property=og:video:duration content='0'>", 10, 0);
     try testing.expect(bad.author == null and bad.published_at == null and bad.facts.len == 0);
+}
+
+test "a tag longer than the window is still a tag: an inline picture is not text" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data: [40_000]u8 = @splat('Q');
+    const html = try std.fmt.allocPrint(a, "<p>before</p><img alt=\"a > b\" src=\"data:image/png;base64,{s}\"><p>after <a href=x>link</a></p>", .{data});
+    try testing.expectEqualStrings("before\nafter link", try toText(a, html));
+    const scanned = try scan(a, html, 10);
+    try testing.expectEqual(@as(usize, 1), scanned.links.len);
+    // A quote that never closes: the next > ends it.
+    const odd = try std.fmt.allocPrint(a, "x<div title=\"{s}>y", .{data});
+    try testing.expectEqualStrings("x\ny", try toText(a, odd));
+    // Not an element's name: it stays text, and so does a tag that never ends.
+    const prose = try std.fmt.allocPrint(a, "if x <n {s} then> y", .{data});
+    try testing.expectEqualStrings(prose, try toText(a, prose));
+    var open: std.ArrayList(u8) = .empty;
+    for (0..20_000) |_| try open.appendSlice(a, "<a \"x ");
+    _ = try toText(a, open.items);
+}
+
+test "the Latin-1 and Greek named entities are decoded" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("caf\u{e9} \u{c9}mile \u{df} \u{ff} \u{f7} \u{bf}", try decodeEntities(a, "caf&eacute; &Eacute;mile &szlig; &yuml; &divide; &iquest;"));
+    try testing.expectEqualStrings("\u{3b1}\u{3b2}\u{3a9}\u{3c2}\u{3c3}\u{3a3} \u{153}uvre \u{152}", try decodeEntities(a, "&alpha;&beta;&Omega;&sigmaf;&sigma;&Sigma; &oelig;uvre &OElig;"));
+    try testing.expectEqualStrings("a b", try toText(a, "a&nbsp;b&shy;"));
+}
+
+test "cutting text never splits a character" {
+    try testing.expectEqualStrings("ab", utf8Prefix("ab\u{e9}", 3));
+    try testing.expectEqualStrings("ab\u{e9}", utf8Prefix("ab\u{e9}", 4));
+    try testing.expectEqualStrings("", utf8Prefix("\u{65e5}", 2));
 }

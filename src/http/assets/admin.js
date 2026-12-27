@@ -1,6 +1,11 @@
 // Live progress for the administration dashboard. No data from the server is
 // ever put into the page as markup: only textContent and attributes are set.
 "use strict";
+// Asks before a form that cannot be undone is sent (the page's security policy allows no inline handlers).
+document.addEventListener("submit", function (e) {
+  var ask = e.target.getAttribute("data-confirm");
+  if (ask && !window.confirm(ask)) e.preventDefault();
+});
 (function () {
   var card, bar;
   var polling = false;

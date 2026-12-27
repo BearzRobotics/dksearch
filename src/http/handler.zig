@@ -213,6 +213,8 @@ pub const Services = struct {
     scope: dk.access.Scope = .{},
     /// True if the caller presented a valid API key (as opposed to being anonymous).
     keyed: bool = false,
+    /// Another site sent the browser here: nothing is asked or saved on its say-so.
+    cross_site: bool = false,
     /// Limits how often visitors without a key can set off work beyond the search itself.
     throttle: ?*Throttle = null,
     /// Set for a request over that limit: it is searched, without meaning, other nodes or the web.
@@ -259,10 +261,12 @@ fn wantsCostly(services: Services, r: Route, params: query.Params) bool {
     // Retrieval compares passages with a model, and an answer asks one several times.
     if (r == .api_retrieve and services.embed != null and params.get("q") != null) return true;
     if ((r == .chat_page or r == .chat_live or r == .api_answer) and services.answers != null and params.get("q") != null) return true;
+    if (params.get("answer") != null and services.answers != null and params.get("q") != null) return true;
     if (wantsSemantic(params) and services.embed != null) return true;
     if (wantsPeers(params) and services.peers != null) return true;
     const fb = services.fallback orelse return false;
     if (fb.service == null or params.get("q") == null) return false;
+    if (params.get("fallback")) |v| if (std.mem.eql(u8, v, "1")) return true;
     return fb.auto or if (params.get("web")) |v| std.mem.eql(u8, v, "1") else false;
 }
 
@@ -439,6 +443,8 @@ pub const Caller = struct {
     accept_language: ?[]const u8 = null,
     content_type: ?[]const u8 = null,
     signed: ?dk.identity.Signed = null,
+    /// The browser says another site sent it here (`Sec-Fetch-Site: cross-site`).
+    cross_site: bool = false,
     /// A `dk-nonce` without a signature: the caller only wants the answer signed.
     nonce_only: ?[]const u8 = null,
 };
@@ -571,6 +577,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .ok => |c| {
             services.scope = c.scope;
             services.keyed = c.keyed;
+            services.cross_site = caller.cross_site;
             services.is_owner = c.owner;
             services.user = c.user;
             // Safe search applies unless this caller is adult (a key marked so) or has unlocked this browser.
@@ -583,7 +590,10 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
                 resp.headers = headersWith(arena, &.{ .{ .name = "retry-after", .value = secs }, no_store });
                 return resp;
             }
-            if (!c.keyed) if (services.throttle) |t2| if (wantsCostly(services, r, t.params) and !t2.allow()) {
+            const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+            // An account anyone may make for themselves is no more trusted with the model than a visitor.
+            const open_account = c.user != null and services.accounts != null and (try services.accounts.?.load(arena)).settings.registration == .open;
+            if (!c.keyed or open_account) if (services.throttle) |t2| if ((wantsCostly(services, r, t.params) or std.mem.endsWith(u8, path, "/translate")) and !t2.allow()) {
                 services.throttled = true;
             };
         },
@@ -594,7 +604,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         },
     }
     // Copying documents needs a key, however open the server is to anonymous searches.
-    if ((r == .api_export or r == .api_peers) and !services.keyed) {
+    if ((r == .api_export or r == .api_peers) and (!services.keyed or services.user != null)) {
         var resp = try apiError(arena, .unauthorized, "key_required", "exporting documents needs an API key (Authorization: Bearer ...)");
         resp.headers = headersWith(arena, &.{ .{ .name = "www-authenticate", .value = "Bearer" }, no_store });
         return resp;
@@ -1115,14 +1125,38 @@ fn retrieveChunks(arena: Allocator, searcher: dk.search.Searcher, services: Serv
         w.writeAll("&source=") catch return error.OutOfMemory;
         query.writeEncoded(w, s) catch return error.OutOfMemory;
     }
-    const t = query.parseTarget(arena, target.written()) catch return error.OutOfMemory;
-    var resp = try apiRetrieve(arena, searcher, services, t.params);
-    // Narrowing to a tag must never leave a question with nothing that it would have had.
-    if (tagged > untagged and std.mem.indexOf(u8, resp.body, "\"chunks\":[]") != null) {
-        const all = try std.mem.concat(arena, u8, &.{ target.written()[0..untagged], target.written()[tagged..] });
-        const again = query.parseTarget(arena, all) catch return error.OutOfMemory;
-        resp = try apiRetrieve(arena, searcher, services, again.params);
+    const narrowed = try chunksOf(arena, searcher, services, target.written(), timed_out);
+    if (tagged == untagged) return narrowed;
+    // A tag the model picked may be wrong: what carries it and what would have been found without it take turns.
+    const all = try std.mem.concat(arena, u8, &.{ target.written()[0..untagged], target.written()[tagged..] });
+    const wide = try chunksOf(arena, searcher, services, all, timed_out);
+    var out: std.ArrayList(std.json.Value) = .empty;
+    var i: usize = 0;
+    while (out.items.len < k and (i < narrowed.len or i < wide.len)) : (i += 1) {
+        for ([_][]const std.json.Value{ narrowed, wide }) |list| {
+            if (i >= list.len or out.items.len >= k) continue;
+            const had = for (out.items) |o| {
+                if (samePiece(o, list[i])) break true;
+            } else false;
+            if (!had) try out.append(arena, list[i]);
+        }
     }
+    return out.items;
+}
+
+fn samePiece(a: std.json.Value, b: std.json.Value) bool {
+    if (a != .object or b != .object) return false;
+    const da = a.object.get("doc_id") orelse return false;
+    const db = b.object.get("doc_id") orelse return false;
+    const ta = a.object.get("text") orelse return false;
+    const tb = b.object.get("text") orelse return false;
+    return da == .string and db == .string and ta == .string and tb == .string and
+        std.mem.eql(u8, da.string, db.string) and std.mem.eql(u8, ta.string, tb.string);
+}
+
+fn chunksOf(arena: Allocator, searcher: dk.search.Searcher, services: Services, target: []const u8, timed_out: *bool) error{OutOfMemory}![]const std.json.Value {
+    const t = query.parseTarget(arena, target) catch return error.OutOfMemory;
+    const resp = try apiRetrieve(arena, searcher, services, t.params);
     if (resp.status != .ok) return &.{};
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, resp.body, .{}) catch return &.{};
     if (parsed != .object) return &.{};
@@ -1267,6 +1301,7 @@ fn meaningPassages(arena: Allocator, searcher: dk.search.Searcher, services: Ser
         const hit = (searcher.info(arena, n.id) catch null) orelse continue;
         if (!services.scope.allows(hit.connector) or hitBlocked(services, hit)) continue;
         if (!chosen(services, hit.connector)) continue;
+        if (isEditors(hit.tags) or dk.retrieve.isFrontOrBackMatter(hit.title orelse "", "")) continue;
         if (!(searcher.visible(arena, n.id, services.safe) catch false)) continue;
         const text = store.get(arena, n.id) catch continue;
         const chunks = dk.retrieve.chunk(arena, limitedText(text), .{ .chunk_chars = 1200, .overlap = 150 }) catch return error.OutOfMemory;
@@ -1575,6 +1610,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         live.status(try std.fmt.allocPrint(arena, "Reading {d} passages and writing…", .{list.items.len}));
         sink = .{ .ctx = &live, .write = LiveWords.take };
     }
+    try dk.answer.fit(arena, list.items, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, svc.max_chars);
     const text = svc.answerTo(arena, q, list.items, sink, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, services.draw, services.notes) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
@@ -2247,9 +2283,11 @@ fn withFirstSnippets(arena: Allocator, services: Services, hits: []const dk.sear
     for (hits, out) |h, *dst| {
         dst.* = h;
         if (h.snippet != null or h.node != null) continue;
-        const text = store.get(arena, h.id) catch continue;
-        const got = try dk.snippets.more(arena, text, terms, null, 1);
-        if (got.len > 0) dst.snippet = got[0];
+        var one = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer one.deinit();
+        const text = store.get(one.allocator(), h.id) catch continue;
+        const got = try dk.snippets.more(one.allocator(), text, terms, null, 1);
+        if (got.len > 0) dst.snippet = try arena.dupe(u8, got[0]);
     }
     return out;
 }
@@ -2263,8 +2301,13 @@ fn withMoreSnippets(arena: Allocator, services: Services, hits: []const dk.searc
     for (hits, out) |h, *dst| {
         dst.* = h;
         if (h.node != null) continue;
-        const text = store.get(arena, h.id) catch continue;
-        dst.more_snippets = try dk.snippets.more(arena, text, terms, h.snippet, n - 1);
+        var one = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer one.deinit();
+        const text = store.get(one.allocator(), h.id) catch continue;
+        const got = try dk.snippets.more(one.allocator(), text, terms, h.snippet, n - 1);
+        const kept = try arena.alloc([]const u8, got.len);
+        for (got, kept) |g, *k| k.* = try arena.dupe(u8, g);
+        dst.more_snippets = kept;
     }
     return out;
 }
@@ -2403,6 +2446,7 @@ fn translation(arena: Allocator, services: Services, id: dk.document.Id, hit: dk
     if (all.len == 0) return htmlError(arena, .not_found, "Not found", "This document has no text.");
     const n = std.fmt.parseInt(usize, params.get("part") orelse "1", 10) catch 0;
     if (n == 0 or n > all.len) return htmlError(arena, .not_found, "Not found", "No such part of this document.");
+    if (services.throttled) return htmlError(arena, .too_many_requests, "Too many requests", "Too many requests just now; try the translation again shortly.");
     const text = svc.translate(arena, all[n - 1]) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => htmlError(arena, .too_many_requests, "Busy", "The model has done all it may this minute. Try again shortly."),
@@ -2504,6 +2548,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     const hit = info orelse return htmlError(arena, .not_found, "Not found", "No such document.");
     // A document outside the caller's scope, or of a blocked domain, is as good as absent.
     if (!services.scope.allows(hit.connector) or hitBlocked(services, hit)) return htmlError(arena, .not_found, "Not found", "No such document.");
+    if (services.safe and !(searcher.visible(arena, id, true) catch false)) return htmlError(arena, .not_found, "Not found", "No such document.");
     if (want_citing) return citedBy(arena, searcher, services, id, hit);
     if (want_translation) return translation(arena, services, id, hit, params);
     if (want_pdf) return if (services.originals) |orig| documentPdf(arena, orig, hit, want_page) else htmlError(arena, .not_found, "Not found", "PDFs are not served here.");
@@ -2665,12 +2710,24 @@ fn hasThumbnail(arena: Allocator, services: Services, h: dk.search.Hit) error{Ou
 }
 
 /// The cover of a book as a small JPEG: an e-book's own cover picture, or the first page of a document's PDF.
+var covers_busy: std.atomic.Value(u32) = .init(0);
+
 fn coverThumbnail(arena: Allocator, services: Services, cache: *dk.thumbcache.Cache, id: dk.document.Id, hit: dk.search.Hit) error{OutOfMemory}!Response {
     const gone = try htmlError(arena, .not_found, "Not found", "No cover here.");
     const o = services.originals orelse return gone;
     const url = hit.url orelse return gone;
     if (!o.serves(hit.connector, url)) return gone;
-    if (cache.get(arena, id)) |bytes| return thumbnailResponse(arena, bytes);
+    const changed = try o.changedAt(arena, hit.connector, url);
+    if (cache.getSince(arena, id, changed)) |bytes| return if (bytes.len == 0) gone else thumbnailResponse(arena, bytes);
+    // Opening a book takes memory and time, so only a few covers are made at once; the rest wait their turn.
+    var turns: u32 = 0;
+    while (covers_busy.fetchAdd(1, .acquire) >= dk.thumbcache.max_concurrent) : (turns += 1) {
+        _ = covers_busy.fetchSub(1, .release);
+        if (turns >= 80) return .{ .status = .service_unavailable, .content_type = "text/plain; charset=utf-8", .body = "busy", .headers = headersWith(arena, &.{no_store}) };
+        std.Io.sleep(cache.io, .fromMilliseconds(100), .awake) catch return gone;
+    }
+    defer _ = covers_busy.fetchSub(1, .release);
+    if (cache.getSince(arena, id, changed)) |bytes| return if (bytes.len == 0) gone else thumbnailResponse(arena, bytes);
     const original: []const u8 = if (dk.ebooks.kindOf(url) != null) blk: {
         const served = o.read(arena, hit.connector, url) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gone;
         var book = dk.ebooks.lib.Publication.open(arena, served.bytes, .{}, null) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gone;
@@ -2681,6 +2738,7 @@ fn coverThumbnail(arena: Allocator, services: Services, cache: *dk.thumbcache.Ca
         while (r < @min(book.resources.len, 200)) : (r += 1) {
             if (try reader.picture(arena, &book, r)) |first| break :blk try arena.dupe(u8, first.bytes);
         }
+        cache.put(arena, id, "");
         return gone;
     } else blk: {
         const path = try o.pdfPath(arena, hit.connector, url) orelse return gone;
@@ -2701,7 +2759,8 @@ fn thumbnail(arena: Allocator, services: Services, id: dk.document.Id, hit: dk.s
     const hex = std.fmt.bytesToHex(id, .lower);
     const is_file = if (hit.url) |u| std.mem.startsWith(u8, u, "file://") else false;
     const original_route = try std.fmt.allocPrint(arena, "/doc/{s}/{s}", .{ &hex, if (is_file) "file" else "image" });
-    if (cache.get(arena, id)) |bytes| return thumbnailResponse(arena, bytes);
+    const changed: ?i96 = if (is_file and services.originals != null) try services.originals.?.changedAt(arena, hit.connector, hit.url.?) else null;
+    if (cache.getSince(arena, id, changed)) |bytes| return thumbnailResponse(arena, bytes);
     // The original.
     const original: []const u8 = blk: {
         if (is_file) {
@@ -3121,7 +3180,10 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     // be among the candidates at all, so the best few by title are added for each word.
     var by_name: std.ArrayList(dk.search.Hit) = .empty;
     var named: usize = 0;
-    if (meaningful.items.len > 1) for (meaningful.items) |term| {
+    // Not for a question that says what it wants (a citation, or words ranked apart from the ones searched): pages
+    // that merely have a common word in their title would get into an answer promised from the cited text.
+    const by_title_wanted = about == null and std.mem.indexOf(u8, params.get("q") orelse "", "title:") == null;
+    if (by_title_wanted and meaningful.items.len > 1) for (meaningful.items) |term| {
         if (named >= 4) break;
         if (term.len < 4) continue;
         var by_title = q;
@@ -3146,11 +3208,23 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     var first_hits: std.ArrayList(dk.search.Hit) = .empty;
     const preferred = try preferredSources(arena, services);
     for (preferred) |name| {
+        // Filters on one field are alternatives, so adding the name to a choice that leaves it out would bring it back.
+        var restricted = false;
+        var picked = false;
+        var others: std.ArrayList(dk.search.Filter) = .empty;
+        for (q.filters) |f| {
+            if (f.field == .source and !f.negate) {
+                restricted = true;
+                if (std.mem.eql(u8, f.text, name)) picked = true;
+            } else try others.append(arena, f);
+        }
+        if (restricted and !picked) continue;
         const filters = try arena.alloc([]const u8, q.filter_strings.len + 1);
         @memcpy(filters[0..q.filter_strings.len], q.filter_strings);
         filters[q.filter_strings.len] = try std.fmt.allocPrint(arena, "source:{s}", .{name});
         var alone = q;
         alone.filter_strings = filters;
+        alone.filters = others.items;
         alone.limit = 10;
         if (searcher.search(arena, alone)) |found| try first_hits.appendSlice(arena, found.hits) else |_| {}
         if (searcher.searchChunks(arena, alone, 10)) |found| try chunk_list.appendSlice(arena, found) else |_| {}
@@ -3285,7 +3359,12 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
         }
         ranked = try dk.retrieve.putFirst(arena, ranked, drawn, (k + 1) / 2);
     }
-    ranked = try dk.retrieve.arrange(arena, ranked, all_text.items, all_head.items, document, @max(1, (k + 2) / 3), k);
+    const editorial = try arena.alloc(bool, owner.items.len);
+    for (owner.items, editorial, all_head.items) |ow, *e, head| {
+        const hit = docs.items[ow.doc].hit;
+        e.* = isEditors(hit.tags) or dk.retrieve.isFrontOrBackMatter(hit.title orelse "", head);
+    }
+    ranked = try dk.retrieve.arrangeWith(arena, ranked, all_text.items, all_head.items, document, editorial, @max(1, (k + 2) / 3), k);
     const n_out = ranked.len;
     const out = try arena.alloc(RetrievedChunk, n_out);
     for (ranked[0..n_out], out) |r, *o| {
@@ -3761,7 +3840,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     if (full_up) |why| {
         chat.asked = asked;
         notes = try std.fmt.allocPrint(arena, "{s}{s}", .{ notes, why });
-    } else if (asked.len > 0 and !again) {
+    } else if (asked.len > 0 and !again and !services.cross_site) {
         const question = if (asked.len <= 1000 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
         var asking = try choosingSources(arena, services, params);
         asking.full = full;
@@ -3772,10 +3851,11 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
             asking.notes = p.notes;
         };
         asking.attached = attached.items;
-        if (!services.throttled) if (searcher.tags(arena, 60)) |tags| {
+        // The model picks from the tags of what this caller may see, never from the rest.
+        if (!services.throttled) if (searcher.tags(arena, 60, services.scope.sources, services.safe)) |tags| {
             asking.answer_tag = try svc.chooseTag(arena, question, tags);
         } else |_| {};
-        if (asking.answer_tag) |tag| notes = try std.fmt.allocPrint(arena, "{s}Narrowed to tag:{s}. ", .{ notes, tag });
+        if (asking.answer_tag) |tag| notes = try std.fmt.allocPrint(arena, "{s}Looked first under tag:{s}, then everywhere. ", .{ notes, tag });
         const why: ?[]const u8 = switch (try answerFor(arena, searcher, asking, question)) {
             .ok => |ok| blk: {
                 const sources = try arena.alloc(dk.answer.Cited, ok.passages.len);
@@ -5876,11 +5956,18 @@ test "thumbnails: made on first use from the original, kept, served after the or
     try testing.expect(got.width == 100 and got.height == 75);
     try testing.expect(std.mem.indexOf(u8, headerValue(first, "cache-control").?, "max-age=86400") != null);
     try testing.expectEqual(@as(u64, 1), cache.stats(a).files);
+    // The original is replaced by another picture: the thumbnail is made again.
+    try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    const other = try dk.jpegenc.encodeRgb(testing.allocator, raw, 300, 400, 90);
+    defer testing.allocator.free(other);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "pics/sky.jpg", .data = other });
+    const redrawn = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&sky_hex}));
+    try testing.expectEqual(@as(u32, 75), (try dk.image.info(redrawn.body)).width);
     // The original goes away: the stored thumbnail is still served.
     try tmp.dir.deleteFile(testing.io, "pics/sky.jpg");
     const again = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&sky_hex}));
     try testing.expectEqual(http.Status.ok, again.status);
-    try testing.expectEqualSlices(u8, first.body, again.body);
+    try testing.expectEqualSlices(u8, redrawn.body, again.body);
     // A picture format that is not shrunk here goes to the original; a document that is not a picture is not found.
     const svg = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&logo_hex}));
     try testing.expectEqual(http.Status.see_other, svg.status);

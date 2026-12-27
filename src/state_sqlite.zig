@@ -90,7 +90,7 @@ pub const SqliteStateStore = struct {
     find_arena: std.heap.ArenaAllocator,
     /// Backs the strings of the record `forEach` is currently visiting.
     visit_arena: std.heap.ArenaAllocator,
-    /// Jobs found `running` at open time and marked `interrupted`.
+    /// Jobs found `running` by `recoverJobs` and marked `interrupted`.
     recovered_jobs: u64 = 0,
 
     pub fn open(gpa: Allocator, path: [:0]const u8, sync_off: bool) OpenError!SqliteStateStore {
@@ -111,12 +111,17 @@ pub const SqliteStateStore = struct {
         errdefer self.find_arena.deinit();
         errdefer self.visit_arena.deinit();
 
-        // A job still marked running belongs to a process that no longer exists.
-        const st = try Stmt.prepare(db, "UPDATE jobs SET state = 'interrupted' WHERE state = 'running'");
+        return self;
+    }
+
+    /// Marks jobs left `running` as `interrupted`, and counts them in `recovered_jobs`. A job marked running belongs
+    /// to a process that no longer exists only if the caller holds the data directory's writer lock: call it only
+    /// then. It is not part of `open`, which must work while another process is importing.
+    pub fn recoverJobs(self: *SqliteStateStore) sqlite.Error!void {
+        const st = try Stmt.prepare(self.db, "UPDATE jobs SET state = 'interrupted' WHERE state = 'running'");
         defer st.deinit();
         _ = try st.step();
-        self.recovered_jobs = @intCast(c.sqlite3_changes(db));
-        return self;
+        self.recovered_jobs = @intCast(c.sqlite3_changes(self.db));
     }
 
     /// Opens an existing file read-only for `maintenance.check`. Unlike
@@ -601,7 +606,7 @@ test "resume point: only after an unfinished job that saved a checkpoint" {
     try testing.expect((try s.resumePoint(a, "other-source")) == null); // sources are independent
 }
 
-test "jobs left running by a crash are found and marked interrupted on reopen" {
+test "jobs left running by a crash are marked interrupted by recovery, not by opening" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var pb: [256]u8 = undefined;
@@ -618,6 +623,7 @@ test "jobs left running by a crash are found and marked interrupted on reopen" {
     }
     var s = try open(path);
     defer s.close();
+    try s.recoverJobs();
     try testing.expectEqual(@as(u64, 1), s.recovered_jobs);
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

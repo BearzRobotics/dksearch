@@ -143,7 +143,23 @@ pub const Store = struct {
         };
     }
 
+    /// Whether the file is absent or can be read: an unreadable one holds accounts that a change would destroy.
+    pub fn readable(self: *Store, arena: Allocator) Allocator.Error!bool {
+        const bytes = Io.Dir.cwd().readFileAlloc(self.io, try self.path(arena), arena, .limited(max_file_bytes)) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.FileNotFound => true,
+            else => false,
+        };
+        _ = std.json.parseFromSliceLeaky(Data, arena, bytes, .{ .ignore_unknown_fields = true }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => false,
+        };
+        return true;
+    }
+
     fn save(self: *Store, arena: Allocator, data: Data) Error!void {
+        // What `load` returns for a damaged file is empty: saving a change to it would lose every account.
+        if (!try self.readable(arena)) return error.Io;
         const cwd = Io.Dir.cwd();
         cwd.createDirPath(self.io, self.data_dir) catch return error.Io;
         const to = try self.path(arena);
@@ -403,4 +419,17 @@ test "a name is taken as it is meant" {
     defer ar.deinit();
     try std.testing.expectEqualStrings("uncle-bill", try normalName(ar.allocator(), " Uncle Bill "));
     try std.testing.expect(validName(try normalName(ar.allocator(), "Tyler")));
+}
+
+test "a damaged accounts file is never written over" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = file_name, .data = "{ \"users\": [ oops" });
+    var store: Store = .{ .io = std.testing.io, .data_dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
+    try std.testing.expectError(error.Io, store.setRequireLogin(a, false));
+    try std.testing.expectError(error.Io, store.setSettings(a, .{}));
+    try std.testing.expectEqualStrings("{ \"users\": [ oops", try tmp.dir.readFileAlloc(std.testing.io, file_name, a, .limited(1024)));
 }

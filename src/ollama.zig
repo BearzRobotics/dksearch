@@ -250,12 +250,28 @@ pub fn readStream(arena: Allocator, reader: *Io.Reader, sink: Sink) Error![]cons
         };
         if (obj.get("error") != null) return error.Refused;
         if (obj.get("message")) |m| if (m == .object) if (m.object.get("content")) |c| if (c == .string and c.string.len > 0) {
-            if (whole.items.len + c.string.len > max_answer_bytes) return whole.items;
+            if (whole.items.len + c.string.len > max_answer_bytes) {
+                try whole.appendSlice(arena, cut_note);
+                return whole.items;
+            }
             try whole.appendSlice(arena, c.string);
             sink.write(sink.ctx, c.string) catch return error.Cancelled;
         };
-        if (obj.get("done")) |d| if (d == .bool and d.bool) return whole.items;
+        if (obj.get("done")) |d| if (d == .bool and d.bool) {
+            if (cutShort(obj)) {
+                try whole.appendSlice(arena, cut_note);
+                sink.write(sink.ctx, cut_note) catch return error.Cancelled;
+            }
+            return whole.items;
+        };
     }
+}
+
+const cut_note = "\n\n(The answer was cut off at the model's length limit.)";
+
+fn cutShort(obj: std.json.ObjectMap) bool {
+    const why = obj.get("done_reason") orelse return false;
+    return why == .string and std.mem.eql(u8, why.string, "length");
 }
 
 pub fn parseTags(arena: Allocator, body: []const u8) Error![]const Model {
@@ -316,7 +332,8 @@ pub fn parseChat(arena: Allocator, body: []const u8) Error![]const u8 {
         .string => |s| s,
         else => return error.BadAnswer,
     };
-    return arena.dupe(u8, text[0..@min(text.len, 64 * 1024)]);
+    if (cutShort(obj) or text.len > 64 * 1024) return std.mem.concat(arena, u8, &.{ text[0..@min(text.len, 64 * 1024)], cut_note });
+    return arena.dupe(u8, text);
 }
 
 const testing = std.testing;

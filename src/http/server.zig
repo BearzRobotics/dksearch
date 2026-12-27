@@ -104,6 +104,8 @@ pub const Request = struct {
     accept_language: ?[]const u8 = null,
     /// A peer's signature headers (`dk-node`, `dk-time`, `dk-nonce`, `dk-sig`), if all four came.
     signed: ?dk.identity.Signed = null,
+    /// The browser says another site sent it here.
+    cross_site: bool = false,
     /// A `dk-nonce` sent without a signature: the caller wants the answer signed.
     nonce_only: ?[]const u8 = null,
     /// The body (at most `Limits.max_body_bytes`), empty if none.
@@ -124,7 +126,7 @@ const PublicApp = struct {
 
     fn handle(ptr: *anyopaque, arena: Allocator, req: Request) handler.Response {
         const self: *PublicApp = @ptrCast(@alignCast(ptr));
-        return handler.handleSigned(arena, self.searcher, self.services, req.method, req.target, req.authorization, .{ .cookie = req.cookie, .body = req.body, .content_type = req.content_type, .host = req.host, .accept_language = req.accept_language, .signed = req.signed, .nonce_only = req.nonce_only });
+        return handler.handleSigned(arena, self.searcher, self.services, req.method, req.target, req.authorization, .{ .cookie = req.cookie, .body = req.body, .content_type = req.content_type, .host = req.host, .accept_language = req.accept_language, .signed = req.signed, .nonce_only = req.nonce_only, .cross_site = req.cross_site });
     }
 
     var dummy_for_tests: PublicApp = .{ .searcher = FixedSearch.searcher() };
@@ -253,6 +255,20 @@ pub fn serve(gpa: Allocator, io: Io, listener: *net.Server, searcher: dk.search.
     return servePublic(gpa, io, listener, searcher, .{}, null, limits, stats, control);
 }
 
+/// Whether `referer` is a page of another host than the one asked. No referer says nothing.
+fn otherHost(referer: []const u8, host: ?[]const u8) bool {
+    const at = std.mem.indexOf(u8, referer, "://") orelse return false;
+    const rest = referer[at + 3 ..];
+    const named = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    return !std.ascii.eqlIgnoreCase(named, host orelse return false);
+}
+
+test "a referer of another host marks a request as from another site" {
+    try std.testing.expect(otherHost("https://evil.example/page", "search.lan:8096"));
+    try std.testing.expect(!otherHost("http://search.lan:8096/chat?q=a", "search.lan:8096"));
+    try std.testing.expect(!otherHost("", "search.lan:8096"));
+}
+
 /// The body the public listener accepts: the safe-search PIN form is the only thing posted to it (the handler refuses a
 /// POST to any other address).
 pub const public_form_body_bytes: u32 = 1024;
@@ -265,6 +281,10 @@ fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
     if (std.mem.eql(u8, target, "/settings") or std.mem.eql(u8, target, "/feedback")) return 48 * 1024;
     return 0;
 }
+
+const large_body_bytes = 2 * 1024 * 1024;
+const max_large_bodies = 8;
+var large_bodies: std.atomic.Value(u32) = .init(0);
 
 test "only the few forms of someone signed in may be large" {
     const lim: Limits = .{ .upload_max_bytes = 1 << 20 };
@@ -424,11 +444,25 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
             return;
         }
 
+        // A large body is read before the handler knows who sent it: only a few are held at once.
+        const large = clen > large_body_bytes;
+        if (large and large_bodies.fetchAdd(1, .acquire) >= max_large_bodies) {
+            _ = large_bodies.fetchSub(1, .release);
+            req.respond("busy; try again shortly\n", .{ .status = .service_unavailable, .keep_alive = false, .extra_headers = &.{.{ .name = "content-type", .value = "text/plain; charset=utf-8" }} }) catch {};
+            linger(state, slot, stream, &reader.interface);
+            return;
+        }
+        defer if (large) {
+            _ = large_bodies.fetchSub(1, .release);
+        };
+
         // Copy what the dispatcher needs before reading the body, which
         // invalidates the head's strings.
         var dreq: Request = .{ .method = req.head.method, .target = a.dupe(u8, req.head.target) catch return };
         var hdrs = req.iterateHeaders();
         var sig_node: ?[]const u8 = null;
+        var fetch_site = false;
+        var referer: []const u8 = "";
         var sig_time: ?[]const u8 = null;
         var sig_nonce: ?[]const u8 = null;
         var sig_sig: ?[]const u8 = null;
@@ -438,6 +472,11 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
                 range = a.dupe(u8, h.value) catch return;
             } else if (std.ascii.eqlIgnoreCase(h.name, "authorization")) {
                 dreq.authorization = a.dupe(u8, h.value) catch return;
+            } else if (std.ascii.eqlIgnoreCase(h.name, "sec-fetch-site")) {
+                fetch_site = true;
+                dreq.cross_site = std.ascii.eqlIgnoreCase(h.value, "cross-site");
+            } else if (std.ascii.eqlIgnoreCase(h.name, "referer") and h.value.len <= 2000) {
+                referer = a.dupe(u8, h.value) catch return;
             } else if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
                 dreq.cookie = a.dupe(u8, h.value) catch return;
             } else if (std.ascii.eqlIgnoreCase(h.name, "content-type") and h.value.len <= 200) {
@@ -456,6 +495,8 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
                 sig_sig = a.dupe(u8, h.value) catch return;
             }
         }
+        // Older browsers send no Sec-Fetch-Site: where they name the page that led here, its host tells the same.
+        if (!fetch_site) dreq.cross_site = otherHost(referer, dreq.host);
         // A request is "signed" when it has all four; a bare nonce asks only for a signed answer.
         if (sig_node != null and sig_time != null and sig_nonce != null and sig_sig != null) dreq.signed = .{ .node = sig_node.?, .time = sig_time.?, .nonce = sig_nonce.?, .sig = sig_sig.? };
         dreq.nonce_only = if (dreq.signed == null) sig_nonce else null;

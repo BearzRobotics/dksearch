@@ -30,6 +30,8 @@ pub const Unlock = struct {
     sessions: [max_sessions]?Session = @splat(null),
     /// Failed PIN attempts in the current window, and when the window ends (monotonic nanoseconds).
     failures: u32 = 0,
+    /// Runs of five wrong PINs since the last right one.
+    strikes: u3 = 0,
     window_end_ns: i96 = 0,
     /// Where the PIN file is, and when it was last looked at: a PIN set or changed while the server runs (the command,
     /// or another process) is picked up within a few seconds, no restart needed.
@@ -91,13 +93,32 @@ pub const Unlock = struct {
                 self.window_end_ns = t + 60 * std.time.ns_per_s;
             }
             if (self.failures >= 5) return .throttled;
+            // A short PIN is guessed in a day at a steady five a minute: every five wrong ones double the wait, up to
+            // an hour, until the right PIN is given.
+            if (self.failures == 4) {
+                self.strikes = @min(self.strikes + 1, 6);
+                self.window_end_ns = t + (@as(i96, 60) << self.strikes >> 1) * std.time.ns_per_s;
+            }
             // Counted before the slow check, so that requests sent at once cannot all get past the limit.
             self.failures += 1;
         }
-        const ok = self.pin.verifyPassword(self.gpa, self.io, pin);
+        var buf: [512]u8 = undefined;
+        const hash = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const h = self.pin.password_hash orelse return .not_set;
+            if (h.len > buf.len) return .wrong;
+            @memcpy(buf[0..h.len], h);
+            break :blk buf[0..h.len];
+        };
+        var check = self.pin;
+        check.password_hash = hash;
+        const ok = check.verifyPassword(self.gpa, self.io, pin);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (!ok) return .wrong;
+        if (!std.mem.eql(u8, hash, self.pin.password_hash orelse return .wrong)) return .wrong;
+        self.strikes = 0;
         self.failures -|= 1;
         var raw: [32]u8 = undefined;
         self.io.randomSecure(&raw) catch return .wrong;
@@ -125,6 +146,8 @@ pub const Unlock = struct {
     /// Whether `cookie` (a request's Cookie header) carries a token that is still valid.
     pub fn unlocked(self: *Unlock, cookie: ?[]const u8) bool {
         const token = tokenIn(cookie) orelse return false;
+        // A PIN changed or removed by the command locks unlocked browsers again.
+        self.refresh();
         const t = self.now();
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);

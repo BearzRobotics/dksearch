@@ -596,7 +596,8 @@ pub const CrawlConnector = struct {
         sh.mutex.unlock(self.io);
         if (control.isCancelled() or sh.stop.load(.monotonic)) return self.stopped(done);
         // Not one page could be reached: the network is the likely cause.
-        if (sh.stored.load(.monotonic) == 0 and sh.network_failures.load(.monotonic) > 0) return error.Offline;
+        // Pages answering "not changed", or not yet due, show the network is there.
+        if (sh.stored.load(.monotonic) == 0 and sh.not_modified.load(.monotonic) == 0 and sh.not_due.load(.monotonic) == 0 and sh.network_failures.load(.monotonic) > 0) return error.Offline;
         return .{};
     }
 
@@ -1884,7 +1885,7 @@ const Run = struct {
             const changed = cond == null or before.hash == 0 or before.hash != hash;
             const v: Validator = .{ .etag = got.resp.etag, .last_modified = got.resp.last_modified };
             try self.rememberSchedule(t.url, v, hash, nextInterval(before.interval, changed, cond == null, self.conn.recrawl_min_s, self.conn.recrawl_max_s), now_s);
-        } else if (leaf and self.conn.validators_file != null and (got.resp.etag != null or got.resp.last_modified != null)) try self.rememberValidators(t.url, got.resp);
+        } else if (leaf and stored.result == .stored and self.conn.validators_file != null and (got.resp.etag != null or got.resp.last_modified != null)) try self.rememberValidators(t.url, got.resp);
         if (t.depth >= self.conn.max_depth) return stored.result;
         for (stored.links) |link| {
             if (out.items.len >= max_level_items) break;
