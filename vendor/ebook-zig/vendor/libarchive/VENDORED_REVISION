@@ -1,0 +1,5 @@
+libarchive 3.8.11
+https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.gz
+sha256 900fe9fc7237c2b04f090f3c3648de8fe597525771f5035016537ce2d667d12b
+Files in src/ are unmodified copies from libarchive/. config.h, random.c, build.zig
+and build.zig.zon are ebook-zig's.

@@ -161,21 +161,68 @@
       box.value = params.get("q");
       button.disabled = false;
     }
+    // The finished answer is put in the place of the words as they came, so that the page does not move and what is
+    // already on it stays, even if the server no longer holds the earlier turns.
+    function show(url) {
+      fetch(url, { credentials: "same-origin" })
+        .then(function (r) {
+          if (!r.ok) throw new Error("no page");
+          return r.text();
+        })
+        .then(function (html) {
+          var page = new DOMParser().parseFromString(html, "text/html");
+          var done = page.getElementById("latest");
+          if (!done || !done.querySelector(".bot")) throw new Error("no answer in the page");
+          var number = document.querySelectorAll("main > section.turn").length;
+          // Its panel of sources gets a number no turn above it has.
+          var panel = done.querySelector("aside.facts");
+          if (panel) {
+            var was = panel.id.slice("facts-".length);
+            var renumber = function (text) {
+              return text.replace("#facts-" + was, "#facts-" + number).replace("#src-" + was + "-", "#src-" + number + "-")
+                .replace(/^facts-\d+$/, "facts-" + number).replace(/^src-\d+-/, "src-" + number + "-");
+            };
+            done.querySelectorAll("[id], a[href^='#']").forEach(function (el) {
+              if (el.id) el.id = renumber(el.id);
+              var href = el.getAttribute("href");
+              if (href) el.setAttribute("href", renumber(href));
+            });
+          }
+          // Only the newest turn has the floating button.
+          document.querySelectorAll("a.facts-open").forEach(function (a) { a.remove(); });
+          turn.replaceWith(document.adoptNode(done));
+          var side = document.querySelector("nav.chat-side"), fresh = page.querySelector("nav.chat-side");
+          if (side && fresh) side.replaceWith(document.adoptNode(fresh));
+          var talk = form.querySelector("input[name=talk]");
+          if (!talk) {
+            talk = document.createElement("input");
+            talk.type = "hidden";
+            talk.name = "talk";
+            form.appendChild(talk);
+          }
+          talk.value = params.get("talk");
+          history.replaceState(null, "", url);
+          button.disabled = false;
+          box.focus({ preventScroll: true });
+        })
+        .catch(function () { location.assign(url + "#latest"); });
+    }
     function read(line) {
       if (!line) return;
       var m = JSON.parse(line);
       got = true;
       if (m.s) status.textContent = m.s;
       if (m.t) {
+        // Follow the words only while the reader is at the foot, and never past the start of the question.
         var below = window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
         words.textContent += m.t;
-        if (below) window.scrollTo(0, document.body.scrollHeight);
+        if (below && turn.getBoundingClientRect().top > 60) window.scrollTo(0, document.body.scrollHeight);
       }
       if (m.note) stop(m.note);
       if (m.talk) {
         ended = true;
         params.set("talk", m.talk);
-        location.assign("/chat?" + params.toString() + "#latest");
+        show("/chat?" + params.toString());
       }
     }
     fetch("/chat/live?" + params.toString(), { credentials: "same-origin" })

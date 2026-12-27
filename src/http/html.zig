@@ -218,6 +218,8 @@ pub const Chat = struct {
     /// The owner's saved conversations, when they are saved.
     past: []const Past = &.{},
     saving: bool = false,
+    /// The name of the account signed in.
+    user: []const u8 = "",
     turns: []const dk.answer.Turn = &.{},
     /// A question that got no answer, and why.
     asked: ?[]const u8 = null,
@@ -225,6 +227,7 @@ pub const Chat = struct {
     /// The conversation the next question continues.
     talk: ?[]const u8 = null,
     login: LoginNote = .none,
+    may_fuller: bool = true,
     /// The source list under the question box: `sources`, `collections` and `picked` are used.
     picker: Form = .{},
 };
@@ -233,10 +236,10 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     try writeHead(w, brand.current.name);
     try w.writeAll("<body class=\"chat\">");
     try writeLoginButton(w, c.login);
+    if (c.saving) try writeChatSide(w, c);
     try w.writeAll("<main><header class=\"chat-head\">");
     try writeBrandHeading(w);
     try w.writeAll("<a href=\"/chat\">New chat</a></header>\n");
-    if (c.saving) try writePastChats(w, c.past);
     if (c.turns.len == 0 and c.asked == null) try w.writeAll("<p class=\"muted\">Ask a question about your documents. Every answer comes with its sources, to check.</p>\n");
     for (c.turns, 1..) |t, i| {
         const last = i == c.turns.len;
@@ -250,8 +253,9 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try writeEscaped(w, t.question);
             try w.writeAll("</p>");
         }
-        try w.writeAll("<div class=\"bot\">");
-        try writeClaims(w, t, i);
+        try w.writeAll(if (t.full) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
+        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i);
+        if (t.full) try w.writeAll("</div>");
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
         try w.writeAll("</div>");
         try writeFacts(w, t, i, last);
@@ -274,6 +278,9 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         try w.writeAll("\">");
     }
     try w.writeAll("<input type=\"text\" name=\"q\" required minlength=\"3\" maxlength=\"500\" autocomplete=\"off\" placeholder=\"Ask a question\" aria-label=\"Ask a question\"><button type=\"submit\">Send</button>");
+    // Kept ticked for the follow-ups of a fuller answer.
+    const full = c.turns.len > 0 and c.turns[c.turns.len - 1].full;
+    if (c.may_fuller) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"full\" value=\"1\"{s}> Fuller answer</label>", .{if (full) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.
     if (c.picker.sources.len > 1 or c.picker.collections.len > 0 or c.picker.picked.len > 0) {
         if (c.picker.picked.len == 0) try w.writeAll("<details class=\"answer-sources\"><summary>Answer from: all sources</summary>") else try w.print("<details class=\"answer-sources\"><summary>Answer from: {d} chosen</summary>", .{c.picker.picked.len});
@@ -282,18 +289,27 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     }
     try w.writeAll("</form>\n");
     if (c.turns.len > 0) try w.writeAll("<p class=\"muted small\">Written by a language model on this machine. It can be wrong: check the sources.</p>\n");
+    if (c.turns.len > 0 and !c.saving) try w.writeAll("<p class=\"muted small\">This chat is not saved: it is gone if the server restarts. Log in to keep your chats.</p>\n");
     try writeFooter(w);
     try w.writeAll("</main>" ++ search_script ++ "</body></html>\n");
 }
 
-/// The owner's saved conversations, latest first: each opens, and can be renamed or deleted.
-fn writePastChats(w: *Writer, past: []const Past) Writer.Error!void {
-    try w.print("<details class=\"past-chats\"><summary>Past chats ({d})</summary><ul>", .{past.len});
+/// The panel on the left: the saved conversations, latest first. Each opens, and can be renamed or deleted.
+fn writeChatSide(w: *Writer, c: Chat) Writer.Error!void {
+    const past = c.past;
+    try w.writeAll("<nav class=\"chat-side\" aria-label=\"Your chats\"><a class=\"new-chat\" href=\"/chat\">+ New chat</a>");
+    if (c.user.len > 0) {
+        try w.writeAll("<p class=\"muted small\">Logged in as ");
+        try writeEscaped(w, c.user);
+        try w.writeAll("</p>");
+    }
+    try w.print("<details class=\"past-chats\" open><summary>Chats ({d})</summary><ul>", .{past.len});
     for (past) |p| {
         const seconds: std.time.epoch.EpochSeconds = .{ .secs = @intCast(@max(p.updated, 0)) };
         const day = seconds.getEpochDay().calculateYearDay();
         const month = day.calculateMonthDay();
-        try w.writeAll("<li><a href=\"/chat?talk=");
+        const current = if (c.talk) |talk| std.mem.eql(u8, talk, p.id) else false;
+        try w.writeAll(if (current) "<li class=\"current\"><a aria-current=\"page\" href=\"/chat?talk=" else "<li><a href=\"/chat?talk=");
         try writeEscaped(w, p.id);
         try w.writeAll("#latest\">");
         try writeEscaped(w, p.title);
@@ -304,7 +320,7 @@ fn writePastChats(w: *Writer, past: []const Past) Writer.Error!void {
         try writeEscaped(w, p.title);
         try w.writeAll("\"><button type=\"submit\" name=\"action\" value=\"rename\">Rename</button><button type=\"submit\" name=\"action\" value=\"delete\">Delete</button></form></details></li>");
     }
-    try w.writeAll("</ul></details>\n");
+    try w.writeAll("</ul></details></nav>\n");
 }
 
 /// The answer's text, escaped, with each `[2]` (or `[1, 3]`) that names a source turned into a link to it.
@@ -376,6 +392,63 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
     try writeCited(w, a.answer[at..], a.sources.len, turn);
 }
 
+/// The largest diagram drawn as a picture; a larger one is shown as its text.
+const max_svg = 64 * 1024;
+
+/// A fuller answer: its words as `writeClaims` shows them, and what is between lines of three backticks as a diagram.
+fn writeFullAnswer(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
+    var rest = a.answer;
+    while (std.mem.indexOf(u8, rest, "```")) |open| {
+        var words = a;
+        words.answer = rest[0..open];
+        try writeClaims(w, words, turn);
+        const after = rest[open + 3 ..];
+        const line = std.mem.indexOfScalar(u8, after, '\n') orelse after.len;
+        const body = after[@min(line + 1, after.len)..];
+        const close = std.mem.indexOf(u8, body, "```") orelse body.len;
+        try writeDiagram(w, std.mem.trimEnd(u8, body[0..close], " \r\n"));
+        rest = body[@min(close + 3, body.len)..];
+    }
+    var words = a;
+    words.answer = rest;
+    try writeClaims(w, words, turn);
+}
+
+/// SVG is shown only as a picture, where it can neither run script nor load anything; other text in a fixed-width font.
+fn writeDiagram(w: *Writer, text: []const u8) Writer.Error!void {
+    const svg = std.mem.trim(u8, text, " \t\r\n");
+    if (std.mem.startsWith(u8, svg, "<svg") and std.mem.endsWith(u8, svg, "</svg>") and svg.len <= max_svg) {
+        var fixed: [max_svg + 64]u8 = undefined;
+        // A picture that is not part of a page needs its namespace named.
+        const named = if (std.mem.indexOf(u8, svg, "xmlns=") != null)
+            svg
+        else
+            std.fmt.bufPrint(&fixed, "<svg xmlns=\"http://www.w3.org/2000/svg\"{s}", .{svg["<svg".len..]}) catch svg;
+        try w.writeAll("<img class=\"diagram\" alt=\"Diagram drawn by the model\" src=\"data:image/svg+xml;base64,");
+        var at: usize = 0;
+        while (at < named.len) : (at += 3 * 256) {
+            var out: [4 * 256]u8 = undefined;
+            try w.writeAll(std.base64.standard.Encoder.encode(&out, named[at..@min(at + 3 * 256, named.len)]));
+        }
+        try w.writeAll("\">");
+        return;
+    }
+    try w.writeAll("<pre class=\"diagram\">");
+    try writeEscaped(w, text);
+    try w.writeAll("</pre>");
+}
+
+test "a diagram in a fuller answer: SVG as a picture, other text as written, nothing as markup" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeFullAnswer(&aw.writer, .{ .question = "q", .full = true, .answer = "Before.\n```svg\n<svg viewBox=\"0 0 1 1\"><script>x()</script></svg>\n```\n```\n<b> --> c\n```\nAfter." }, 1);
+    const out = aw.written();
+    try std.testing.expect(std.mem.indexOf(u8, out, "src=\"data:image/svg+xml;base64,") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<script") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<pre class=\"diagram\">&lt;b&gt;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "After.") != null);
+}
+
 /// A source's passage with the sentences the answer drew from highlighted.
 fn writePassage(w: *Writer, answer: []const u8, s: AnswerSource) Writer.Error!void {
     var buf: [64 * 1024]u8 = undefined;
@@ -437,7 +510,7 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.E
     if (t.sources.len == 0) return;
     // The button on the right, like the menu button on the left.
     if (button) try w.print("<a class=\"facts-open\" href=\"#facts-{d}\" title=\"Check your sources\" aria-label=\"Check your sources\">&#128214;</a>", .{turn});
-    try w.print("<aside class=\"facts\" id=\"facts-{d}\" aria-label=\"Sources of the answer\"><a class=\"facts-close\" href=\"#closed\">Close</a><h2>Sources</h2>\n", .{turn});
+    try w.print("<aside class=\"facts\" id=\"facts-{d}\" aria-label=\"Sources of the answer\"><div class=\"facts-head\"><h2>Sources</h2><a class=\"facts-close\" href=\"#closed\">Close</a></div>\n", .{turn});
     try w.writeAll("<p class=\"small\"><a href=\"/citations\" target=\"_blank\" rel=\"noopener\">Citation guide and generator</a></p>\n");
     for (t.sources) |s| {
         try w.print("<article id=\"src-{d}-{d}\"><h3>[{d}] ", .{ turn, s.n, s.n });
@@ -1271,7 +1344,7 @@ pub fn writeDate(w: *Writer, secs: i64) Writer.Error!void {
 pub const OpenLink = struct { href: []const u8, label: []const u8 };
 
 /// One line at the top of the viewer pages: the name and a search box.
-fn writeTopBar(w: *Writer, mode: Mode) Writer.Error!void {
+pub fn writeTopBar(w: *Writer, mode: Mode) Writer.Error!void {
     try w.writeAll("<header class=\"topbar\"><a class=\"brand\" href=\"/\">");
     try writeBrandName(w);
     try w.writeAll("</a>" ++

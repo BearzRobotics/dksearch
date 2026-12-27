@@ -1,0 +1,7 @@
+.{
+    .name = .libarchive,
+    .fingerprint = 0x02cf9e536df2204e,
+    .version = "3.8.11",
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "config.h", "random.c", "src", "COPYING", "VENDORED_REVISION" },
+}

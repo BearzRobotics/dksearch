@@ -833,6 +833,7 @@ const LibraryOptions = struct {
     yes: bool,
     plan: bool,
     text_first: bool,
+    pdf: bool,
     discover: bool,
 };
 
@@ -928,7 +929,7 @@ fn downloadLibrary(io: Io, gpa: std.mem.Allocator, collection: dk.legaldl.Collec
         for (ids) |id| {
             var each = std.heap.ArenaAllocator.init(gpa);
             defer each.deinit();
-            const files = dk.librarydl.stateFiles(get, each.allocator(), id) catch |e| {
+            const files = dk.librarydl.stateFiles(get, each.allocator(), id, options.pdf) catch |e| {
                 job.failed += 1;
                 err(io, "{s}: {t}", .{ id, e });
                 continue;
@@ -995,6 +996,7 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
     var yes = false;
     var plan = false;
     var text_first = false;
+    var pdf = false;
     var discover = false;
     var states: std.ArrayList([]const u8) = .empty;
     var groups: std.ArrayList([]const u8) = .empty;
@@ -1008,6 +1010,8 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
             works.append(arena, args.next() orelse return usageError(io, "--work needs a KEY, such as anf-*")) catch return exit_failure;
         } else if (eq(a, "--plan")) {
             plan = true;
+        } else if (eq(a, "--pdf")) {
+            pdf = true;
         } else if (eq(a, "--text")) {
             text_first = true;
         } else if (eq(a, "--discover")) {
@@ -1049,6 +1053,7 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
         .yes = yes,
         .plan = plan,
         .text_first = text_first,
+        .pdf = pdf,
         .discover = discover,
     });
     const items = dk.legaldl.list(gpa, io, arena, collection, collection.listing, reporters.items, .{}) catch |e| {
@@ -1413,8 +1418,11 @@ fn ownerPasswordCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8
         std.crypto.secureZero(u8, pw);
         gpa.free(pw);
     }
-    if (pw.len < dk.owner.min_password_len or pw.len > dk.owner.max_password_len or !std.unicode.utf8ValidateSlice(pw)) {
-        err(io, "the password must be {d} to {d} characters; nothing was changed", .{ dk.owner.min_password_len, dk.owner.max_password_len });
+    // The administrator's setting on the Users page holds here too.
+    var accounts: dk.accounts.Store = .{ .io = io, .data_dir = cfg.data_dir };
+    const least = (accounts.load(arena_state.allocator()) catch return exit_io).settings.min_password;
+    if (pw.len < least or pw.len > dk.owner.max_password_len or !std.unicode.utf8ValidateSlice(pw)) {
+        err(io, "the password must be {d} to {d} characters; nothing was changed", .{ least, dk.owner.max_password_len });
         return exit_usage;
     }
     s.setPassword(gpa, io, pw) catch |e| {
@@ -1652,6 +1660,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         if (unlock_state) |*u| err(io, "safe search PIN: {s}", .{if (u.hasPin()) "set (visitors can unlock at /unlock)" else "not set (run `dksearch safesearch-pin`); safe search cannot be unlocked"});
     }
     // The owner's password sign-in (`dksearch owner-password`, or the Access page of the administration interface).
+    var account_store: dk.accounts.Store = .{ .io = io, .data_dir = cfg.data_dir, .days = cfg.access.owner_login_days };
     var owner_state: ?dk.owner.OwnerLogin = null;
     defer if (owner_state) |*o| o.deinit();
     {
@@ -1854,6 +1863,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
                 .embeddings = if (cfg.embeddings != null) .{ .settings = embed_settings_for_jobs, .vectors_path = vec_path_for_jobs } else null,
                 .chunk_min_bytes = cfg.search.chunk_index_min_kb * 1024,
             });
+            job_manager.restore();
             job_manager_ready = true;
         }
         admin_app = dkhttp.admin.App.init(gpa, io, .{
@@ -1876,7 +1886,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
             .image_searcher = if (pool) |*p| p.imageSearcher() else index.imageSearcher(),
             .lists = lists_ptr,
             .unlock = if (unlock_state != null) &unlock_state.? else null,
-            .owner = if (owner_state != null) &owner_state.? else null,
+            .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store,
             .thumbs = if (thumb_cache != null) &thumb_cache.? else null,
             .safe_enabled = cfg.safe_search.enabled,
             .safe_unlock_hours = cfg.safe_search.unlock_hours,
@@ -2001,7 +2011,12 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     defer retrieve_cache.deinit();
     var throttle: dkhttp.handler.Throttle = .{ .per_minute = cfg.access.anonymous_costly_per_minute, .io = io };
     var chat_store: dk.chats.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.chats.dir_name }) catch return exit_io };
-    dkhttp.server.servePublic(gpa, io, &listener, searcher, .{ .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store }, if (public_log) |*l| l else null, limits, &stats, &stop_control) catch |e| {
+    var public_services: dkhttp.handler.Services = .{ .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store };
+    if (admin_listener != null) {
+        admin_app.public_port = cfg.server.port;
+        admin_app.public.store(&public_services, .release);
+    }
+    dkhttp.server.servePublic(gpa, io, &listener, searcher, public_services, if (public_log) |*l| l else null, limits, &stats, &stop_control) catch |e| {
         err(io, "server stopped: {t}", .{e});
         result = exit_failure;
     };

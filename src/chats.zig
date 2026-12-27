@@ -32,6 +32,17 @@ pub const Store = struct {
     /// `data_dir/chats`.
     dir: []const u8,
     mutex: Io.Mutex = .init,
+    /// The most conversations kept here, and turns in one.
+    max: usize = max_chats,
+    turns: usize = max_turns,
+    /// Used instead of `mutex` by stores made for one request.
+    shared: ?*Io.Mutex = null,
+
+    fn lock(self: *Store) *Io.Mutex {
+        const m = self.shared orelse &self.mutex;
+        m.lockUncancelable(self.io);
+        return m;
+    }
 
     pub fn validId(id: []const u8) bool {
         if (id.len != @sizeOf(Id)) return false;
@@ -45,8 +56,8 @@ pub const Store = struct {
 
     /// The conversation `id`, or null if there is none.
     pub fn load(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!?Saved {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const held = self.lock();
+        defer held.unlock(self.io);
         return self.read(arena, id);
     }
 
@@ -78,8 +89,8 @@ pub const Store = struct {
 
     /// Adds `turn` to the conversation `id`, or starts one (`id` null or gone). Returns its identifier.
     pub fn add(self: *Store, arena: Allocator, id: ?[]const u8, turn: answer.Turn, now: i64) Error!Id {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const held = self.lock();
+        defer held.unlock(self.io);
         var out: Id = undefined;
         var title: []const u8 = shortTitle(if (turn.asked.len > 0) turn.asked else turn.question);
         var before: []const answer.Turn = &.{};
@@ -87,7 +98,7 @@ pub const Store = struct {
         if (old) |saved| {
             @memcpy(&out, id.?);
             title = saved.title;
-            before = saved.turns[saved.turns.len -| (max_turns - 1)..];
+            before = saved.turns[saved.turns.len -| (self.turns -| 1)..];
         } else {
             var fresh: [16]u8 = undefined;
             self.io.randomSecure(&fresh) catch return error.Io;
@@ -103,8 +114,8 @@ pub const Store = struct {
 
     /// Every conversation, the latest first.
     pub fn list(self: *Store, arena: Allocator) Allocator.Error![]const Listed {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const held = self.lock();
+        defer held.unlock(self.io);
         return self.listHeld(arena);
     }
 
@@ -131,16 +142,16 @@ pub const Store = struct {
 
     fn makeRoom(self: *Store, arena: Allocator) Allocator.Error!void {
         const all = try self.listHeld(arena);
-        if (all.len < max_chats) return;
-        for (all[max_chats - 1 ..]) |old| Io.Dir.cwd().deleteFile(self.io, try self.pathOf(arena, &old.id)) catch {};
+        if (all.len < self.max) return;
+        for (all[self.max -| 1 ..]) |old| Io.Dir.cwd().deleteFile(self.io, try self.pathOf(arena, &old.id)) catch {};
     }
 
     /// False if there is no such conversation or the title is empty.
     pub fn rename(self: *Store, arena: Allocator, id: []const u8, title: []const u8) Error!bool {
         const wanted = shortTitle(std.mem.trim(u8, title, " \t\r\n"));
         if (wanted.len == 0 or !std.unicode.utf8ValidateSlice(wanted)) return false;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const held = self.lock();
+        defer held.unlock(self.io);
         var saved = try self.read(arena, id) orelse return false;
         saved.title = wanted;
         try self.write(arena, id, saved);
@@ -149,8 +160,8 @@ pub const Store = struct {
 
     pub fn delete(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!bool {
         if (!validId(id)) return false;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
+        const held = self.lock();
+        defer held.unlock(self.io);
         Io.Dir.cwd().deleteFile(self.io, try self.pathOf(arena, id)) catch return false;
         return true;
     }

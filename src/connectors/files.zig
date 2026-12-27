@@ -30,6 +30,7 @@ const dk_image = @import("../image.zig");
 const dk_exif = @import("../exif.zig");
 const htmltext = @import("../htmltext.zig");
 const officetext = @import("../officetext.zig");
+const ebooks = @import("../ebooks.zig");
 const ziparchive = @import("../ziparchive.zig");
 
 pub const kind = "files";
@@ -563,6 +564,7 @@ pub const FilesConnector = struct {
         if (self.media) if (avmeta.formatOf(rel)) |fmt| return self.readMedia(arena, io, dir, st, base_abs, rel, fmt);
         if (self.images) if (imageFormat(rel)) |fmt| return readImageImpl(self, arena, io, dir, st, base_abs, rel, fmt);
         if (self.office) if (officetext.kindOf(rel)) |office_kind| return readOfficeImpl(self, arena, io, dir, st, base_abs, rel, office_kind);
+        if (self.office) if (ebooks.kindOf(rel)) |book_kind| return readBookImpl(self, arena, io, dir, st, base_abs, rel, book_kind);
         if (self.html and (hasExtension(rel, ".html") or hasExtension(rel, ".htm"))) return readHtmlImpl(self, arena, io, dir, st, base_abs, rel);
         const is_md = hasExtension(rel, ".md");
         // Markdown from converters (Docling, ...) can carry its pictures inline as base64, which is most of the file
@@ -668,6 +670,46 @@ fn readOfficeImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, 
         .author = got.author,
         .published_at = if (got.date) |d| avmeta.yearStart(d) else null,
         .modified_at = mtime_s,
+        .extra = extras.items,
+    } };
+}
+
+/// MOBI, AZW3, FictionBook and comic books (EPUB is read as an office file).
+fn readBookImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, st: Io.File.Stat, base_abs: []const u8, rel: []const u8, book_kind: ebooks.Kind) FilesConnector.Read {
+    if (st.size == 0) return .skip;
+    if (st.size > hard_max_office_bytes) return .refused;
+    const bytes = dir.readFileAlloc(io, rel, self.gpa, .limited(hard_max_office_bytes + 1)) catch |e| return switch (e) {
+        error.OutOfMemory => .out_of_memory,
+        else => .refused,
+    };
+    defer self.gpa.free(bytes);
+    const got = ebooks.extract(self.gpa, arena, bytes, rel, self.max_file_bytes) catch |e| return switch (e) {
+        error.OutOfMemory => .out_of_memory,
+        else => .refused,
+    };
+    if (got.text.len == 0 and book_kind != .comic) return .no_text;
+    const title = got.title orelse titleOf("", rel, false);
+    // A comic is pictures: its title stands for its text.
+    var info = got;
+    if (info.text.len == 0) info.text = title;
+    if (!std.unicode.utf8ValidateSlice(info.text)) return .refused;
+    const url = fileUrl(arena, base_abs, rel) catch return .out_of_memory;
+    var extras: std.ArrayList(doc.Extra) = .empty;
+    extras.appendSlice(arena, fileSizeExtra(arena, st.size) catch return .out_of_memory) catch return .out_of_memory;
+    officetext.metadataExtras(arena, info, &extras) catch return .out_of_memory;
+    const full_text = officetext.withMetadataText(arena, info) catch return .out_of_memory;
+    if (!std.unicode.utf8ValidateSlice(full_text)) return .refused;
+    return .{ .document = .{
+        .connector = self.name,
+        .source_id = rel,
+        .canonical_url = url,
+        .title = title,
+        .text = full_text,
+        .language = info.language orelse self.language,
+        .content_type = book_kind.contentType(),
+        .author = info.author,
+        .published_at = if (info.date) |d| avmeta.yearStart(d) else null,
+        .modified_at = @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s)),
         .extra = extras.items,
     } };
 }
@@ -1123,7 +1165,7 @@ fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.A
             .file => {
                 const wanted = hasExtension(entry.path, ".txt") or hasExtension(entry.path, ".md") or
                     (pdf and hasExtension(entry.path, ".pdf")) or (media and avmeta.formatOf(entry.path) != null) or
-                    (want.office and officetext.kindOf(entry.path) != null) or
+                    (want.office and (officetext.kindOf(entry.path) != null or ebooks.kindOf(entry.path) != null)) or
                     (want.code and codeLanguage(entry.path) != null) or (want.images and imageFormat(entry.path) != null) or
                     (want.html and (hasExtension(entry.path, ".html") or hasExtension(entry.path, ".htm")));
                 if (wanted) {

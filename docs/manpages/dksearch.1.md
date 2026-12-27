@@ -83,7 +83,7 @@ download
 
 Fetch public legal collections from the people who publish them. Nothing is fetched unless you run this.
 
-Usage: dksearch download [NAME --dir FOLDER [--reporter NAME]... [--state CODE]... [--group NAME]... [--work KEY]... [--text] [--discover] [--plan] [--max-files N] [--yes]]
+Usage: dksearch download [NAME --dir FOLDER [--reporter NAME]... [--state CODE]... [--group NAME]... [--work KEY]... [--text] [--pdf] [--discover] [--plan] [--max-files N] [--yes]]
 
 Without arguments it lists the collections, who publishes each and under what terms:
 
@@ -105,7 +105,7 @@ Examples:
 
 **Church texts** are found one work at a time: by searching the Internet Archive for public scans, or at CCEL, Project Gutenberg and Wikimedia Commons. Choose shelves with `--group` (part of a folder name, such as `liturgy`, `councils` or `saints`) or works with `--work` (a key, `*` allowed, as in `'anf-*'`). `--text` takes plain text where there is any, which is far smaller than PDF. `--discover` adds wider searches by author, whose results want checking. The very large Greek and Latin series (Migne) are only taken when a `--group` or `--work` names them. Without `--yes` or `--plan` nothing is asked of any site; `--plan` searches and names the files without fetching. The whole catalogue is tens of thousands of requests and many gigabytes: take a shelf at a time. A file already in the folder is never replaced, and `manifest.jsonl` there records where each came from.
 
-**State codes** come from the collection Public.Resource.Org put on the Internet Archive (the *Official State Codes* link at law.resource.org): chiefly Arkansas, the District of Columbia, Georgia, Idaho, Mississippi and Tennessee, some of Colorado and New Mexico, and single items for a few other states. `--state all` also takes what names no state, such as the bulk set of state regulations. Name states by their two letters (`--state ga`), or `--state all`. Page images are left, so what arrives is mostly text read from scans, with its mistakes. These are particular years' editions, not the law in force today.
+**State codes** come from the collection Public.Resource.Org put on the Internet Archive (the *Official State Codes* link at law.resource.org): chiefly Arkansas, the District of Columbia, Georgia, Idaho, Mississippi and Tennessee, some of Colorado and New Mexico, and single items for a few other states. `--state all` also takes what names no state, such as the bulk set of state regulations. Name states by their two letters (`--state ga`), or `--state all`. `--pdf` takes each work's PDF as well as its text, which takes several times the space; give such a source `pdf_text = false` so that nothing is indexed twice. Page images are left, so what arrives is mostly text read from scans, with its mistakes. These are particular years' editions, not the law in force today.
 
 Neither is offered on the **Legal downloads** page of the admin panel.
 
@@ -487,11 +487,27 @@ CHAT. Asking for an answer (`/chat`, the **Chat** button beside Images, Video an
 
 **Watching an answer.** With JavaScript your question appears at once, then what the server is doing, then the answer as the model writes it; the finished page, with its sources, loads after. Without JavaScript the page loads when the answer is done. A proxy in front must not buffer `/chat/live`.
 
+Downloads run beside imports and other work. The dashboard's **Background imports** card says how imports share the machine when something else wants it (they get all of an idle one), and whether each downloaded ZIM file is imported at once. What is downloading and waiting is kept in the data directory and taken up again after a restart.
+
+An account may be refused the chat or fuller answers, and may be let into the administration pages: for everything (an administrator), for imports and downloads, for safe search, or for the accounts of ordinary users. It signs in there with its name and password; the owner leaves the name empty. Sources, settings, models, access and maintenance are for administrators alone.
+
+The administration interface has a **Chat test** page, which shows an answer with the passages the model was given and how long it took, and an **Open the search page** button.
+
+**Fuller answer.** An answer is normally short and says only what the retrieved passages say. Tick **Fuller answer** (or add `full=1` to `/api/v1/answer`) for a longer one: up to 14 passages, at most three from one document, compared and drawn together with their numbers, followed by a part headed *From the model's general knowledge*, which is not from your documents and has nothing to check it against. It takes several times as long. The second part may hold a diagram, as text or as SVG; SVG is shown as a picture, which can run no script. How good a diagram is depends on the model.
+
+The **ZIM files** page lists each title once with its editions under it (full, text only, introductions only), can show only complete collections or only single subjects, shows the newest version unless older ones are asked for, marks what waits or downloads, removes a downloaded file, and says whether what is queued will fit. Downloads go to the one folder `zim_dir`; a ZIM source can read a file from any folder, so when a disk fills, point `zim_dir` at another and the files already there keep working. When nothing in the Kiwix library matches what is typed on the **ZIM files** page, dksearch lists the files that have words close to it, so that a slip of the keys still finds them.
+
+An unsaved conversation is held in memory, its last 30 exchanges, until the server restarts. With JavaScript each answer is added to the page where you are, without reloading it.
+
+**Accounts.** To let others use the server, add them on the **Users** page of the administration interface (needs `actions = true` under `[admin]`). For each you choose the sources they may see, how many chats they may save, how many questions one chat may have, and whether safe search applies. They log in with their name at `/login`; their chats are listed beside the conversation, apart from yours and from each other's. On the same page you set the shortest password, and whether people may register themselves at `/register` (with your approval of each, or without) and what a new account may see. Press **Require a login** there, or set `[access] anonymous_collections`, or visitors who are not logged in still see every source. Whoever runs the server can read the saved chats. Over a network, serve the pages over HTTPS.
+
 **Saved chats.** With `save_chats = true` under `[answers]` (or **Keep my chats** on the Settings page), the signed-in owner's conversations are kept in `chats/` in the data directory and listed under **Past chats**, where each can be renamed or deleted. It keeps up to 200 conversations. Visitors' questions are never saved. The files hold questions, answers and cited passages; **backup** does not copy them.
 
 **Citations.** `/citations` shows a citation cheat sheet and a form that drafts a citation for a book, article, web page or court case in Indigo (legal), APA, MLA or Chicago style. The source panel of an answer links to it, and shows how to cite a source that is law. It only sets out what was typed, so check each citation before using it.
 
 **Sound and video.** With `media = true` and `serve_originals = true` on a files source, the page of an audio or video document plays it in the browser, and you can skip ahead: the file is sent in the parts the player asks for. Whether a format plays is up to the browser (MKV, AVI and WMA often do not). Files larger than `max_file_bytes` are not served.
+
+**E-books.** A files source with `office = true` (the default) also indexes MOBI, AZW, AZW3, FictionBook (`.fb2`, `.fbz`, `.fb2.zip`) and comic archives (`.cbz`, `.cbt`, `.cb7`; found by their title, as they have no text) beside EPUB. With `serve_originals = true`, the page of any of them has **Read in the browser**: one part of the book a page, with its contents, pictures and basic formatting, and no scripts. The book's own style sheets and fonts are not used. CBR comics and books locked with DRM cannot be read. The reading is done by the vendored ebook-zig library.
 
 The model first rewrites a follow-up as a question that stands alone, using the last three exchanges, and fresh passages are fetched for it. Up to six exchanges of 64 conversations are held in memory, and are gone when the server restarts. A conversation is given back only to a visitor who may see the same sources.
 

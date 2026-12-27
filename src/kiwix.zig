@@ -8,6 +8,7 @@
 //! for is refused. Nothing here runs unless the administrator asks for a download.
 
 const std = @import("std");
+const editdistance = @import("editdistance.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const http = std.http;
@@ -231,7 +232,9 @@ pub fn parseCatalog(arena: Allocator, bytes: []const u8) ParseError!Catalog {
                     if (s.name.is(ns_atom, "title")) field = .title else if (s.name.is(ns_atom, "summary")) field = .summary else if (s.name.is(ns_atom, "language")) field = .language else if (s.name.is(ns_atom, "name")) field = .name else if (s.name.is(ns_atom, "flavour")) field = .flavour else if (s.name.is(ns_atom, "category")) field = .category else if (s.name.is(ns_atom, "tags")) field = .tags else if (s.name.is(ns_atom, "articleCount")) field = .article_count else if (s.name.is(ns_dcterms, "issued")) field = .issued else if (s.name.is(ns_atom, "link")) {
                         const rel = attrOf(s.attributes, "rel") orelse "";
                         if (std.mem.eql(u8, rel, rel_acquisition)) {
-                            if (attrOf(s.attributes, "href")) |h| cur.meta4_url = try arena.dupe(u8, h);
+                            // The link is to the `.meta4` (the checksum and mirrors) or, since late 2026, to the file
+                            // itself, which has its `.meta4` beside it.
+                            if (attrOf(s.attributes, "href")) |h| cur.meta4_url = if (std.mem.endsWith(u8, h, ".zim")) try std.fmt.allocPrint(arena, "{s}.meta4", .{h}) else try arena.dupe(u8, h);
                             if (attrOf(s.attributes, "length")) |l| cur.size = std.fmt.parseInt(u64, l, 10) catch 0;
                         }
                     }
@@ -269,6 +272,58 @@ pub fn parseCatalog(arena: Allocator, bytes: []const u8) ParseError!Catalog {
         }
     }
     return .{ .total = total, .entries = entries.items };
+}
+
+// ---------------------------------------------------------------------- spelling
+
+/// Whether `typed` (lower case) is nearly `word`, or nearly the start of it: one mistake, two in a long word. A word of
+/// four letters or fewer must be the start of `word` as written.
+fn near(typed: []const u8, word: []const u8) bool {
+    if (std.mem.startsWith(u8, word, typed)) return true;
+    if (typed.len <= 4) return false;
+    const limit: u8 = if (typed.len > 9) 2 else 1;
+    if (editdistance.within(typed, word, limit) != null) return true;
+    // "chrisian" for the start of "christianity": compare with as much of the word, give or take a letter.
+    var len = typed.len - 1;
+    while (len <= typed.len + 1) : (len += 1) {
+        if (len < word.len and editdistance.within(typed, word[0..len], limit) != null) return true;
+    }
+    return false;
+}
+
+/// The entries that have, for every word of `query`, a word close to it in their title, summary, name or category:
+/// for when the library, which matches whole words only, finds nothing.
+pub fn closeTo(arena: Allocator, query: []const u8, entries: []const Entry) Allocator.Error![]const Entry {
+    var typed: std.ArrayList([]const u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, query, " \t");
+    while (words.next()) |w| try typed.append(arena, try std.ascii.allocLowerString(arena, w));
+    var out: std.ArrayList(Entry) = .empty;
+    if (typed.items.len == 0) return out.items;
+    for (entries) |e| {
+        const all = for (typed.items) |t| {
+            const found = found: for ([_][]const u8{ e.title, e.summary, e.name, e.category }) |text| {
+                var it = std.mem.tokenizeAny(u8, text, " \t\r\n_-.,;:()[]&'\"/!?");
+                while (it.next()) |w| {
+                    var low: [64]u8 = undefined;
+                    if (w.len <= low.len and near(t, std.ascii.lowerString(&low, w))) break :found true;
+                }
+            } else false;
+            if (!found) break false;
+        } else true;
+        if (all) try out.append(arena, e);
+    }
+    return out.items;
+}
+
+test "a misspelt word finds the entries with words close to it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const entries = [_]Entry{ .{ .title = "Christianity Stack Exchange", .name = "christianity.stackexchange.com" }, .{ .title = "Chemistry", .summary = "Christians in history" }, .{ .title = "Cooking" } };
+    try testing.expectEqual(@as(usize, 2), (try closeTo(a, "Chrisian", &entries)).len);
+    try testing.expectEqualStrings("Christianity Stack Exchange", (try closeTo(a, "chrisian stack", &entries))[0].title);
+    try testing.expectEqual(@as(usize, 1), (try closeTo(a, "cook", &entries)).len);
+    try testing.expectEqual(@as(usize, 0), (try closeTo(a, "zzzzzzz", &entries)).len);
 }
 
 // ---------------------------------------------------------------------- metalink
@@ -630,6 +685,17 @@ fn attempt(gpa: Allocator, io: Io, arena: Allocator, start_url: []const u8, part
 }
 
 const testing = std.testing;
+
+test "a catalogue that links to the file itself is read, with the checksum file beside it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const cat = try parseCatalog(arena.allocator(),
+        \\<feed xmlns="http://www.w3.org/2005/Atom"><totalResults>1</totalResults>
+        \\<entry><title>y</title><link rel="http://opds-spec.org/acquisition/open-access" href="https://lb.download.kiwix.org/zim/ok_2026-11.zim" length="5"/></entry></feed>
+    );
+    try testing.expectEqualStrings("https://lb.download.kiwix.org/zim/ok_2026-11.zim.meta4", cat.entries[0].meta4_url);
+    try testing.expectEqualStrings("ok_2026-11.zim", cat.entries[0].fileName().?);
+}
 
 test "the catalogue page: entries with their sizes and file names, and the total" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

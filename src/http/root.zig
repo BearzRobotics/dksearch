@@ -11,6 +11,7 @@ pub const admin = @import("admin.zig");
 pub const docspage = @import("docspage.zig");
 pub const multipart = @import("multipart.zig");
 pub const citations = @import("citations.zig");
+pub const reader = @import("reader.zig");
 pub const accesslog = @import("accesslog.zig");
 
 test {
@@ -24,4 +25,5 @@ test {
     _ = docspage;
     _ = multipart;
     _ = citations;
+    _ = reader;
 }

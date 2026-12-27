@@ -59,6 +59,8 @@ pub const Options = struct {
     restart: ?Restart = null,
     /// The owner's password sign-in on the search page (the card on the Access page sets it).
     owner: ?*dk.owner.OwnerLogin = null,
+    /// Accounts for other people (the Users page); null: the page says they are not available.
+    accounts: ?*dk.accounts.Store = null,
     /// The thumbnail cache of the gallery (`[images] thumbnails`), with its settings, for the Maintenance page.
     thumbs: ?*dk.thumbcache.Cache = null,
     version: []const u8,
@@ -117,7 +119,28 @@ const Session = struct {
     created_ns: i96,
     last_ns: i96,
     fingerprint: [32]u8,
+    /// The account signed in (`user_len` 0: the owner), and a digest of its password hash: a new password ends the session.
+    user_buf: [dk.accounts.max_name]u8 = undefined,
+    user_len: u8 = 0,
+    user_tag: [32]u8 = @splat(0),
 };
+
+/// What a page or action needs of an account signed in here. The owner and tokens may do everything.
+const Area = enum { any, library, safety, people, full };
+
+fn mayUse(u: dk.accounts.User, area: Area) bool {
+    return u.admin or switch (area) {
+        .any => u.manages(),
+        .library => u.library,
+        .safety => u.safety,
+        .people => u.people,
+        .full => false,
+    };
+}
+
+/// The account the page being written is for, so that the menu lists only what it may open. A request is handled on
+/// one thread from start to end.
+threadlocal var page_user: ?dk.accounts.User = null;
 
 const Auth = union(enum) {
     none,
@@ -131,6 +154,10 @@ pub const App = struct {
     opts: Options,
     started_unix: i64,
     mutex: Io.Mutex = .init,
+    /// What the public server answers with, for the chat test, and its port, for the link to it. Set once it is made,
+    /// which is after this interface has started.
+    public: std.atomic.Value(?*const handler.Services) = .init(null),
+    public_port: u16 = 0,
     /// Serialises edits of the configuration file's sources.
     edit_mutex: Io.Mutex = .init,
     sessions: [max_sessions]?Session = @splat(null),
@@ -171,7 +198,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -179,7 +206,27 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
+
+    /// Anything not named here is for administrators alone.
+    fn areaOf(route: Route) Area {
+        return switch (route) {
+            .dashboard, .open_search, .logout => .any,
+            .jobs, .jobs_skipped, .api_jobs, .api_jobs_skipped, .api_imports, .api_imports_cancel, .action_import, .action_cancel, .action_background, .zim_page, .action_zim, .action_zim_unqueue, .action_zim_remove, .downloads_page, .action_legal_download => .library,
+            .safesearch_page, .action_safe_toggle, .action_safe_pin, .action_safe_lists, .action_blocklists => .safety,
+            .users_page, .action_user_save, .action_user_remove => .people,
+            else => .full,
+        };
+    }
+
+    fn sessionUser(self: *App, arena: Allocator, s: Session) error{OutOfMemory}!?dk.accounts.User {
+        const store = self.opts.accounts orelse return null;
+        const u = (try store.load(arena)).find(s.user_buf[0..s.user_len]) orelse return null;
+        var tag: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(u.hash, &tag, .{});
+        if (!u.enabled or !u.manages() or !std.mem.eql(u8, &tag, &s.user_tag)) return null;
+        return u;
+    }
 
     fn routeOf(path: []const u8) Route {
         const table = [_]struct { []const u8, Route }{
@@ -221,7 +268,16 @@ pub const App = struct {
             .{ "/actions/restart", .action_restart },
             .{ "/actions/thumbs-clear", .action_thumbs_clear },
             .{ "/actions/zim-unqueue", .action_zim_unqueue },
+            .{ "/actions/zim-remove", .action_zim_remove },
+            .{ "/actions/background", .action_background },
+            .{ "/chat-test", .chat_test },
+            .{ "/open-search", .open_search },
             .{ "/actions/owner-password", .action_owner_password },
+            .{ "/users", .users_page },
+            .{ "/actions/user-save", .action_user_save },
+            .{ "/actions/user-remove", .action_user_remove },
+            .{ "/actions/user-login", .action_user_login },
+            .{ "/actions/user-settings", .action_user_settings },
             .{ "/actions/zim", .action_zim },
             .{ "/actions/zim-folder", .action_zim_folder },
             .{ "/api/v1/admin/maintenance", .api_maintenance },
@@ -280,7 +336,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -298,6 +354,17 @@ pub const App = struct {
             .session => |s| try arena.dupe(u8, &s.csrf),
             else => null,
         };
+        page_user = null;
+        if (auth == .session and auth.session.user_len > 0) {
+            // Read again for every request, so that taking a right away works at once.
+            const u = (try self.sessionUser(arena, auth.session)) orelse return redirect(arena, "/login", null);
+            if (!mayUse(u, areaOf(route))) return if (is_api)
+                handler.apiError(arena, .forbidden, "forbidden", "your account may not do this")
+            else
+                handler.htmlError(arena, .forbidden, "Forbidden", "Your account may not do this. Ask an administrator.");
+            page_user = u;
+        }
+        defer page_user = null;
         return switch (route) {
             .dashboard => self.pageDashboard(arena, csrf),
             .jobs => self.pageJobs(arena, csrf),
@@ -316,8 +383,15 @@ pub const App = struct {
             .action_blocklists => self.blocklistsAction(arena, req, auth),
             .action_restart => self.restartAction(arena, req, auth),
             .action_owner_password => self.ownerPasswordAction(arena, req, auth),
+            .users_page => self.pageUsers(arena, csrf, null, .ok),
+            .action_user_save => self.userSaveAction(arena, req, auth),
+            .action_user_remove => self.userRemoveAction(arena, req, auth),
+            .action_user_login => self.userLoginAction(arena, req, auth),
+            .action_user_settings => self.userSettingsAction(arena, req, auth),
             .action_thumbs_clear => self.thumbsClearAction(arena, req, auth),
             .action_zim_unqueue => self.zimUnqueueAction(arena, req, auth),
+            .action_zim_remove => self.zimRemoveAction(arena, req, auth),
+            .action_background => self.backgroundAction(arena, req, auth),
             .zim_page => self.pageZim(arena, csrf, t.params),
             .downloads_page => self.pageDownloads(arena, csrf),
             .action_legal_download => self.legalDownloadAction(arena, req, auth),
@@ -348,10 +422,69 @@ pub const App = struct {
             .action_import => self.startImport(arena, req, auth, false),
             .api_imports_cancel => self.cancelImport(arena, req, auth, true),
             .search_test => self.pageSearchTest(arena, csrf, t.params),
+            .chat_test => self.pageChatTest(arena, csrf, t.params),
+            .open_search => self.openSearch(arena, req),
             .api_search => self.apiSearchTest(arena, t.params),
             .action_cancel => self.cancelImport(arena, req, auth, false),
             else => unreachable,
         };
+    }
+
+    // ------------------------------------------------------- the public pages
+
+    /// The public server's front page, at the name this page was reached by. Behind a proxy that gives the two other
+    /// addresses, open the public one as usual.
+    fn openSearch(self: *App, arena: Allocator, req: server.Request) error{OutOfMemory}!Response {
+        const host = req.host orelse "127.0.0.1";
+        const end = if (host.len > 0 and host[0] == '[') (if (std.mem.indexOfScalar(u8, host, ']')) |i| i + 1 else 0) else std.mem.indexOfScalar(u8, host, ':') orelse host.len;
+        var name: []const u8 = host[0..end];
+        for (name) |c| if (!(std.ascii.isAlphanumeric(c) or c == '.' or c == '-' or c == ':' or c == '[' or c == ']')) {
+            name = "";
+        };
+        if (name.len == 0) name = "127.0.0.1";
+        return redirect(arena, try std.fmt.allocPrint(arena, "http://{s}:{d}/", .{ name, self.public_port }), null);
+    }
+
+    fn pageChatTest(self: *App, arena: Allocator, csrf: ?[]const u8, params: query.Params) error{OutOfMemory}!Response {
+        const searcher = self.opts.searcher orelse return handler.htmlError(arena, .not_found, "Not found", "Searching is not available here.");
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Chat test", csrf, "chattest") catch return error.OutOfMemory;
+        self.writeChatTest(arena, w, searcher, params) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    fn writeChatTest(self: *App, arena: Allocator, w: *Io.Writer, searcher: dk.search.Searcher, params: query.Params) !void {
+        const question = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
+        const full = params.get("full") != null;
+        try w.writeAll("<p class=\"muted\">Ask what the chat would be asked, with every source. It shows what the model was given and how long it took. Nothing is saved.</p><form class=\"search\" action=\"/chat-test\" method=\"get\"><input type=\"search\" name=\"q\" maxlength=\"500\" aria-label=\"Question\" autofocus value=\"");
+        try html.writeEscaped(w, question);
+        try w.print("\"><button type=\"submit\">Ask</button><label><input type=\"checkbox\" name=\"full\" value=\"1\"{s}> Fuller answer</label></form>", .{if (full) " checked" else ""});
+        const public = self.public.load(.acquire) orelse return w.writeAll("<p class=\"notice\">The search server is still starting; try again in a moment.</p>");
+        if (public.answers == null) return w.writeAll("<p class=\"notice\">Answers are not turned on: set <code>enabled = true</code> under <code>[answers]</code> and restart.</p>");
+        if (question.len == 0) return;
+        const started = Io.Timestamp.now(self.io, .awake);
+        const tried = try handler.tryAnswer(arena, searcher, public.*, question, full);
+        const ms = @divFloor(Io.Timestamp.now(self.io, .awake).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
+        if (tried.answer) |text| {
+            try w.print("<section class=\"card\"><h2>Answer</h2><p class=\"muted small\">{s}, {d}.{d} seconds, {d} passages</p><div class=\"writing\">", .{ tried.model, @divFloor(ms, 1000), @divFloor(@mod(ms, 1000), 100), tried.passages.len });
+            try html.writeEscaped(w, text);
+            try w.writeAll("</div></section>");
+        } else {
+            try w.writeAll("<p class=\"notice\">");
+            try html.writeEscaped(w, tried.why);
+            try w.writeAll("</p>");
+        }
+        for (tried.passages, 1..) |p, n| {
+            try w.print("<details class=\"card\"><summary>[{d}] ", .{n});
+            try html.writeEscaped(w, p.title orelse p.source);
+            try w.writeAll(" <span class=\"muted small\">");
+            try html.writeEscaped(w, p.source);
+            try w.writeAll("</span></summary><div class=\"writing\">");
+            try html.writeEscaped(w, p.text);
+            try w.writeAll("</div></details>");
+        }
     }
 
     // ------------------------------------------------------- query testing
@@ -811,8 +944,22 @@ pub const App = struct {
             .ok => {},
             .refused => |r| return r,
         }
-        const was_running = self.opts.jobs.?.cancel();
+        const downloads = if (query.parseForm(arena, std.mem.trimEnd(u8, req.body, "\r\n"))) |f| f.get("download") != null else |_| false;
+        const was_running = if (downloads) self.opts.jobs.?.cancelDownload() else self.opts.jobs.?.cancel();
         if (is_api) return handler.jsonResponse(arena, .ok, .{ .cancelling = was_running });
+        return redirect(arena, "/", null);
+    }
+
+    fn backgroundAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const priority = std.meta.stringToEnum(dk.jobs.Manager.Priority, params.get("priority") orelse "") orelse return actionFailure(arena, false, .{ .status = .bad_request, .code = "bad_argument", .message = "choose a priority" });
+        self.opts.jobs.?.setBackground(arena, .{ .priority = priority, .auto_import = params.get("auto_import") != null }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Io => actionFailure(arena, false, .{ .status = .internal_server_error, .code = "write_failed", .message = "the setting could not be saved" }),
+        };
         return redirect(arena, "/", null);
     }
 
@@ -820,12 +967,14 @@ pub const App = struct {
         const JsonLast = struct { op: []const u8, summary: ?[]const u8, source: []const u8, state: []const u8, submitted: u64, rejected: u64, skip_reasons: JsonReasons, failure: ?[]const u8, finished_at: i64 };
         const JsonRunning = struct { op: []const u8, source: []const u8, started_at: i64, submitted: u64, progress_done: u64, progress_total: u64 };
         var running: ?JsonRunning = null;
+        var downloading: ?JsonRunning = null;
         var last: ?JsonLast = null;
         if (self.opts.jobs) |m| {
             if (try m.current(arena)) |c| running = .{ .op = @tagName(c.op), .source = c.source, .started_at = c.started_at, .submitted = c.submitted, .progress_done = c.progress_done, .progress_total = c.progress_total };
+            if (try m.downloading(arena)) |c| downloading = .{ .op = @tagName(c.op), .source = c.source, .started_at = c.started_at, .submitted = c.submitted, .progress_done = c.progress_done, .progress_total = c.progress_total };
             if (try m.lastResult(arena)) |l| last = .{ .op = @tagName(l.op), .summary = l.summary, .source = l.source, .state = @tagName(l.state), .submitted = l.submitted, .rejected = l.rejected, .skip_reasons = jsonReasons(l.reasons), .failure = l.failure, .finished_at = l.finished_at };
         }
-        return handler.jsonResponse(arena, .ok, .{ .actions = self.opts.jobs != null, .running = running, .last = last });
+        return handler.jsonResponse(arena, .ok, .{ .actions = self.opts.jobs != null, .running = running, .downloading = downloading, .last = last });
     }
 
     // ------------------------------------------------------- authentication
@@ -881,7 +1030,7 @@ pub const App = struct {
         return null;
     }
 
-    fn newSession(self: *App, fingerprint: [32]u8) ?Session {
+    fn newSession(self: *App, fingerprint: [32]u8, account: ?dk.accounts.User) ?Session {
         var raw: [48]u8 = undefined;
         self.io.randomSecure(&raw) catch return null;
         defer std.crypto.secureZero(u8, &raw);
@@ -889,6 +1038,11 @@ pub const App = struct {
         var s: Session = .{ .id = undefined, .csrf = undefined, .created_ns = now, .last_ns = now, .fingerprint = fingerprint };
         s.id = std.fmt.bytesToHex(raw[0..32].*, .lower);
         s.csrf = std.fmt.bytesToHex(raw[32..48].*, .lower);
+        if (account) |u| {
+            @memcpy(s.user_buf[0..u.name.len], u.name);
+            s.user_len = @intCast(u.name.len);
+            std.crypto.hash.sha2.Sha256.hash(u.hash, &s.user_tag, .{});
+        }
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         // A free slot, else the oldest session is replaced.
@@ -1003,11 +1157,22 @@ pub const App = struct {
         }
         defer _ = self.verifying.fetchSub(1, .acq_rel);
 
-        const ok = loaded.secrets.verifyToken(credential) or loaded.secrets.verifyPassword(self.gpa, self.io, credential);
-        if (!ok) return self.loginFailed(arena);
+        const name = std.mem.trim(u8, t.params.get("name") orelse "", " ");
+        var account: ?dk.accounts.User = null;
+        if (name.len > 0) {
+            const store = self.opts.accounts orelse return self.loginFailed(arena);
+            account = switch (try store.tryLogin(self.gpa, arena, name, credential)) {
+                .ok => |l| try store.userOf(arena, l.value),
+                .wrong, .throttled => null,
+            };
+            if (account == null or !account.?.manages()) return self.loginFailed(arena);
+        } else {
+            const ok = loaded.secrets.verifyToken(credential) or loaded.secrets.verifyPassword(self.gpa, self.io, credential);
+            if (!ok) return self.loginFailed(arena);
+        }
 
         self.noteSuccess();
-        const s = self.newSession(loaded.fingerprint) orelse return renderLogin(arena, .internal_server_error, "Could not create a session.");
+        const s = self.newSession(loaded.fingerprint, account) orelse return renderLogin(arena, .internal_server_error, "Could not create a session.");
         const cookie = try std.fmt.allocPrint(arena, "{s}={s}; HttpOnly; SameSite=Strict; Path=/; Max-Age={d}{s}", .{
             cookie_name, s.id, self.opts.session_max_ms / 1000, if (self.opts.cookie_secure) "; Secure" else "",
         });
@@ -1272,7 +1437,7 @@ pub const App = struct {
 
     fn writeAccess(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8, fresh: ?NewKey, suggest: bool) !void {
         try w.writeAll("<p class=\"muted\">Who may see what. A <em>collection</em> is a named group of sources (written as <code>[[collection]]</code> in the configuration file); an <em>API key</em> lets a program see only the collections it was made for. Without keys, everyone can search everything unless <code>[access] anonymous_collections</code> says otherwise.</p>");
-        if (csrf) |token| try self.writeOwnerCard(w, token);
+        if (csrf) |token| try self.writeOwnerCard(arena, w, token);
         if (fresh) |f| {
             try w.writeAll("<section class=\"card\"><h2>New key made</h2><p>Copy it now: it is shown only this once, and only its hash is kept. Key <strong>");
             try html.writeEscaped(w, f.name);
@@ -1616,14 +1781,15 @@ pub const App = struct {
     }
 
     /// The card for the owner's password: the Login button on the search page.
-    fn writeOwnerCard(self: *App, w: *Io.Writer, token: []const u8) !void {
+    fn writeOwnerCard(self: *App, arena: Allocator, w: *Io.Writer, token: []const u8) !void {
         const owner = self.opts.owner orelse return;
         const can_edit = self.opts.jobs != null;
         const set = owner.hasPassword();
+        const least = try self.minPassword(arena);
         try w.print("<section class=\"card\"><h2>Login on the search page</h2><p class=\"muted\">With a password set, the search page has a <strong>Login</strong> button. You log in with this password and see everything this server holds (every source, safe search lifted); visitors see only what <code>anonymous_collections</code> allows. The password is stored only as a hash. Status: <strong>{s}</strong>.</p>", .{if (set) "a password is set" else "no password yet"});
         try w.writeAll("<form action=\"/actions/owner-password\" method=\"post\" class=\"stack\"><input type=\"hidden\" name=\"csrf\" value=\"");
         try html.writeEscaped(w, token);
-        try w.print("\"><label>{s}<input type=\"password\" name=\"password\" minlength=\"{d}\" maxlength=\"{d}\" autocomplete=\"new-password\" required></label><label>Again<input type=\"password\" name=\"password2\" minlength=\"{d}\" maxlength=\"{d}\" autocomplete=\"new-password\" required></label><button type=\"submit\" class=\"btn\"{s}>{s}</button></form>", .{ if (set) "New password" else "Password", dk.owner.min_password_len, dk.owner.max_password_len, dk.owner.min_password_len, dk.owner.max_password_len, if (can_edit) "" else " disabled", if (set) "Change the password" else "Set the password" });
+        try w.print("\"><label>{s}<input type=\"password\" name=\"password\" minlength=\"{d}\" maxlength=\"{d}\" autocomplete=\"new-password\" required></label><label>Again<input type=\"password\" name=\"password2\" minlength=\"{d}\" maxlength=\"{d}\" autocomplete=\"new-password\" required></label><button type=\"submit\" class=\"btn\"{s}>{s}</button></form>", .{ if (set) "New password" else "Password", least, dk.owner.max_password_len, least, dk.owner.max_password_len, if (can_edit) "" else " disabled", if (set) "Change the password" else "Set the password" });
         if (set) {
             try w.writeAll("<form class=\"inline\" action=\"/actions/owner-password\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
             try html.writeEscaped(w, token);
@@ -1656,9 +1822,247 @@ pub const App = struct {
         };
         const pw = params.get("password") orelse "";
         if (!std.mem.eql(u8, pw, params.get("password2") orelse "")) return self.pageAccessWith(arena, csrf, "The two passwords are not the same.", .bad_request);
-        if (pw.len < dk.owner.min_password_len or pw.len > dk.owner.max_password_len or !std.unicode.utf8ValidateSlice(pw)) return self.pageAccessWith(arena, csrf, try std.fmt.allocPrint(arena, "The password must be {d} to {d} characters.", .{ dk.owner.min_password_len, dk.owner.max_password_len }), .bad_request);
+        const least = try self.minPassword(arena);
+        if (pw.len < least or pw.len > dk.owner.max_password_len or !std.unicode.utf8ValidateSlice(pw)) return self.pageAccessWith(arena, csrf, try std.fmt.allocPrint(arena, "The password must be {d} to {d} characters.", .{ least, dk.owner.max_password_len }), .bad_request);
         owner.setPassword(pw) catch return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "owner_password_failed", .message = "the password could not be saved" });
         return self.pageAccess(arena, csrf, null, "The password is saved and works at once. The search page now has a Login button; anyone logged in with the old password is logged out.");
+    }
+
+    // ------------------------------------------------------------- users
+
+    fn pageUsers(self: *App, arena: Allocator, csrf: ?[]const u8, notice: ?[]const u8, status: http.Status) error{OutOfMemory}!Response {
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Users", csrf, "users") catch return error.OutOfMemory;
+        if (notice) |n| {
+            w.writeAll("<p class=\"notice\" role=\"status\">") catch return error.OutOfMemory;
+            html.writeEscaped(w, n) catch return error.OutOfMemory;
+            w.writeAll("</p>") catch return error.OutOfMemory;
+        }
+        self.writeUsers(arena, w, csrf) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        var r = handler.htmlResponse(arena, status, aw.written());
+        r.headers = handler.headersWith(arena, &.{handler.no_store});
+        return r;
+    }
+
+    fn writeUsers(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
+        const store = self.opts.accounts orelse return w.writeAll("<section class=\"card\"><p>Accounts are not available on this server.</p></section>");
+        const data = try store.load(arena);
+        const token = if (self.opts.jobs != null) csrf else null;
+        if (token == null) try w.writeAll("<p class=\"muted\">Sign in with the password, with <code>actions = true</code> under <code>[admin]</code>, to change accounts here.</p>");
+
+        try w.writeAll("<section class=\"card\"><h2>Visitors</h2><p>");
+        try w.writeAll(if (data.require_login) "Nothing can be seen without logging in." else "Visitors who are not logged in can see what <code>[access]</code> allows them (by default, every source). The source choices below limit only people who are logged in.");
+        try w.writeAll("</p>");
+        if (token) |t| if (page_user == null or page_user.?.admin) {
+            try userForm(w, "/actions/user-login", t, "inline");
+            try w.print("<input type=\"hidden\" name=\"require\" value=\"{s}\"><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ if (data.require_login) "0" else "1", if (data.require_login) "Let visitors in again" else "Require a login" });
+        };
+        try w.writeAll("</section>");
+
+        const configured = self.sources();
+        const set = data.settings;
+        const full = if (page_user) |u| u.admin else true;
+        if (token) |t| if (full) {
+            try w.writeAll("<section class=\"card\"><h2>Passwords and registration</h2>");
+            try userForm(w, "/actions/user-settings", t, "stack");
+            try w.print("<label>Shortest password<input type=\"number\" name=\"min_password\" min=\"1\" max=\"64\" value=\"{d}\"><small>For accounts and for the owner. Short passwords are quickly guessed by anyone who can reach the login page.</small></label>", .{set.min_password});
+            try w.writeAll("<label>People may make their own account<select name=\"registration\">");
+            for ([_]struct { dk.accounts.Registration, []const u8 }{ .{ .off, "No" }, .{ .approval, "Yes, and I approve each one" }, .{ .open, "Yes, and it works at once" } }) |o| try w.print("<option value=\"{t}\"{s}>{s}</option>", .{ o[0], if (set.registration == o[0]) " selected" else "", o[1] });
+            try w.writeAll("</select></label><fieldset><legend>A new account may see</legend>");
+            try sourceBoxes(w, configured, .{ .name = "", .hash = "", .sources = set.new_sources });
+            try w.print("</fieldset><label>Its saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one of its chats at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label><button type=\"submit\" class=\"btn\">Save these settings</button></form></section>", .{ set.new_max_chats, set.new_max_turns });
+        };
+        for (data.users) |u| {
+            try w.writeAll("<section class=\"card\"><h2>");
+            try html.writeEscaped(w, u.name);
+            if (u.pending) try w.writeAll(" <span class=\"muted\">(waiting for your approval: tick May log in and Save)</span>") else if (!u.enabled) try w.writeAll(" <span class=\"muted\">(disabled)</span>");
+            try w.writeAll("</h2>");
+            if (token) |t| if (full or !u.manages()) {
+                try userFields(w, t, configured, u, false, set.min_password);
+                try userForm(w, "/actions/user-remove", t, "inline");
+                try w.writeAll("<input type=\"hidden\" name=\"name\" value=\"");
+                try html.writeEscaped(w, u.name);
+                try w.writeAll("\"><label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete this account and its saved chats</label> <button type=\"submit\" class=\"btn secondary\">Delete</button></form>");
+            };
+            if (!full and u.manages()) try w.writeAll("<p class=\"muted\">Only an administrator can change this account.</p>");
+            try w.writeAll("</section>");
+        }
+        if (token) |t| {
+            try w.writeAll("<section class=\"card\"><h2>Add a user</h2>");
+            try userFields(w, t, configured, .{ .name = "", .hash = "" }, true, set.min_password);
+            try w.writeAll("</section>");
+        }
+    }
+
+    fn userForm(w: *Io.Writer, action: []const u8, csrf: []const u8, class: []const u8) !void {
+        try w.print("<form action=\"{s}\" method=\"post\" class=\"{s}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"", .{ action, class });
+        try html.writeEscaped(w, csrf);
+        try w.writeAll("\">");
+    }
+
+    fn userFields(w: *Io.Writer, csrf: []const u8, configured: []const dk.config.Source, u: dk.accounts.User, new: bool, least: u32) !void {
+        try userForm(w, "/actions/user-save", csrf, "stack");
+        if (new) {
+            try w.writeAll("<label>Name<input type=\"text\" name=\"name\" maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" autocapitalize=\"none\" required><small>Lower-case letters, digits, - and _.</small></label><input type=\"hidden\" name=\"new\" value=\"1\">");
+        } else {
+            try w.writeAll("<input type=\"hidden\" name=\"name\" value=\"");
+            try html.writeEscaped(w, u.name);
+            try w.writeAll("\">");
+        }
+        try w.print("<label>{s}<input type=\"password\" name=\"password\" minlength=\"{d}\" maxlength=\"128\" autocomplete=\"new-password\"{s}></label>", .{ if (new) "Password" else "New password (leave empty to keep)", least, if (new) " required" else "" });
+        try w.writeAll("<fieldset><legend>May see</legend>");
+        try sourceBoxes(w, configured, u);
+        try w.print("</fieldset><label>Saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one chat at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label>", .{ u.max_chats, u.max_turns });
+        try w.print("<label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> May use the chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> May ask for fuller answers</label>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "" });
+        if (page_user == null or page_user.?.admin) {
+            try w.writeAll("<fieldset><legend>May sign in to the administration pages, for</legend>");
+            for ([_]struct { []const u8, []const u8, bool }{ .{ "admin", "Everything (an administrator)", u.admin }, .{ "library", "Imports and downloads", u.library }, .{ "safety", "Safe search and blocklists", u.safety }, .{ "people", "Accounts of ordinary users", u.people } }) |r| try w.print("<label><input type=\"checkbox\" name=\"{s}\" value=\"1\"{s}> {s}</label>", .{ r[0], if (r[2]) " checked" else "", r[1] });
+            try w.writeAll("</fieldset>");
+        }
+        try w.print("<label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Safe search does not apply</label><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ if (u.adult) " checked" else "", if (u.enabled) " checked" else "", if (new) "Add" else "Save" });
+    }
+
+    fn sourceBoxes(w: *Io.Writer, configured: []const dk.config.Source, u: dk.accounts.User) !void {
+        try w.print("<label><input type=\"checkbox\" name=\"all\" value=\"1\"{s}> Every source, also ones added later</label>", .{if (u.allSources()) " checked" else ""});
+        for (configured) |s| {
+            var has = false;
+            for (u.sources) |name| if (std.mem.eql(u8, name, s.name)) {
+                has = true;
+            };
+            try w.writeAll("<label><input type=\"checkbox\" name=\"source\" value=\"");
+            try html.writeEscaped(w, s.name);
+            try w.print("\"{s}> ", .{if (has) " checked" else ""});
+            try html.writeEscaped(w, s.name);
+            try w.writeAll("</label>");
+        }
+    }
+
+    fn userSaveAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const csrf = try csrfCopy(arena, auth);
+        const store = self.opts.accounts orelse return self.pageUsers(arena, csrf, "Accounts are not available on this server.", .conflict);
+        const name = std.mem.trim(u8, params.get("name") orelse "", " ");
+        const new = params.get("new") != null;
+        if (new and (try store.load(arena)).find(name) != null) return self.pageUsers(arena, csrf, "There is an account with that name already.", .conflict);
+        const wanted = try params.all(arena, "source");
+        const configured = self.sources();
+        for (wanted) |want| {
+            for (configured) |s| {
+                if (std.mem.eql(u8, s.name, want)) break;
+            } else return self.pageUsers(arena, csrf, "One of those sources does not exist.", .bad_request);
+        }
+        const max_chats = std.fmt.parseInt(u32, params.get("max_chats") orelse "", 10) catch 0;
+        const max_turns = std.fmt.parseInt(u32, params.get("max_turns") orelse "", 10) catch 0;
+        if (max_chats < 1 or max_chats > 1000 or max_turns < 1 or max_turns > dk.chats.max_turns) return self.pageUsers(arena, csrf, "Give 1 to 1000 saved chats and 1 to 100 questions in a chat.", .bad_request);
+        // Someone who looks after accounts, without being an administrator, gives no more than they have, and leaves
+        // alone those who can sign in here.
+        const giver: ?dk.accounts.User = if (page_user) |u| (if (u.admin) null else u) else null;
+        if (giver) |me| {
+            if ((try store.load(arena)).find(name)) |old| if (old.manages()) return self.pageUsers(arena, csrf, "Only an administrator can change that account.", .forbidden);
+            var within = (params.get("all") == null or me.allSources()) and (params.get("adult") == null or me.adult);
+            if (!me.allSources()) for (wanted) |want| {
+                for (me.sources) |mine| {
+                    if (std.mem.eql(u8, mine, want)) break;
+                } else within = false;
+            };
+            if (!within) return self.pageUsers(arena, csrf, "You can give only what your own account has.", .forbidden);
+        }
+        store.put(self.gpa, arena, .{
+            .chat = params.get("chat") != null,
+            .fuller = params.get("fuller") != null,
+            .admin = giver == null and params.get("admin") != null,
+            .library = giver == null and params.get("library") != null,
+            .safety = giver == null and params.get("safety") != null,
+            .people = giver == null and params.get("people") != null,
+            .name = name,
+            .hash = "",
+            .enabled = params.get("enabled") != null,
+            .sources = if (params.get("all") != null) &.{dk.accounts.all_sources} else wanted,
+            .adult = params.get("adult") != null,
+            .max_chats = max_chats,
+            .max_turns = max_turns,
+        }, params.get("password") orelse "") catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadName => self.pageUsers(arena, csrf, "A name is 1 to 32 lower-case letters, digits, - or _.", .bad_request),
+            error.BadPassword => self.pageUsers(arena, csrf, try std.fmt.allocPrint(arena, "A password is {d} to 128 characters.", .{try self.minPassword(arena)}), .bad_request),
+            error.TooMany => self.pageUsers(arena, csrf, "There are as many accounts as there may be.", .conflict),
+            error.Io, error.NoSuchUser, error.Taken, error.Closed, error.Throttled => self.pageUsers(arena, csrf, "The accounts file could not be written.", .internal_server_error),
+        };
+        return self.pageUsers(arena, csrf, "Saved. It applies at once.", .ok);
+    }
+
+    fn userRemoveAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const csrf = try csrfCopy(arena, auth);
+        const store = self.opts.accounts orelse return self.pageUsers(arena, csrf, "Accounts are not available on this server.", .conflict);
+        if (params.get("sure") == null) return self.pageUsers(arena, csrf, "Tick the box to delete the account.", .bad_request);
+        if (page_user) |me| if (!me.admin) if ((try store.load(arena)).find(params.get("name") orelse "")) |old| if (old.manages()) return self.pageUsers(arena, csrf, "Only an administrator can delete that account.", .forbidden);
+        store.remove(arena, params.get("name") orelse "") catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => self.pageUsers(arena, csrf, "That account could not be deleted.", .not_found),
+        };
+        return self.pageUsers(arena, csrf, "The account and its saved chats are deleted.", .ok);
+    }
+
+    fn userSettingsAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const csrf = try csrfCopy(arena, auth);
+        const store = self.opts.accounts orelse return self.pageUsers(arena, csrf, "Accounts are not available on this server.", .conflict);
+        const wanted = try params.all(arena, "source");
+        const configured = self.sources();
+        for (wanted) |want| {
+            for (configured) |s| {
+                if (std.mem.eql(u8, s.name, want)) break;
+            } else return self.pageUsers(arena, csrf, "One of those sources does not exist.", .bad_request);
+        }
+        const least = std.fmt.parseInt(u32, params.get("min_password") orelse "", 10) catch 0;
+        const max_chats = std.fmt.parseInt(u32, params.get("max_chats") orelse "", 10) catch 0;
+        const max_turns = std.fmt.parseInt(u32, params.get("max_turns") orelse "", 10) catch 0;
+        const registration = std.meta.stringToEnum(dk.accounts.Registration, params.get("registration") orelse "") orelse return self.pageUsers(arena, csrf, "Choose whether people may make accounts.", .bad_request);
+        if (least < 1 or least > 64 or max_chats < 1 or max_chats > 1000 or max_turns < 1 or max_turns > dk.chats.max_turns) return self.pageUsers(arena, csrf, "Give a shortest password of 1 to 64, 1 to 1000 saved chats and 1 to 100 questions.", .bad_request);
+        store.setSettings(arena, .{
+            .min_password = least,
+            .registration = registration,
+            .new_sources = if (params.get("all") != null) &.{dk.accounts.all_sources} else wanted,
+            .new_max_chats = max_chats,
+            .new_max_turns = max_turns,
+        }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => self.pageUsers(arena, csrf, "The accounts file could not be written.", .internal_server_error),
+        };
+        return self.pageUsers(arena, csrf, "The settings are saved.", .ok);
+    }
+
+    /// The shortest password, as the Users page sets it.
+    fn minPassword(self: *App, arena: Allocator) error{OutOfMemory}!u32 {
+        const store = self.opts.accounts orelse return dk.owner.min_password_len;
+        return (try store.load(arena)).settings.min_password;
+    }
+
+    fn userLoginAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const csrf = try csrfCopy(arena, auth);
+        const store = self.opts.accounts orelse return self.pageUsers(arena, csrf, "Accounts are not available on this server.", .conflict);
+        const require = std.mem.eql(u8, params.get("require") orelse "", "1");
+        store.setRequireLogin(arena, require) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => self.pageUsers(arena, csrf, "The accounts file could not be written.", .internal_server_error),
+        };
+        return self.pageUsers(arena, csrf, if (require) "A login is now required." else "Visitors are let in again.", .ok);
     }
 
     fn pageAccessWith(self: *App, arena: Allocator, csrf: ?[]const u8, notice: []const u8, status: http.Status) error{OutOfMemory}!Response {
@@ -2237,6 +2641,18 @@ pub const App = struct {
         }
         const dir: []const u8 = zim_dir orelse "";
 
+        // Asked to remove a downloaded file: say what that means first.
+        if (params.get("remove")) |file| if (csrf) |token| if (dk.kiwix.validFileName(file)) {
+            try w.writeAll("<section class=\"card\"><h2>Delete this file?</h2><p><code>");
+            try html.writeEscaped(w, file);
+            try w.writeAll("</code> is deleted from the ZIM folder, and the source that reads it is taken out of the configuration. To have it again you would download it again.</p><form action=\"/actions/zim-remove\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+            try html.writeEscaped(w, token);
+            try w.writeAll("\"><input type=\"hidden\" name=\"file\" value=\"");
+            try html.writeEscaped(w, file);
+            try w.writeAll("\"><button type=\"submit\" class=\"btn danger\">Delete</button> <a href=\"/zim\">Cancel</a></form></section>");
+            return;
+        };
+
         // The confirmation for one file.
         if (params.get("file")) |file| {
             const meta4 = params.get("meta4") orelse "";
@@ -2281,6 +2697,8 @@ pub const App = struct {
             .pictures = params.get("pictures") orelse "",
             .videos = params.get("videos") orelse "",
             .sort = params.get("sort") orelse "new",
+            .scope = params.get("scope") orelse "",
+            .old = params.get("old") != null,
         };
         const start = std.fmt.parseInt(u32, params.get("start") orelse "0", 10) catch 0;
         const go = params.get("go") != null or f.q.len > 0;
@@ -2288,16 +2706,130 @@ pub const App = struct {
         const languages = self.catalogChoices(arena, "languages");
         const categories = self.catalogChoices(arena, "categories");
         const back = try zimBackString(arena, f, start);
+        try w.writeAll("<div id=\"zim-downloads\">");
         try self.writeZimDownloads(arena, w, csrf, params, back, dir);
+        try w.writeAll("</div>");
         try writeZimForm(arena, w, f, languages, categories);
         if (!go) {
             try w.writeAll("<p class=\"muted\">Choose what you want and press Show. Nothing is asked of the library until you do.</p>");
             try writeZimFallback(w, dir);
             return;
         }
+        // The whole list under the library's own filters is fetched, so that editions can be put together and filtered.
+        var rows = self.zimEntries(arena, f) catch {
+            try w.writeAll("<p class=\"error\">The library could not be reached or gave an answer that cannot be read. Try again in a moment, or use the links below.</p>");
+            try writeZimFallback(w, dir);
+            return;
+        };
+        // Nothing found: perhaps a word is misspelt.
+        if (rows.len == 0 and f.q.len > 0) {
+            var all = f;
+            all.q = "";
+            const every = self.zimEntries(arena, all) catch &.{};
+            rows = try dk.kiwix.closeTo(arena, f.q, every);
+            if (rows.len > 0) {
+                try w.writeAll("<p class=\"notice\">Nothing matched <strong>");
+                try html.writeEscaped(w, f.q);
+                try w.writeAll("</strong> as written; these have words close to it.</p>");
+            }
+        }
+        const groups = try zimGroups(arena, rows, f);
+        const shown = groups[@min(start, groups.len)..@min(@as(usize, start) + zim_page_size, groups.len)];
+        const waiting = if (self.opts.jobs) |m| try m.waiting(arena) else &.{};
+        const running = if (self.opts.jobs) |m| try m.downloading(arena) else null;
+        const free_now: ?u64 = if (dir.len > 0) dk.kiwix.freeBytes(dir) else null;
+        try w.print("<p class=\"muted\">{d} titles; showing {d}&ndash;{d}.</p>", .{ groups.len, @min(start + 1, groups.len), start + shown.len });
+        try w.writeAll("<table class=\"data zimlist\"><thead><tr><th>Title</th><th>Language</th><th>Editions</th></tr></thead><tbody>");
+        for (shown) |g| {
+            const first = g.editions[0];
+            try w.writeAll("<tr><td><strong>");
+            try html.writeEscaped(w, first.title);
+            try w.writeAll("</strong>");
+            if (zimComplete(first.name)) try w.writeAll(" <span class=\"badge\">complete</span>");
+            try w.writeAll("<br><span class=\"muted\">");
+            try html.writeEscaped(w, first.summary);
+            try w.writeAll("</span><br><span class=\"muted small\"><code>");
+            try html.writeEscaped(w, first.name);
+            // A file in many languages gives their codes with only commas between, which leaves nowhere to wrap.
+            try w.writeAll("</code></span></td><td><span class=\"langs\">");
+            try html.writeEscaped(w, try std.mem.replaceOwned(u8, arena, first.language, ",", ", "));
+            try w.writeAll("</span></td><td><ul class=\"editions\">");
+            for (g.editions) |e| {
+                const file = e.fileName() orelse continue;
+                try w.writeAll("<li><span><strong>");
+                try html.writeEscaped(w, zimEdition(e.flavour));
+                try w.writeAll("</strong> ");
+                try writeBytes(w, e.size);
+                try w.writeAll(" <span class=\"muted small\">");
+                if (e.hasTag("_pictures:yes")) try w.writeAll("pictures, ") else if (e.hasTag("_pictures:no")) try w.writeAll("no pictures, ");
+                if (e.hasTag("_videos:yes")) try w.writeAll("videos, ");
+                try html.writeEscaped(w, e.issued[0..@min(10, e.issued.len)]);
+                try w.writeAll("</span></span>");
+                const state: enum { none, installed, elsewhere, downloading, pending } = state: {
+                    if (running) |c| if (c.op == .download and std.mem.eql(u8, c.source, file)) break :state .downloading;
+                    for (waiting) |x| if (x.op == .download and std.mem.eql(u8, x.name, file)) break :state .pending;
+                    if (dir.len > 0) {
+                        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, file });
+                        if (Io.Dir.cwd().statFile(self.io, path, .{})) |_| break :state .installed else |_| {}
+                    }
+                    // A file a source reads from another folder (an earlier ZIM folder, say) is here too.
+                    for (self.sources()) |s| {
+                        const at = s.optionString("path") orelse continue;
+                        if (std.mem.eql(u8, s.kind, "zim") and std.mem.eql(u8, std.fs.path.basename(at), file)) break :state .elsewhere;
+                    }
+                    break :state .none;
+                };
+                const token = csrf orelse {
+                    try w.writeAll("<span class=\"muted\">sign in</span></li>");
+                    continue;
+                };
+                switch (state) {
+                    .downloading => try w.writeAll("<button class=\"btn busy\" disabled>Downloading</button>"),
+                    .pending => try w.writeAll("<button class=\"btn pending\" disabled>Pending</button>"),
+                    .elsewhere => try w.writeAll("<a class=\"btn secondary\" href=\"/sources\">In another folder</a>"),
+                    .installed => {
+                        try w.writeAll("<a class=\"btn danger\" href=\"/zim?remove=");
+                        try query.writeEncoded(w, file);
+                        try w.writeAll("\">Remove</a>");
+                    },
+                    .none => {
+                        // The download is queued from here and the list stays as it is: no page in between.
+                        const too_big = e.size > 0 and (if (free_now) |fr| fr < e.size + dk.kiwix.free_margin else false);
+                        try w.writeAll("<form class=\"inline\" action=\"/actions/zim\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+                        try html.writeEscaped(w, token);
+                        try w.writeAll("\"><input type=\"hidden\" name=\"file\" value=\"");
+                        try html.writeEscaped(w, file);
+                        try w.writeAll("\"><input type=\"hidden\" name=\"meta4\" value=\"");
+                        try html.writeEscaped(w, e.meta4_url);
+                        try w.print("\"><input type=\"hidden\" name=\"size\" value=\"{d}\"><input type=\"hidden\" name=\"back\" value=\"", .{e.size});
+                        try html.writeEscaped(w, back);
+                        try w.print("\"><button type=\"submit\" class=\"btn\"{s}{s}>Download</button></form>", .{ if (dir.len == 0 or too_big) " disabled" else "", if (dir.len == 0) " title=\"Choose a folder for the downloads first\"" else if (too_big) " title=\"Not enough room in the ZIM folder for this file\"" else "" });
+                    },
+                }
+                try w.writeAll("</li>");
+            }
+            try w.writeAll("</ul></td></tr>");
+        }
+        try w.writeAll("</tbody></table>");
+        if (start > 0) {
+            try w.writeAll("<p><a href=\"/zim?go=1");
+            try writeZimFilterQuery(w, f);
+            try w.print("&amp;start={d}\">&larr; Previous</a></p>", .{start -| zim_page_size});
+        }
+        if (start + shown.len < groups.len) {
+            try w.writeAll("<p><a href=\"/zim?go=1");
+            try writeZimFilterQuery(w, f);
+            try w.print("&amp;start={d}\">More results</a></p>", .{start + shown.len});
+        }
+        try writeZimFallback(w, dir);
+    }
+
+    const zim_page_size = 50;
+
+    fn zimEntries(self: *App, arena: Allocator, f: ZimFilter) ![]const dk.kiwix.Entry {
         var url_aw: Io.Writer.Allocating = .init(arena);
         const uw = &url_aw.writer;
-        try uw.print("{s}?count={d}&start={d}", .{ self.opts.kiwix_catalog_url, zim_page_size, start });
+        try uw.print("{s}?count=-1", .{self.opts.kiwix_catalog_url});
         if (f.lang.len > 0) {
             try uw.writeAll("&lang=");
             try query.writeEncoded(uw, f.lang);
@@ -2313,74 +2845,117 @@ pub const App = struct {
         if (std.mem.eql(u8, f.pictures, "yes")) try uw.writeAll("&tag=_pictures:yes");
         if (std.mem.eql(u8, f.pictures, "no")) try uw.writeAll("&tag=_pictures:no");
         if (std.mem.eql(u8, f.videos, "no")) try uw.writeAll("&notag=_videos:yes");
-        const bytes = dk.kiwix.fetchText(self.gpa, self.io, arena, url_aw.written(), 4 * 1024 * 1024, self.opts.kiwix_options) catch {
-            try w.writeAll("<p class=\"error\">The library could not be reached or gave an answer that cannot be read. Try again in a moment, or use the links below.</p>");
-            try writeZimFallback(w, dir);
-            return;
-        };
-        const cat = dk.kiwix.parseCatalog(arena, bytes) catch {
-            try w.writeAll("<p class=\"error\">The library&rsquo;s answer could not be read. You can still use the links below.</p>");
-            try writeZimFallback(w, dir);
-            return;
-        };
-        const free_now: ?u64 = if (dir.len > 0) dk.kiwix.freeBytes(dir) else null;
-        const rows = try arena.dupe(dk.kiwix.Entry, cat.entries);
-        sortZim(rows, f.sort);
-        try w.print("<p class=\"muted\">{d} matching files; showing {d}&ndash;{d}, sorted within this page.</p>", .{ cat.total, @min(start + 1, cat.total), start + cat.entries.len });
-        try w.writeAll("<table><thead><tr><th>Title</th><th>Language</th><th>Pictures</th><th>Version</th><th>Articles</th><th>Size</th><th>Made</th><th></th></tr></thead><tbody>");
-        for (rows) |e| {
-            const file = e.fileName() orelse continue;
-            try w.writeAll("<tr><td><strong>");
-            try html.writeEscaped(w, e.title);
-            try w.writeAll("</strong><br><span class=\"muted\">");
-            try html.writeEscaped(w, e.summary);
-            try w.writeAll("</span></td><td>");
-            try html.writeEscaped(w, e.language);
-            try w.writeAll("</td><td>");
-            try w.writeAll(if (e.hasTag("_pictures:yes")) "with" else if (e.hasTag("_pictures:no")) "text only" else "&ndash;");
-            try w.writeAll("</td><td>");
-            try html.writeEscaped(w, e.flavour);
-            try w.print("</td><td>{d}</td><td>", .{e.article_count});
-            try writeBytes(w, e.size);
-            try w.writeAll("</td><td>");
-            try html.writeEscaped(w, e.issued[0..@min(10, e.issued.len)]);
-            try w.writeAll("</td><td>");
-            if (csrf) |token| {
-                // The download is queued from here and the list stays as it is: no page in between.
-                const too_big = e.size > 0 and (if (free_now) |fr| fr < e.size + dk.kiwix.free_margin else false);
-                try w.writeAll("<form class=\"inline\" action=\"/actions/zim\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
-                try html.writeEscaped(w, token);
-                try w.writeAll("\"><input type=\"hidden\" name=\"file\" value=\"");
-                try html.writeEscaped(w, file);
-                try w.writeAll("\"><input type=\"hidden\" name=\"meta4\" value=\"");
-                try html.writeEscaped(w, e.meta4_url);
-                try w.print("\"><input type=\"hidden\" name=\"size\" value=\"{d}\"><input type=\"hidden\" name=\"back\" value=\"", .{e.size});
-                try html.writeEscaped(w, back);
-                try w.print("\"><button type=\"submit\" class=\"btn\"{s}{s}>Download</button></form>", .{ if (dir.len == 0 or too_big) " disabled" else "", if (dir.len == 0) " title=\"Choose a folder for the downloads first\"" else if (too_big) " title=\"Not enough room in the ZIM folder for this file\"" else "" });
-            } else try w.writeAll("<span class=\"muted\">sign in</span>");
-            try w.writeAll("</td></tr>");
-        }
-        try w.writeAll("</tbody></table>");
-        if (start > 0) {
-            try w.writeAll("<p><a href=\"/zim?go=1");
-            try writeZimFilterQuery(w, f);
-            try w.print("&amp;start={d}\">&larr; Previous</a></p>", .{start -| zim_page_size});
-        }
-        if (start + cat.entries.len < cat.total) {
-            try w.writeAll("<p><a href=\"/zim?go=1");
-            try writeZimFilterQuery(w, f);
-            try w.print("&amp;start={d}\">More results</a></p>", .{start + cat.entries.len});
-        }
-        try writeZimFallback(w, dir);
+        const bytes = try dk.kiwix.fetchText(self.gpa, self.io, arena, url_aw.written(), 32 * 1024 * 1024, self.opts.kiwix_options);
+        return (try dk.kiwix.parseCatalog(arena, bytes)).entries;
     }
 
-    const zim_page_size = 50;
+    /// A whole collection (`wikipedia_en_all`) rather than one subject of it (`wikipedia_en_football`).
+    fn zimComplete(name: []const u8) bool {
+        return std.mem.endsWith(u8, name, "_all");
+    }
+
+    fn zimEdition(flavour: []const u8) []const u8 {
+        if (std.mem.eql(u8, flavour, "maxi")) return "Full";
+        if (std.mem.eql(u8, flavour, "nopic")) return "Text only";
+        if (std.mem.eql(u8, flavour, "mini")) return "Introductions only";
+        return if (flavour.len == 0) "Standard" else flavour;
+    }
+
+    const ZimGroup = struct { editions: []const dk.kiwix.Entry };
+
+    /// The entries under their title's name, each with its editions (the largest first), filtered and sorted as `f` says.
+    fn zimGroups(arena: Allocator, entries: []const dk.kiwix.Entry, f: ZimFilter) ![]const ZimGroup {
+        const rows = try arena.dupe(dk.kiwix.Entry, entries);
+        std.mem.sort(dk.kiwix.Entry, rows, {}, struct {
+            fn less(_: void, x: dk.kiwix.Entry, y: dk.kiwix.Entry) bool {
+                const by_name = std.mem.order(u8, x.name, y.name);
+                if (by_name != .eq) return by_name == .lt;
+                const by_flavour = std.mem.order(u8, x.flavour, y.flavour);
+                if (by_flavour != .eq) return by_flavour == .lt;
+                return std.mem.order(u8, x.issued, y.issued) == .gt;
+            }
+        }.less);
+        var out: std.ArrayList(ZimGroup) = .empty;
+        var i: usize = 0;
+        while (i < rows.len) {
+            var end = i + 1;
+            while (end < rows.len and rows[i].name.len > 0 and std.mem.eql(u8, rows[end].name, rows[i].name)) end += 1;
+            const run = rows[i..end];
+            i = end;
+            if (std.mem.eql(u8, f.scope, "complete") and !zimComplete(run[0].name)) continue;
+            if (std.mem.eql(u8, f.scope, "topic") and zimComplete(run[0].name)) continue;
+            var editions: std.ArrayList(dk.kiwix.Entry) = .empty;
+            for (run, 0..) |e, n| {
+                // The newest of each edition, unless the older ones are asked for.
+                if (!f.old and n > 0 and std.mem.eql(u8, e.flavour, run[n - 1].flavour)) continue;
+                try editions.append(arena, e);
+            }
+            std.mem.sort(dk.kiwix.Entry, editions.items, {}, struct {
+                fn larger(_: void, x: dk.kiwix.Entry, y: dk.kiwix.Entry) bool {
+                    return x.size > y.size;
+                }
+            }.larger);
+            try out.append(arena, .{ .editions = editions.items });
+        }
+        const Ctx = struct {
+            how: []const u8,
+            fn newest(g: ZimGroup) []const u8 {
+                var best: []const u8 = "";
+                for (g.editions) |e| if (std.mem.order(u8, e.issued, best) == .gt) {
+                    best = e.issued;
+                };
+                return best;
+            }
+            fn less(c: @This(), x: ZimGroup, y: ZimGroup) bool {
+                if (std.mem.eql(u8, c.how, "title")) return std.ascii.lessThanIgnoreCase(x.editions[0].title, y.editions[0].title);
+                if (std.mem.eql(u8, c.how, "large")) return x.editions[0].size > y.editions[0].size;
+                if (std.mem.eql(u8, c.how, "small")) return x.editions[x.editions.len - 1].size < y.editions[y.editions.len - 1].size;
+                return std.mem.order(u8, newest(x), newest(y)) == .gt;
+            }
+        };
+        std.mem.sort(ZimGroup, out.items, Ctx{ .how = f.sort }, Ctx.less);
+        return out.items;
+    }
+
+    /// `POST /actions/zim-remove`: a downloaded file is deleted, after the page that asks whether it is meant.
+    fn zimRemoveAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const file = params.get("file") orelse "";
+        const gone = self.opts.jobs.?.removeZim(arena, file) catch |e| return actionFailure(arena, false, switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadArgument => .{ .status = .bad_request, .code = "bad_argument", .message = "that is not a ZIM file of the ZIM folder" },
+            error.Missing => .{ .status = .not_found, .code = "no_such_file", .message = "that file is not there" },
+            error.Io => .{ .status = .internal_server_error, .code = "remove_failed", .message = "the file or the configuration could not be changed" },
+        });
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "ZIM files", try csrfCopy(arena, auth), "zim") catch return error.OutOfMemory;
+        writeZimRemoved(w, file, gone) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    fn writeZimRemoved(w: *Io.Writer, file: []const u8, gone: []const []const u8) !void {
+        try w.writeAll("<p class=\"notice ok\" role=\"status\">Deleted <code>");
+        try html.writeEscaped(w, file);
+        try w.writeAll("</code>.");
+        for (gone) |name| {
+            try w.writeAll(" The source <code>");
+            try html.writeEscaped(w, name);
+            try w.writeAll("</code> is taken out of the configuration; if it was imported, remove its documents on the <a href=\"/maintenance\">Maintenance</a> page.");
+        }
+        try w.writeAll("</p><p><a class=\"btn\" href=\"/zim\">Back to the ZIM files</a></p>");
+    }
 
     /// The list's own parameters as a query string (percent-encoded, `&` between), to come back to the same list.
     fn zimBackString(arena: Allocator, f: ZimFilter, start: u32) ![]const u8 {
         var aw: Io.Writer.Allocating = .init(arena);
         const bw = &aw.writer;
-        const pairs = [_][2][]const u8{ .{ "q", f.q }, .{ "lang", f.lang }, .{ "category", f.category }, .{ "pictures", f.pictures }, .{ "videos", f.videos }, .{ "sort", f.sort } };
+        const pairs = [_][2][]const u8{ .{ "q", f.q }, .{ "lang", f.lang }, .{ "category", f.category }, .{ "pictures", f.pictures }, .{ "videos", f.videos }, .{ "sort", f.sort }, .{ "scope", f.scope } };
+        if (f.old) try bw.writeAll("old=1&");
         for (pairs, 0..) |pr, i| {
             if (i > 0) try bw.writeByte('&');
             try bw.print("{s}=", .{pr[0]});
@@ -2402,12 +2977,10 @@ pub const App = struct {
             try w.writeAll("</code> now. More files you choose wait their turn.</p>");
         }
         const m = self.opts.jobs orelse return;
-        const running = try m.current(arena);
+        const running = try m.downloading(arena);
         const waiting = try m.waiting(arena);
         if (running) |c| {
-            if (c.op == .download) {
-                try writeRunningCard(self, arena, w, csrf, c);
-            } else try w.writeAll("<p class=\"notice\">Something else is running (see the dashboard); downloads wait for it.</p>");
+            try writeRunningCard(self, arena, w, csrf, c);
         }
         if (waiting.len > 0) {
             try w.writeAll("<section class=\"card\"><h2>Waiting</h2><ol>");
@@ -2431,15 +3004,33 @@ pub const App = struct {
             try w.writeAll("</ol></section>");
         }
         if (dir.len > 0) if (dk.kiwix.freeBytes(dir)) |free| {
+            // What is still to be fetched: all that waits, and the rest of what is coming now.
+            var needed: u64 = 0;
+            for (waiting) |x| needed +|= x.size;
+            if (running) |c| if (c.op == .download) {
+                needed +|= c.progress_total -| c.progress_done;
+            };
             try w.writeAll("<p class=\"muted small\">Free space in <code>");
             try html.writeEscaped(w, dir);
             try w.writeAll("</code>: ");
             try writeBytes(w, free);
+            if (needed > 0) {
+                try w.writeAll(". Still to download: ");
+                try writeBytes(w, needed);
+                if (needed > free) {
+                    try w.writeAll(". <strong class=\"error\">It does not all fit: ");
+                    try writeBytes(w, needed - free);
+                    try w.writeAll(" short</strong>");
+                } else {
+                    try w.writeAll(", which leaves ");
+                    try writeBytes(w, free - needed);
+                }
+            }
             try w.writeAll(".</p>");
         };
     }
 
-    const ZimFilter = struct { q: []const u8, lang: []const u8, category: []const u8, pictures: []const u8, videos: []const u8, sort: []const u8 };
+    const ZimFilter = struct { q: []const u8, lang: []const u8, category: []const u8, pictures: []const u8, videos: []const u8, sort: []const u8, scope: []const u8 = "", old: bool = false };
 
     /// One of the library's lists (`languages` or `categories`), fetched from the same server as the entries; null if it
     /// cannot be had (the form then asks for a code instead).
@@ -2472,7 +3063,8 @@ pub const App = struct {
 
     /// The filters as query-string parameters, for the paging links.
     fn writeZimFilterQuery(w: *Io.Writer, f: ZimFilter) !void {
-        const pairs = [_][2][]const u8{ .{ "q", f.q }, .{ "lang", f.lang }, .{ "category", f.category }, .{ "pictures", f.pictures }, .{ "videos", f.videos }, .{ "sort", f.sort } };
+        const pairs = [_][2][]const u8{ .{ "q", f.q }, .{ "lang", f.lang }, .{ "category", f.category }, .{ "pictures", f.pictures }, .{ "videos", f.videos }, .{ "sort", f.sort }, .{ "scope", f.scope } };
+        if (f.old) try w.writeAll("&amp;old=1");
         for (pairs) |p| {
             try w.print("&amp;{s}=", .{p[0]});
             try query.writeEncoded(w, p[1]);
@@ -2524,7 +3116,11 @@ pub const App = struct {
         try writeZimOption(w, "title", "Title", std.mem.eql(u8, f.sort, "title"));
         try writeZimOption(w, "small", "Smallest", std.mem.eql(u8, f.sort, "small"));
         try writeZimOption(w, "large", "Largest", std.mem.eql(u8, f.sort, "large"));
-        try w.writeAll("</select></label> <button type=\"submit\" class=\"btn\">Show</button></form>");
+        try w.writeAll("</select></label> <label>Show <select name=\"scope\">");
+        try writeZimOption(w, "", "Everything", f.scope.len == 0);
+        try writeZimOption(w, "complete", "Complete collections only", std.mem.eql(u8, f.scope, "complete"));
+        try writeZimOption(w, "topic", "Single subjects only", std.mem.eql(u8, f.scope, "topic"));
+        try w.print("</select></label> <label><input type=\"checkbox\" name=\"old\" value=\"1\"{s}> Older versions too</label> <button type=\"submit\" class=\"btn\">Show</button></form>", .{if (f.old) " checked" else ""});
     }
 
     /// Ways to get a file without this page, always offered: the library in a browser, the mirror listing, and adding a file
@@ -2866,7 +3462,7 @@ pub const App = struct {
             else => .{ .status = .service_unavailable, .code = "unavailable", .message = "cannot start the download" },
         });
         // Back to the list the person was looking at, with what happened said at its top.
-        const running_now = if (try m.current(arena)) |c| (c.op == .download and std.mem.eql(u8, c.source, file)) else false;
+        const running_now = if (try m.downloading(arena)) |c| (c.op == .download and std.mem.eql(u8, c.source, file)) else false;
         var back_aw: Io.Writer.Allocating = .init(arena);
         const bw = &back_aw.writer;
         bw.writeAll("/zim?go=1") catch return error.OutOfMemory;
@@ -2983,6 +3579,7 @@ fn renderLogin(arena: Allocator, status: http.Status, notice: ?[]const u8) error
     html.writeBrandName(w) catch return error.OutOfMemory;
     w.writeAll(" administration</h1>\n" ++
         "<form class=\"search\" action=\"/login\" method=\"post\" autocomplete=\"off\">" ++
+        "<input type=\"text\" name=\"name\" maxlength=\"32\" autocapitalize=\"none\" aria-label=\"Account name\" placeholder=\"Name (empty for the owner)\">" ++
         "<input type=\"password\" name=\"credential\" maxlength=\"1024\" aria-label=\"Password or token\" placeholder=\"Password or token\" autofocus required>" ++
         "<button type=\"submit\">Sign in</button></form>\n") catch return error.OutOfMemory;
     if (notice) |n| {
@@ -3005,7 +3602,9 @@ const nav_items = [_]struct { []const u8, []const u8, []const u8, []const u8, []
     .{ "settings", "/settings", "Settings", "Search", "sliders" },
     .{ "safesearch", "/safesearch", "Safe search", "Search", "shield" },
     .{ "access", "/access", "Access", "Search", "key" },
+    .{ "users", "/users", "Users", "Search", "key" },
     .{ "search", "/search", "Search test", "Search", "search" },
+    .{ "chattest", "/chat-test", "Chat test", "Search", "search" },
     .{ "findimage", "/findimage", "Find by image", "Search", "image" },
     .{ "maintenance", "/maintenance", "Maintenance", "System", "tool" },
     .{ "models", "/models", "AI models", "System", "cpu" },
@@ -3036,6 +3635,12 @@ fn writeIcon(w: *Io.Writer, name: []const u8) Io.Writer.Error!void {
     try w.writeAll("</svg>");
 }
 
+fn navArea(key: []const u8) Area {
+    const areas = [_]struct { []const u8, Area }{ .{ "dashboard", .any }, .{ "jobs", .library }, .{ "zim", .library }, .{ "downloads", .library }, .{ "safesearch", .safety }, .{ "users", .people } };
+    for (areas) |a| if (std.mem.eql(u8, key, a[0])) return a[1];
+    return .full;
+}
+
 fn writePage(w: *Io.Writer, title: []const u8, csrf: ?[]const u8, current: []const u8) Io.Writer.Error!void {
     var tbuf: [96]u8 = undefined;
     try html.writeHead(w, std.fmt.bufPrint(&tbuf, "{s} - dksearch administration", .{title}) catch title);
@@ -3045,6 +3650,7 @@ fn writePage(w: *Io.Writer, title: []const u8, csrf: ?[]const u8, current: []con
     try w.writeAll("<input type=\"checkbox\" id=\"navtoggle\" class=\"navtoggle\" aria-label=\"Menu\"><label for=\"navtoggle\" class=\"navburger\">Menu</label><nav aria-label=\"Sections\">");
     var group: []const u8 = "";
     for (nav_items) |n| {
+        if (page_user) |u| if (!mayUse(u, navArea(n[0]))) continue;
         if (!std.mem.eql(u8, n[3], group)) {
             group = n[3];
             try w.print("<span class=\"navgroup\">{s}</span>", .{group});
@@ -3054,6 +3660,7 @@ fn writePage(w: *Io.Writer, title: []const u8, csrf: ?[]const u8, current: []con
         try w.print("{s}</a>", .{n[2]});
     }
     try w.writeAll("</nav>");
+    try w.writeAll("<a class=\"btn opensite\" href=\"/open-search\" target=\"_blank\" rel=\"noopener\">Open the search page &#8599;</a>");
     if (csrf) |token| {
         try w.writeAll("<form class=\"signout\" action=\"/logout\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
         try html.writeEscaped(w, token);
@@ -3222,6 +3829,14 @@ fn writeStat(w: *Io.Writer, value: []const u8, label: []const u8) Io.Writer.Erro
 
 /// The card of the task that is running: what it is, a progress bar with speed and time left (updated live by the page's
 /// script), and a button to cancel it.
+fn writeBackgroundCard(w: *Io.Writer, csrf: []const u8, now_set: dk.jobs.Manager.Background) !void {
+    try w.writeAll("<section class=\"card\"><h2>Background imports</h2><p class=\"muted\">Imports run while downloads go on. The priority matters only while something else wants the machine; when it is idle an import gets all of it. A change takes effect from the next import.</p><form class=\"stack\" action=\"/actions/background\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+    try html.writeEscaped(w, csrf);
+    try w.writeAll("\"><label>When something else wants the machine<select name=\"priority\">");
+    for ([_]struct { dk.jobs.Manager.Priority, []const u8 }{ .{ .normal, "Imports take an equal share" }, .{ .low, "Imports give way" }, .{ .lowest, "Imports only get what is left over" } }) |o| try w.print("<option value=\"{t}\"{s}>{s}</option>", .{ o[0], if (now_set.priority == o[0]) " selected" else "", o[1] });
+    try w.print("</select></label><label><input type=\"checkbox\" name=\"auto_import\" value=\"1\"{s}> Import each ZIM file as soon as it is downloaded</label><button type=\"submit\" class=\"btn\">Save</button></form></section>", .{if (now_set.auto_import) " checked" else ""});
+}
+
 fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8, c: dk.jobs.Active) !void {
     _ = arena;
     try w.writeAll("<section class=\"card running\" id=\"import-live\" data-running=\"1\"><h2>");
@@ -3258,12 +3873,19 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
 }
 
 fn writeImportsPanel(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
+    if (page_user) |u| if (!mayUse(u, .library)) return;
     const m = app.opts.jobs orelse {
         try w.writeAll("<section class=\"card\"><h2>Imports</h2><p class=\"muted\">Starting imports from here is turned off (<code>admin.actions</code> is false). Use <code>dksearch import</code> on the command line.</p></section>\n");
         return;
     };
+    if (csrf) |token| try writeBackgroundCard(w, token, m.background(arena));
     if (try m.current(arena)) |c| {
         try writeRunningCard(app, arena, w, csrf, c);
+        if (c.op != .download) if (try m.downloading(arena)) |d| {
+            try w.writeAll("<p class=\"muted\">Also downloading <code>");
+            try html.writeEscaped(w, d.source);
+            try w.writeAll("</code> (see <a href=\"/zim\">ZIM files</a>).</p>");
+        };
         return;
     }
     try w.writeAll("<section class=\"card\"><h2>Imports</h2>");
@@ -5565,4 +6187,22 @@ test "Legal downloads: off until a folder is set, then fetched in the background
     try testing.expect(std.mem.indexOf(u8, done.summary.?, "1 file(s)") != null);
     const got = try std.fmt.allocPrint(a, "{s}/michigan-laws/Chapter 1.xml", .{f.manager.opts.download_dir.?});
     try testing.expectEqualStrings("<law>one</law>", try Io.Dir.cwd().readFileAlloc(testing.io, got, a, .limited(100)));
+}
+
+test "what an account may do here follows its rights" {
+    const none: dk.accounts.User = .{ .name = "a", .hash = "" };
+    try testing.expect(!none.manages());
+    try testing.expect(!mayUse(none, .any));
+    var helper = none;
+    helper.library = true;
+    try testing.expect(mayUse(helper, .any) and mayUse(helper, .library));
+    try testing.expect(!mayUse(helper, .people) and !mayUse(helper, .safety) and !mayUse(helper, .full));
+    var chief = none;
+    chief.admin = true;
+    try testing.expect(mayUse(chief, .full) and mayUse(chief, .people));
+    // What is not named is an administrator's alone.
+    try testing.expectEqual(Area.full, App.areaOf(.action_settings));
+    try testing.expectEqual(Area.full, App.areaOf(.action_sources));
+    try testing.expectEqual(Area.full, App.areaOf(.action_owner_password));
+    try testing.expectEqual(Area.full, App.areaOf(.action_user_settings));
 }

@@ -701,8 +701,9 @@ pub fn stateItems(get: Get, arena: Allocator, states: []const []const u8) Error!
 
 const text_forms = [_][]const u8{ ".html", ".htm", ".odt", ".epub", "_djvu.txt", ".txt" };
 
-/// The readable files of one item: of each work in it, the best form of its text. Page images are left.
-pub fn stateFiles(get: Get, arena: Allocator, identifier: []const u8) Error![]const File {
+/// The readable files of one item: of each work in it, the best form of its text, and with `pdf` its PDF too. Page
+/// images are left.
+pub fn stateFiles(get: Get, arena: Allocator, identifier: []const u8, pdf: bool) Error![]const File {
     const whole = try get.json(arena, try std.fmt.allocPrint(arena, ia ++ "/metadata/{s}", .{try encode(arena, identifier)}));
     const meta = field(whole, "metadata") orelse return &.{};
     if (truth(try textOf(arena, field(meta, "access-restricted-item")))) return &.{};
@@ -711,6 +712,7 @@ pub fn stateFiles(get: Get, arena: Allocator, identifier: []const u8) Error![]co
     const title = try textOf(arena, field(meta, "title"));
     const Best = struct { name: []const u8, rank: usize };
     var best: std.StringArrayHashMapUnmanaged(Best) = .empty;
+    var pdfs: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
     for (files.array.items) |f| {
         const name = try textOf(arena, field(f, "name"));
         if (name.len == 0 or name[0] == '/' or std.mem.indexOf(u8, name, "..") != null or std.mem.indexOfScalar(u8, name, '\\') != null) continue;
@@ -719,6 +721,15 @@ pub fn stateFiles(get: Get, arena: Allocator, identifier: []const u8) Error![]co
         for ([_][]const u8{ "_hocr_searchtext.txt", "_hocr.html", "_chocr.html", "_meta.txt" }) |made| {
             if (std.ascii.endsWithIgnoreCase(name, made)) break;
         } else {
+            if (pdf and std.ascii.endsWithIgnoreCase(name, ".pdf")) {
+                // Of a scan's PDF and the same with its text, the one with text.
+                var stem = name[0 .. name.len - ".pdf".len];
+                const with_text = std.ascii.endsWithIgnoreCase(stem, "_text");
+                if (with_text) stem = stem[0 .. stem.len - "_text".len];
+                const slot = try pdfs.getOrPut(arena, stem);
+                if (!slot.found_existing or with_text) slot.value_ptr.* = name;
+                continue;
+            }
             const rank = for (text_forms, 0..) |end, i| {
                 if (std.ascii.endsWithIgnoreCase(name, end)) break i;
             } else continue;
@@ -727,11 +738,14 @@ pub fn stateFiles(get: Get, arena: Allocator, identifier: []const u8) Error![]co
             if (!slot.found_existing or rank < slot.value_ptr.rank) slot.value_ptr.* = .{ .name = name, .rank = rank };
         }
     }
+    var names: std.ArrayList([]const u8) = .empty;
+    for (best.values()) |b| try names.append(arena, b.name);
+    try names.appendSlice(arena, pdfs.values());
     var out: std.ArrayList(File) = .empty;
-    for (best.values()) |b| {
+    for (names.items) |chosen| {
         var address: std.ArrayList(u8) = .empty;
         var path: std.ArrayList(u8) = .empty;
-        var parts = std.mem.splitScalar(u8, b.name, '/');
+        var parts = std.mem.splitScalar(u8, chosen, '/');
         while (parts.next()) |part| {
             try address.print(arena, "/{s}", .{try encode(arena, part)});
             try path.print(arena, "/{s}", .{try safeName(arena, part, 180)});
@@ -857,8 +871,11 @@ test "state codes: items by state, and the best text of each work without its pa
         },
     } };
     try testing.expectEqual(@as(usize, 1), (try stateItems(canned.reader(), a, &.{"tn"})).len);
-    const files = try stateFiles(canned.reader(), a, "gov.tn.tca");
+    const files = try stateFiles(canned.reader(), a, "gov.tn.tca", false);
     try testing.expectEqual(@as(usize, 2), files.len);
     try testing.expectEqualStrings("tn/gov.tn.tca/t01/a.html", files[0].path);
     try testing.expectEqualStrings("https://archive.org/download/gov.tn.tca/b_djvu.txt", files[1].url);
+    const with_pdf = try stateFiles(canned.reader(), a, "gov.tn.tca", true);
+    try testing.expectEqual(@as(usize, 3), with_pdf.len);
+    try testing.expectEqualStrings("tn/gov.tn.tca/b.pdf", with_pdf[2].path);
 }

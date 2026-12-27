@@ -25,6 +25,8 @@ pub fn build(b: *std.Build) void {
     const regex = b.dependency("regex", .{ .target = target, .optimize = optimize }).module("regex");
     const xml = b.dependency("xml", .{ .target = target, .optimize = optimize }).module("xml");
     const md = b.dependency("md", .{ .target = target, .optimize = optimize }).module("md");
+    // Without CBR comics, which would bring in a C library.
+    const ebook = b.dependency("ebook", .{ .target = target, .optimize = optimize, .cbr = false }).module("ebook");
 
     // Vendored SQLite (public domain). The header is translated to a Zig
     // module and the amalgamation is compiled into it. Compile-time options:
@@ -130,6 +132,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "regex", .module = regex },
             .{ .name = "xmlzig", .module = xml },
             .{ .name = "mdzig", .module = md },
+            .{ .name = "ebook", .module = ebook },
             .{ .name = "sqlite_c", .module = sqlite },
             .{ .name = "build_options", .module = core_options.createModule() },
         },

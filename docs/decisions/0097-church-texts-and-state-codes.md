@@ -11,7 +11,7 @@ The owner's church texts were gathered by a script of their own, and dksearch ma
 
 Two more collections for `dksearch download`. The church catalogue is the script's own, kept as data (`src/assets/church_texts.json`), and `src/librarydl.zig` follows its rules for choosing a file: public items only, an edition date of 1930 or earlier, the named author, one scan of a work, one of each volume of a series. Folder and file names follow the script, except the digest that tells editions apart, so files the script fetched under those are not fetched again.
 
-For state codes, only text is taken (HTML, ODT, EPUB or the scan's text, the first there is), because the collection is about 2.4 TB, nearly all page images. A download that is redirected is followed, at most three times, and only over HTTPS.
+For state codes, only text is taken (HTML, ODT, EPUB or the scan's text, the first there is), because the collection is about 2.4 TB, nearly all page images. `--pdf` adds the PDFs, which the owner asked for. A download that is redirected is followed, at most three times, and only over HTTPS.
 
 Both are command-line only. A file already present is never replaced.
 

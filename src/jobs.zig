@@ -155,6 +155,9 @@ pub const Manager = struct {
     mutex: Io.Mutex = .init,
     group: Io.Group = .init,
     running: ?Running = null,
+    /// A download goes on beside whatever else runs: it touches no data file, so imports need not wait for it.
+    fetching: ?Running = null,
+    fetching_dl: ?*OwnedDownload = null,
     last: ?OwnedFinished = null,
     /// What waits for its turn (imports after "refresh all", ZIM downloads asked for while something runs); run one after
     /// another, in the order they were asked for.
@@ -198,14 +201,98 @@ pub const Manager = struct {
         return .{ .gpa = gpa, .io = io, .opts = opts };
     }
 
+    /// How imports run beside other work, and whether a finished download is imported on its own. Kept in the data
+    /// directory, so that the administration interface can change it.
+    pub const Background = struct {
+        priority: Priority = .low,
+        auto_import: bool = false,
+    };
+    /// Matters only while something else wants the processor or the disk; an idle machine gives all it has.
+    pub const Priority = enum { normal, low, lowest };
+
+    const background_file = "background.json";
+    const queue_file = "queue.json";
+
+    pub fn background(self: *Manager, arena: Allocator) Background {
+        const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ self.opts.data_dir, background_file }) catch return .{};
+        const bytes = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(4096)) catch return .{};
+        return std.json.parseFromSliceLeaky(Background, arena, bytes, .{ .ignore_unknown_fields = true }) catch .{};
+    }
+
+    pub fn setBackground(self: *Manager, arena: Allocator, new: Background) error{ Io, OutOfMemory }!void {
+        try self.writeData(arena, background_file, try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(new, .{})}));
+    }
+
+    fn writeData(self: *Manager, arena: Allocator, name: []const u8, bytes: []const u8) error{ Io, OutOfMemory }!void {
+        const to = try std.fmt.allocPrint(arena, "{s}/{s}", .{ self.opts.data_dir, name });
+        const tmp = try std.fmt.allocPrint(arena, "{s}.tmp", .{to});
+        const cwd = Io.Dir.cwd();
+        cwd.writeFile(self.io, .{ .sub_path = tmp, .data = bytes }) catch return error.Io;
+        cwd.rename(tmp, cwd, to, self.io) catch return error.Io;
+    }
+
+    const Saved = struct { op: []const u8, name: []const u8, size: u64 = 0, meta4: []const u8 = "" };
+
+    /// Writes what runs and waits, so that a restart takes it up again. Best effort.
+    fn keepQueue(self: *Manager) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        // Being shut down is not being told to forget.
+        if (self.closing) return;
+        var out: std.ArrayList(Saved) = .empty;
+        if (self.fetching) |r| if (self.fetching_dl) |d| out.append(arena, .{ .op = "download", .name = r.source, .size = d.size, .meta4 = d.meta4_url }) catch return;
+        for (self.queue.items) |q| out.append(arena, .{ .op = @tagName(q.op), .name = q.name, .size = if (q.dl) |d| d.size else 0, .meta4 = if (q.dl) |d| d.meta4_url else "" }) catch return;
+        const text = std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(out.items, .{})}) catch return;
+        self.writeData(arena, queue_file, text) catch {};
+    }
+
+    /// Takes up the downloads and imports that were running or waiting when the server stopped.
+    pub fn restore(self: *Manager) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ self.opts.data_dir, queue_file }) catch return;
+        const bytes = Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(4 * 1024 * 1024)) catch return;
+        const saved = std.json.parseFromSliceLeaky([]const Saved, arena, bytes, .{ .ignore_unknown_fields = true }) catch return;
+        for (saved) |s| {
+            if (std.mem.eql(u8, s.op, "download")) {
+                _ = self.queueDownload(.{ .meta4_url = s.meta4, .file_name = s.name, .size = s.size }) catch {};
+            } else if (std.mem.eql(u8, s.op, "import")) {
+                _ = self.queueImport(s.name) catch {};
+            }
+        }
+    }
+
+    /// Imports `name` now, or after what is being done to the data.
+    pub fn queueImport(self: *Manager, name: []const u8) StartError!usize {
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.closing) return error.AlreadyRunning;
+            if (self.running) |r| if (r.op == .import and std.mem.eql(u8, r.source, name)) return self.queue.items.len;
+            for (self.queue.items) |q| if (q.op == .import and std.mem.eql(u8, q.name, name)) return self.queue.items.len;
+            const copy = self.gpa.dupe(u8, name) catch return error.OutOfMemory;
+            self.queue.append(self.gpa, .{ .op = .import, .name = copy }) catch {
+                self.gpa.free(copy);
+                return error.OutOfMemory;
+            };
+        }
+        self.startNext();
+        self.keepQueue();
+        return self.queued();
+    }
+
     /// Cancels a running import and waits for it to stop.
     pub fn deinit(self: *Manager) void {
         self.mutex.lockUncancelable(self.io);
         self.closing = true;
-        if (self.running) |r| {
+        for ([_]?Running{ self.running, self.fetching }) |lane| if (lane) |r| {
             r.control.stopping.store(true, .release);
             r.control.cancel();
-        }
+        };
         self.mutex.unlock(self.io);
         self.group.await(self.io) catch {};
         for (self.queue.items) |it| it.free(self.gpa);
@@ -258,13 +345,13 @@ pub const Manager = struct {
     }
 
     /// What waits, in order, for the pages that show the queue. Names are allocated from `arena`.
-    pub const Waiting = struct { op: Op, name: []const u8 };
+    pub const Waiting = struct { op: Op, name: []const u8, size: u64 = 0 };
 
     pub fn waiting(self: *Manager, arena: Allocator) Allocator.Error![]const Waiting {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const out = try arena.alloc(Waiting, self.queue.items.len);
-        for (self.queue.items, out) |it, *o| o.* = .{ .op = it.op, .name = try arena.dupe(u8, it.name) };
+        for (self.queue.items, out) |it, *o| o.* = .{ .op = it.op, .name = try arena.dupe(u8, it.name), .size = if (it.dl) |d| d.size else 0 };
         return out;
     }
 
@@ -279,7 +366,7 @@ pub const Manager = struct {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             if (self.closing) return error.AlreadyRunning;
-            if (self.running) |r| if (r.op == .download and std.mem.eql(u8, r.source, d.file_name)) return self.queue.items.len;
+            if (self.fetching) |r| if (r.op == .download and std.mem.eql(u8, r.source, d.file_name)) return self.queue.items.len;
             for (self.queue.items) |q| if (q.op == .download and std.mem.eql(u8, q.name, d.file_name)) return self.queue.items.len;
             const name = self.gpa.dupe(u8, d.file_name) catch return error.OutOfMemory;
             const owned = OwnedDownload.create(self.gpa, d) catch {
@@ -293,19 +380,24 @@ pub const Manager = struct {
             };
         }
         self.startNext();
+        self.keepQueue();
         return self.queued();
     }
 
     /// Takes `name` (an import or a download) off the queue. False if it was not waiting.
     pub fn unqueue(self: *Manager, name: []const u8) bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        for (self.queue.items, 0..) |it, i| if (std.mem.eql(u8, it.name, name)) {
-            it.free(self.gpa);
-            _ = self.queue.orderedRemove(i);
-            return true;
+        const found = found: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            for (self.queue.items, 0..) |it, i| if (std.mem.eql(u8, it.name, name)) {
+                it.free(self.gpa);
+                _ = self.queue.orderedRemove(i);
+                break :found true;
+            };
+            break :found false;
         };
-        return false;
+        if (found) self.keepQueue();
+        return found;
     }
 
     /// Starts the first waiting item if nothing is running. One that cannot be started (a source removed or disabled
@@ -317,8 +409,11 @@ pub const Manager = struct {
             {
                 self.mutex.lockUncancelable(self.io);
                 defer self.mutex.unlock(self.io);
-                if (self.closing or self.running != null or self.queue.items.len == 0) return;
-                item = self.queue.orderedRemove(0);
+                if (self.closing) return;
+                const next = for (self.queue.items, 0..) |q, i| {
+                    if ((if (q.op == .download) self.fetching else self.running) == null) break i;
+                } else return;
+                item = self.queue.orderedRemove(next);
             }
             defer item.free(self.gpa);
             const started: StartError!void = switch (item.op) {
@@ -344,7 +439,6 @@ pub const Manager = struct {
                 }
                 continue;
             };
-            return;
         }
     }
 
@@ -479,7 +573,8 @@ pub const Manager = struct {
 
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        if (self.running != null) return error.AlreadyRunning;
+        const lane = if (op == .download) &self.fetching else &self.running;
+        if (lane.* != null) return error.AlreadyRunning;
 
         // The lock is taken here, so a conflict is reported to the caller,
         // and handed to the task, which releases it when the run ends.
@@ -505,23 +600,42 @@ pub const Manager = struct {
         // Except for an import, `source.name` still points at the caller's text, which may be freed before the task runs.
         if (op != .import) source.name = owned_name;
 
-        self.running = .{ .op = op, .source = owned_name, .started_at = now(), .control = control };
+        lane.* = .{ .op = op, .source = owned_name, .started_at = now(), .control = control };
+        if (op == .download) self.fetching_dl = owned_dl;
         self.group.concurrent(self.io, task, .{ self, op, source, control, lock, owned_dl }) catch {
-            self.running = null;
+            lane.* = null;
+            if (op == .download) self.fetching_dl = null;
             return error.NoConcurrency;
         };
     }
 
-    /// Asks the running import to stop at its next safe point. Returns false
-    /// if none is running.
+    /// Asks the running import to stop at its next safe point, or the download when nothing else runs. Returns false
+    /// if nothing is running. What waits to follow it is forgotten too.
     pub fn cancel(self: *Manager) bool {
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        const r = self.running orelse return false;
-        r.control.cancel();
-        // Stopping the running task also stops what was queued behind it.
-        for (self.queue.items) |it| it.free(self.gpa);
-        self.queue.clearRetainingCapacity();
+        return self.cancelLane(false);
+    }
+
+    /// Stops the download (and what waits to be downloaded), leaving other work alone.
+    pub fn cancelDownload(self: *Manager) bool {
+        return self.cancelLane(true);
+    }
+
+    fn cancelLane(self: *Manager, download: bool) bool {
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const downloads = download or self.running == null;
+            const r = (if (downloads) self.fetching else self.running) orelse return false;
+            r.control.cancel();
+            var i: usize = 0;
+            while (i < self.queue.items.len) {
+                if ((self.queue.items[i].op == .download) == downloads) {
+                    self.queue.orderedRemove(i).free(self.gpa);
+                } else i += 1;
+            }
+            if (downloads) self.fetching_dl = null;
+        }
+        self.keepQueue();
         return true;
     }
 
@@ -529,7 +643,18 @@ pub const Manager = struct {
     pub fn current(self: *Manager, arena: Allocator) Allocator.Error!?Active {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const r = self.running orelse return null;
+        return activeOf(arena, self.running orelse self.fetching);
+    }
+
+    /// The download going on, whatever else runs.
+    pub fn downloading(self: *Manager, arena: Allocator) Allocator.Error!?Active {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return activeOf(arena, self.fetching);
+    }
+
+    fn activeOf(arena: Allocator, lane: ?Running) Allocator.Error!?Active {
+        const r = lane orelse return null;
         return .{
             .op = r.op,
             .source = try arena.dupe(u8, r.source),
@@ -678,7 +803,10 @@ pub const Manager = struct {
         };
         out.state = .completed;
         if (self.addDownloadedSource(arena_state.allocator(), path, d.file_name)) |name| {
-            self.summaryPrint(out, "Saved and verified: {s}. Added it as the source \"{s}\"; import it to search it (it is a large file: the first import takes a while).", .{ path, name });
+            if (self.background(arena_state.allocator()).auto_import) {
+                _ = self.queueImport(name) catch {};
+                self.summaryPrint(out, "Saved and verified: {s}. Added it as the source \"{s}\" and queued its import.", .{ path, name });
+            } else self.summaryPrint(out, "Saved and verified: {s}. Added it as the source \"{s}\"; import it to search it (it is a large file: the first import takes a while).", .{ path, name });
         } else {
             self.summaryPrint(out, "Saved and verified: {s}. Add it as a source of kind zim (Sources, then Add a source) to search it.", .{path});
         }
@@ -763,7 +891,7 @@ pub const Manager = struct {
         // Each runner sets the state on every path; `failed` is the safe default.
         var outcome: Outcome = .{ .state = .failed };
         switch (op) {
-            .import => runOne(self, source, control, &outcome),
+            .import => self.runInBackground(source, control, &outcome),
             .check => runCheck(self, control, &outcome),
             .backup => runBackup(self, control, &outcome),
             .remove => runRemove(self, source.name, control, &outcome),
@@ -776,6 +904,34 @@ pub const Manager = struct {
         if (lock) |l| l.release(self.io);
         self.record(op, source.name, outcome);
         self.startNext();
+        self.keepQueue();
+    }
+
+    /// A thread of its own for an import, because a thread that has lowered its priority may not raise it again.
+    fn runInBackground(self: *Manager, source: config.Source, control: *connector.Control, out: *Outcome) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const nice: c_int = switch (self.background(arena_state.allocator()).priority) {
+            .normal => 0,
+            .low => 10,
+            .lowest => 19,
+        };
+        const thread = std.Thread.spawn(.{}, struct {
+            fn run(m: *Manager, src: config.Source, c: *connector.Control, o: *Outcome, n: c_int) void {
+                lowerPriority(n);
+                m.runOne(src, c, o);
+            }
+        }.run, .{ self, source, control, out, nice }) catch return self.runOne(source, control, out);
+        thread.join();
+    }
+
+    extern "c" fn setpriority(which: c_int, who: c_uint, prio: c_int) c_int;
+
+    /// The calling thread's (Linux keeps a priority for each); elsewhere nothing changes.
+    fn lowerPriority(nice: c_int) void {
+        const builtin = @import("builtin");
+        if (builtin.os.tag != .linux or !builtin.link_libc or nice == 0) return;
+        _ = setpriority(0, 0, nice);
     }
 
     fn summaryPrint(self: *Manager, out: *Outcome, comptime fmt: []const u8, args: anytype) void {
@@ -884,6 +1040,32 @@ pub const Manager = struct {
         self.summaryPrint(out, "Verified copies of state.db and content.db are in {s}. The index is not copied; `dksearch restore` recreates it.", .{dir_path});
     }
 
+    /// Deletes the ZIM file `file` from the ZIM folder and takes the sources that read it out of the configuration.
+    /// Returns the names of those sources: their indexed documents stay until removed as any source's are.
+    pub fn removeZim(self: *Manager, arena: Allocator, file: []const u8) error{ BadArgument, Missing, Io, OutOfMemory }![]const []const u8 {
+        const dir = self.opts.zim_dir orelse return error.BadArgument;
+        if (!kiwix.validFileName(file)) return error.BadArgument;
+        const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, file });
+        Io.Dir.cwd().deleteFile(self.io, path) catch |e| return if (e == error.FileNotFound) error.Missing else error.Io;
+        var gone: std.ArrayList([]const u8) = .empty;
+        const cfg_path = self.opts.config_path orelse return gone.items;
+        const store = self.opts.store orelse return gone.items;
+        var text: []const u8 = Io.Dir.cwd().readFileAlloc(self.io, cfg_path, arena, .limited(16 * 1024 * 1024)) catch return gone.items;
+        for (store.snapshot()) |s| {
+            const at = s.optionString("path") orelse continue;
+            if (!std.mem.eql(u8, s.kind, "zim") or !std.mem.eql(u8, at, path)) continue;
+            var problem: sourceedit.Problem = .{};
+            text = sourceedit.apply(arena, text, .{ .delete = s.name }, &problem) catch continue;
+            try gone.append(arena, try arena.dupe(u8, s.name));
+        }
+        if (gone.items.len == 0) return gone.items;
+        sourceedit.writeFile(self.io, arena, cfg_path, text) catch return error.Io;
+        var diag: config.Diagnostic = .{};
+        const cfg = config.loadFromSlice(self.gpa, cfg_path, text, &diag) catch return error.Io;
+        store.replace(cfg) catch return error.Io;
+        return gone.items;
+    }
+
     /// Deletes every document of `name`, like `dksearch remove --yes`.
     fn runRemove(self: *Manager, name: []const u8, control: *connector.Control, out: *Outcome) void {
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
@@ -935,11 +1117,13 @@ pub const Manager = struct {
             .failure = o.failure, // ownership moves here
             .finished_at = now(),
         };
-        if (self.running) |r| {
+        const lane = if (op == .download) &self.fetching else &self.running;
+        if (lane.*) |r| {
             self.gpa.free(r.source);
             self.gpa.destroy(r.control);
         }
-        self.running = null;
+        lane.* = null;
+        if (op == .download) self.fetching_dl = null;
     }
 };
 
@@ -1083,9 +1267,9 @@ test "downloads wait their turn behind what runs: queued once, in order, removab
     // Something is running (made up, so that no network is touched and nothing races).
     var control: connector.Control = .{};
     const busy_name = try testing.allocator.dupe(u8, "other-file.zim");
-    m.running = .{ .op = .download, .source = busy_name, .started_at = 0, .control = &control };
+    m.fetching = .{ .op = .download, .source = busy_name, .started_at = 0, .control = &control };
     defer {
-        m.running = null;
+        m.fetching = null;
         testing.allocator.free(busy_name);
     }
     const one: Download = .{ .meta4_url = "https://127.0.0.1:1/a_2026-01.zim.meta4", .file_name = "a_2026-01.zim" };

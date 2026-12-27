@@ -11,6 +11,7 @@ const brand = @import("brand.zig");
 const query = @import("query.zig");
 const html = @import("html.zig");
 const citations = @import("citations.zig");
+const reader = @import("reader.zig");
 
 pub const Header = http.Header;
 
@@ -42,7 +43,7 @@ pub const html_page_size: u32 = 10;
 /// Pictures per page of the image gallery.
 pub const gallery_page_size: u32 = 40;
 
-const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; media-src 'self'; form-action 'self'; " ++
+const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; form-action 'self'; " ++
     "base-uri 'none'; frame-ancestors 'none'";
 
 /// Sent with every response.
@@ -69,7 +70,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -88,6 +89,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/unlock")) return .unlock_page;
     if (std.mem.eql(u8, path, "/lock")) return .lock_action;
     if (std.mem.eql(u8, path, "/login")) return .login_page;
+    if (std.mem.eql(u8, path, "/register")) return .register_page;
     if (std.mem.eql(u8, path, "/logout")) return .logout_action;
     if (std.mem.eql(u8, path, "/feedback")) return .feedback_action;
     if (std.mem.eql(u8, path, "/suggest")) return .suggest_action;
@@ -204,8 +206,13 @@ pub const Services = struct {
     throttled: bool = false,
     /// The owner's saved conversations (`[answers] save_chats`); null: conversations are held in memory alone.
     chats: ?*dk.chats.Store = null,
+    /// Accounts made by the administrator, and the one signed in for this request.
+    accounts: ?*dk.accounts.Store = null,
+    user: ?dk.accounts.User = null,
     /// Where the answer's words go as they are written, for a live response.
     live: ?LiveOut = null,
+    /// A fuller answer was asked for (`full=1`).
+    full: bool = false,
 };
 
 /// A count for each minute, shared by all anonymous callers (behind a proxy their addresses are not to be had).
@@ -455,7 +462,7 @@ fn cookieValue(cookie: ?[]const u8, name: []const u8) ?[]const u8 {
 }
 
 /// The collections a bearer token's key may see, or an error message (a token that is not a valid key).
-fn scopeFor(arena: Allocator, services: Services, authorization: ?[]const u8, caller: Caller, method: http.Method, target: []const u8) error{OutOfMemory}!union(enum) { ok: struct { scope: dk.access.Scope, keyed: bool, limited: ?u32 = null, adult: bool = false, owner: bool = false }, refused: []const u8 } {
+fn scopeFor(arena: Allocator, services: Services, authorization: ?[]const u8, caller: Caller, method: http.Method, target: []const u8) error{OutOfMemory}!union(enum) { ok: struct { scope: dk.access.Scope, keyed: bool, limited: ?u32 = null, adult: bool = false, owner: bool = false, user: ?dk.accounts.User = null }, refused: []const u8 } {
     if (authorization) |h| {
         const prefix = "Bearer ";
         if (std.ascii.startsWithIgnoreCase(h, prefix)) {
@@ -495,6 +502,17 @@ fn scopeFor(arena: Allocator, services: Services, authorization: ?[]const u8, ca
             return .{ .ok = .{ .scope = try dk.access.resolve(arena, services.collections, found.collections), .keyed = true, .limited = wait, .adult = found.adult } };
         };
     };
+    // A browser signed in to an account sees that account's sources.
+    var require_login = false;
+    if (services.accounts) |accounts| {
+        if (authorization == null) if (cookieValue(caller.cookie, dk.accounts.cookie_name)) |value| {
+            if (try accounts.userOf(arena, value)) |u| {
+                return .{ .ok = .{ .scope = .{ .sources = if (u.allSources()) null else u.sources }, .keyed = true, .adult = u.adult, .user = u } };
+            }
+        };
+        require_login = (try accounts.load(arena)).require_login;
+    }
+    if (require_login) return .{ .ok = .{ .scope = .{ .sources = &.{} }, .keyed = false } };
     // Anonymous: every source unless the server limits it to some collections.
     const names = services.anonymous orelse return .{ .ok = .{ .scope = .{}, .keyed = false } };
     return .{ .ok = .{ .scope = try dk.access.resolve(arena, services.collections, names), .keyed = false } };
@@ -517,7 +535,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -536,6 +554,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
             services.scope = c.scope;
             services.keyed = c.keyed;
             services.is_owner = c.owner;
+            services.user = c.user;
             // Safe search applies unless this caller is adult (a key marked so) or has unlocked this browser.
             // "Turn it back on" sets a cookie that keeps safe search on in this browser even for the owner or an adult key.
             const forced = if (cookieValue(caller.cookie, safe_cookie)) |v| std.mem.eql(u8, v, "on") else false;
@@ -609,6 +628,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .api_suggest => try apiSuggest(arena, searcher, services, t.params),
         .unlock_page => try unlockPage(arena, services, method, caller),
         .login_page => try loginPage(arena, services, method, caller),
+        .register_page => registerPage(arena, services, method, caller),
         .logout_action => try logoutAction(arena, services),
         .feedback_action => try feedbackAction(arena, services, method, caller),
         .suggest_action => try suggestAction(arena, services, method, caller),
@@ -1349,6 +1369,42 @@ fn chosen(services: Services, source: []const u8) bool {
     return false;
 }
 
+/// `chunks` with at most `each` from one document, so that one long book is not the whole of what is read.
+fn spread(arena: Allocator, chunks: []const std.json.Value, each: u32) error{OutOfMemory}![]const std.json.Value {
+    var seen: std.StringHashMapUnmanaged(u32) = .empty;
+    var out: std.ArrayList(std.json.Value) = .empty;
+    for (chunks) |c| {
+        if (c == .object) if (c.object.get("view_url")) |u| if (u == .string) {
+            const n = try seen.getOrPutValue(arena, u.string, 0);
+            if (n.value_ptr.* == each) continue;
+            n.value_ptr.* += 1;
+        };
+        try out.append(arena, c);
+    }
+    return out.items;
+}
+
+/// What the administration's chat test shows: the answer or why there is none, and what the model was given.
+pub const Tried = struct { answer: ?[]const u8 = null, why: []const u8 = "", model: []const u8 = "", passages: []const dk.answer.Passage = &.{} };
+
+/// `question` answered as the chat would answer it for someone who may see every source. Nothing is kept.
+pub fn tryAnswer(arena: Allocator, searcher: dk.search.Searcher, public: Services, question: []const u8, full: bool) error{OutOfMemory}!Tried {
+    var services = public;
+    services.scope = .{};
+    services.safe = false;
+    services.throttled = false;
+    services.full = full;
+    return switch (try answerFor(arena, searcher, services, question)) {
+        .ok => |ok| .{ .answer = ok.text, .model = ok.model, .passages = ok.passages },
+        .off => .{ .why = "Answers are not turned on ([answers] enabled = true)." },
+        .bad_question => .{ .why = "A question of 3 to 500 characters is needed." },
+        .no_passages => .{ .why = "No passage matched well enough, so the model was not asked." },
+        .timed_out => .{ .why = "Searching the long documents took too long." },
+        .busy => .{ .why = "The limit of answers for this minute is reached." },
+        .unavailable => .{ .why = "The model did not respond. Is Ollama running, and is the model installed?" },
+    };
+}
+
 /// The AI answer to `question`: the best passages (the retrieval of `/api/v1/retrieve`) go to the model of
 /// `[answers]` through Ollama. Nothing is asked of the model when no passage was found.
 fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services, question: []const u8) error{OutOfMemory}!AnswerOutcome {
@@ -1361,27 +1417,29 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     // finds nothing, the question is searched as written.
     var chunks: []const std.json.Value = &.{};
     var timed_out = false;
+    // A fuller answer reads more passages, from more documents.
+    const wanted: u32 = if (services.full) @max(svc.passages, dk.answer.full_passages) else svc.passages;
     if (dk.answer.citationIn(q)) |cite| {
         const rest = try std.mem.replaceOwned(u8, arena, q, cite, "");
         const find = try std.fmt.allocPrint(arena, "title:\"{s}\"", .{cite});
         const about = try std.fmt.allocPrint(arena, "{s} held holding conclude affirmed reversed judgment", .{rest});
-        chunks = try retrieveChunks(arena, searcher, services, svc.passages, find, about, null, &timed_out);
+        chunks = try retrieveChunks(arena, searcher, services, wanted, find, about, null, &timed_out);
     }
     if (chunks.len == 0) if (dk.answer.courtIn(q)) |court| {
-        chunks = try retrieveChunks(arena, searcher, services, svc.passages, q, null, court, &timed_out);
+        chunks = try retrieveChunks(arena, searcher, services, wanted, q, null, court, &timed_out);
     };
     // A question that cites a statute is answered from that section.
     if (chunks.len == 0) if (try citedStatutes(arena, q)) |cited| {
-        const ranked = try retrieveChunks(arena, searcher, services, svc.passages, cited.find, cited.about, null, &timed_out);
+        const ranked = try retrieveChunks(arena, searcher, services, wanted, cited.find, cited.about, null, &timed_out);
         const wide = try retrieveChunks(arena, searcher, services, 50, cited.find, cited.about, null, &timed_out);
-        chunks = try openingFirst(arena, wide, ranked, svc.passages);
+        chunks = try openingFirst(arena, wide, ranked, wanted);
     };
     if (chunks.len == 0) {
         // A question with quotes is left as written. Otherwise passages are found three ways and taken in turn, so
         // that none can crowd out the others: by meaning (when there are vectors), by the question's own words, and by
         // the words the model expects the answer to be written in.
         if (std.mem.indexOfScalar(u8, q, '"') != null) {
-            chunks = try retrieveChunks(arena, searcher, services, svc.passages, q, null, null, &timed_out);
+            chunks = try retrieveChunks(arena, searcher, services, wanted, q, null, null, &timed_out);
         } else {
             // Punctuation that the query language would read is taken out, and likely spellings are added.
             const spoken = try arena.dupe(u8, q);
@@ -1389,26 +1447,27 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
                 ch.* = ' ';
             };
             const typed = try withSpellings(arena, searcher, spoken);
-            const by_meaning = try meaningPassages(arena, searcher, services, q, svc.passages);
-            const by_words = try retrieveChunks(arena, searcher, services, svc.passages, typed, null, null, &timed_out);
+            const by_meaning = try meaningPassages(arena, searcher, services, q, wanted);
+            const by_words = try retrieveChunks(arena, searcher, services, wanted, typed, null, null, &timed_out);
             // The model's words are searched on their own: mixed with the question's, everyday words such as "boss"
             // would pull in passages about the wrong thing.
             const suggested = try svc.searchWords(arena, typed);
-            const by_suggestion: []const std.json.Value = if (suggested.words.len == 0) &.{} else try retrieveChunks(arena, searcher, services, svc.passages, suggested.words, null, null, &timed_out);
+            const by_suggestion: []const std.json.Value = if (suggested.words.len == 0) &.{} else try retrieveChunks(arena, searcher, services, wanted, suggested.words, null, null, &timed_out);
             // The provisions the model takes to govern the question, those of them that are here.
-            const by_citation: []const std.json.Value = if (try citedStatutes(arena, suggested.cited)) |cited| try retrieveChunks(arena, searcher, services, svc.passages, cited.find, try std.fmt.allocPrint(arena, "{s} {s}", .{ cited.about, suggested.words }), null, &timed_out) else &.{};
-            chunks = try inTurn(arena, &.{ by_citation, by_meaning, by_words, by_suggestion }, svc.passages);
+            const by_citation: []const std.json.Value = if (try citedStatutes(arena, suggested.cited)) |cited| try retrieveChunks(arena, searcher, services, wanted, cited.find, try std.fmt.allocPrint(arena, "{s} {s}", .{ cited.about, suggested.words }), null, &timed_out) else &.{};
+            chunks = try inTurn(arena, &.{ by_citation, by_meaning, by_words, by_suggestion }, wanted);
             // A question that names a state: its sources come first, and a third of the places stay for the rest.
             if (dk.jurisdiction.named(q)) |state| {
                 const words = try dk.retrieve.candidateQuery(arena, typed);
                 const there = if (std.mem.indexOfAny(u8, words, "\"()") != null) words else try std.fmt.allocPrint(arena, "({s}) ({s})", .{ state.search, words });
-                const by_state = try retrieveChunks(arena, searcher, services, svc.passages, there, typed, null, &timed_out);
-                const everything = try inTurn(arena, &.{ by_citation, by_state, by_meaning, by_words, by_suggestion }, 4 * svc.passages);
-                chunks = try stateFirst(arena, state, everything, chunks, svc.passages);
+                const by_state = try retrieveChunks(arena, searcher, services, wanted, there, typed, null, &timed_out);
+                const everything = try inTurn(arena, &.{ by_citation, by_state, by_meaning, by_words, by_suggestion }, 4 * wanted);
+                chunks = try stateFirst(arena, state, everything, chunks, wanted);
             }
         }
     }
     var list: std.ArrayList(dk.answer.Passage) = .empty;
+    if (services.full) chunks = try spread(arena, chunks, dk.answer.full_per_document);
     for (chunks) |c| {
         const o = switch (c) {
             .object => |x| x,
@@ -1458,7 +1517,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         live.status(try std.fmt.allocPrint(arena, "Reading {d} passages and writing…", .{list.items.len}));
         sink = .{ .ctx = &live, .write = LiveWords.take };
     }
-    const text = svc.answerTo(arena, q, list.items, sink) catch |e| return switch (e) {
+    const text = svc.answerTo(arena, q, list.items, sink, services.full) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
         error.ModelUnavailable => .unavailable,
@@ -1518,7 +1577,10 @@ fn documentPdf(arena: Allocator, svc: *const dk.originals.Service, hit: dk.searc
 
 /// `GET /api/v1/answer?q=QUESTION`: a short answer from the local model, made from the best passages, with them.
 fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
-    const outcome = try answerFor(arena, searcher, try choosingSources(arena, services, params), params.get("q") orelse "");
+    var asking = try choosingSources(arena, services, params);
+    if (services.user) |u| if (!u.chat) return apiError(arena, .forbidden, "forbidden", "your account may not use the chat");
+    asking.full = params.get("full") != null and mayFuller(services);
+    const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
     switch (outcome) {
         .off => return apiError(arena, .not_found, "answers_off", "answers are not turned on on this server ([answers])"),
         .bad_question => return apiError(arena, .bad_request, "invalid_parameter", "q: a question of 3 to 500 characters is required"),
@@ -1549,7 +1611,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
 /// What the Login button says: nothing when nobody can sign in here (no owner password, no keys).
 fn loginNote(services: Services) html.LoginNote {
     const owner_set = if (services.owner) |o| o.hasPassword() else false;
-    if (!owner_set and services.keys == null) return .none;
+    if (!owner_set and services.keys == null and services.accounts == null) return .none;
     return if (services.keyed) .signed_in else .offered;
 }
 
@@ -1704,14 +1766,32 @@ fn suggestAction(arena: Allocator, services: Services, method: http.Method, call
 /// (safe search lifted), the key's collections for a key (and, for a key made with --adult, no safe search). A key
 /// bound to a node cannot sign in: it needs signatures a browser cannot make.
 fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
-    if (services.keys == null and services.owner == null) return htmlError(arena, .not_found, "Not found", "Signing in is not set up on this server.");
+    if (services.keys == null and services.owner == null and services.accounts == null) return htmlError(arena, .not_found, "Not found", "Signing in is not set up on this server.");
     var message: ?[]const u8 = null;
     if (method == .POST) {
         const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
         const t = query.parseTarget(arena, form_target) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
         const given = std.mem.trim(u8, t.params.get("credential") orelse (t.params.get("key") orelse ""), " \t");
         const secure: []const u8 = if (services.cookie_secure) "; Secure" else "";
-        if (std.mem.startsWith(u8, given, "dkk_")) {
+        const name = std.ascii.allocLowerString(arena, std.mem.trim(u8, t.params.get("name") orelse "", " \t")) catch return error.OutOfMemory;
+        if (name.len > 0) {
+            if (services.accounts) |accounts| {
+                switch (try accounts.tryLogin(std.heap.smp_allocator, arena, name, t.params.get("credential") orelse (t.params.get("password") orelse ""))) {
+                    .ok => |r| {
+                        const cookie = try std.fmt.allocPrint(arena, "{s}={s}; HttpOnly; SameSite=Lax; Path=/; Max-Age={d}{s}", .{ dk.accounts.cookie_name, r.value, r.max_age, secure });
+                        const no_owner = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{s}", .{ dk.owner.cookie_name, secure });
+                        const no_key = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{s}", .{ login_cookie, secure });
+                        return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = "/chat" }, .{ .name = "set-cookie", .value = cookie }, .{ .name = "set-cookie", .value = no_owner }, .{ .name = "set-cookie", .value = no_key }, no_store }) };
+                    },
+                    .wrong => message = "That name and password are not right.",
+                    .throttled => {
+                        var r = try htmlError(arena, .too_many_requests, "Too many tries", "Too many wrong passwords; wait a minute and try again.");
+                        r.headers = headersWith(arena, &.{ .{ .name = "retry-after", .value = "60" }, no_store });
+                        return r;
+                    },
+                }
+            } else message = "That name and password are not right.";
+        } else if (std.mem.startsWith(u8, given, "dkk_")) {
             const found = if (services.keys) |store| (if (given.len <= 200) try store.lookup(arena, given) else null) else null;
             if (found) |f| {
                 if (f.node == null) {
@@ -1743,16 +1823,70 @@ fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: 
     html.writeBrandName(w) catch return error.OutOfMemory;
     w.writeAll("</a></h1><h2>Login</h2>") catch return error.OutOfMemory;
     const owner_in = if (services.owner) |o| o.valid(caller.cookie) else false;
-    if (owner_in or (cookieValue(caller.cookie, login_cookie) != null and services.keyed)) {
+    if (owner_in or services.user != null or (cookieValue(caller.cookie, login_cookie) != null and services.keyed)) {
         w.writeAll("<p class=\"muted\">You are logged in. <form class=\"inline\" action=\"/logout\" method=\"post\"><button type=\"submit\">Logout</button></form></p>") catch return error.OutOfMemory;
     } else {
-        w.writeAll("<p class=\"muted\">Log in to see everything this server holds. Use the owner password, or an API key made by the owner.</p><form class=\"stack\" action=\"/login\" method=\"post\"><label>Password or API key <input type=\"password\" name=\"credential\" autocomplete=\"current-password\" spellcheck=\"false\" maxlength=\"200\" required autofocus></label> <button type=\"submit\">Login</button></form>") catch return error.OutOfMemory;
+        w.writeAll("<p class=\"muted\">Log in with your name and password. The owner leaves the name empty.</p><form class=\"stack\" action=\"/login\" method=\"post\"><label>Name <input type=\"text\" name=\"name\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"32\"></label> <label>Password or API key <input type=\"password\" name=\"credential\" autocomplete=\"current-password\" spellcheck=\"false\" maxlength=\"200\" required autofocus></label> <button type=\"submit\">Login</button></form>") catch return error.OutOfMemory;
     }
     if (message) |m| {
         w.writeAll("<p class=\"error\" role=\"alert\">") catch return error.OutOfMemory;
         html.writeEscaped(w, m) catch return error.OutOfMemory;
         w.writeAll("</p>") catch return error.OutOfMemory;
     }
+    if (services.user == null) if (services.accounts) |accounts| {
+        if ((try accounts.load(arena)).settings.registration != .off) w.writeAll("<p><a href=\"/register\">Create an account</a></p>") catch return error.OutOfMemory;
+    };
+    html.writeFooter(w) catch return error.OutOfMemory;
+    w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+    var r = htmlResponse(arena, .ok, aw.written());
+    r.headers = headersWith(arena, &.{no_store});
+    return r;
+}
+
+/// `/register`: a person makes an account, where the administrator lets them.
+fn registerPage(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
+    const closed = "Making an account is not turned on for this server. Ask whoever runs it.";
+    const accounts = services.accounts orelse return htmlError(arena, .not_found, "Not found", closed);
+    const settings = (try accounts.load(arena)).settings;
+    if (settings.registration == .off) return htmlError(arena, .not_found, "Not found", closed);
+    var message: ?[]const u8 = null;
+    var done = false;
+    if (method == .POST) {
+        const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
+        const t = query.parseTarget(arena, form_target) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const name = try std.ascii.allocLowerString(arena, std.mem.trim(u8, t.params.get("name") orelse "", " \t"));
+        const password = t.params.get("password") orelse "";
+        if (!std.mem.eql(u8, password, t.params.get("password2") orelse "")) {
+            message = "The two passwords are not the same.";
+        } else if (accounts.register(std.heap.smp_allocator, arena, name, password)) |at_once| {
+            done = true;
+            // An account that works at once is logged in by the same form that made it.
+            if (at_once) return loginPage(arena, services, method, caller);
+            message = "Your account is made. You can log in once whoever runs this server has approved it.";
+        } else |e| message = switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadName => "A name is 1 to 32 lower-case letters, digits, - or _.",
+            error.BadPassword => try std.fmt.allocPrint(arena, "A password is {d} to {d} characters.", .{ settings.min_password, dk.accounts.max_password }),
+            error.Taken => "That name is taken.",
+            error.TooMany => "This server has as many accounts as it may.",
+            error.Throttled => "Too many accounts were just made; try again in a minute.",
+            error.Closed => closed,
+            error.Io, error.NoSuchUser => "The account could not be saved.",
+        };
+    }
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const w = &aw.writer;
+    html.writeHead(w, "Create an account - dksearch") catch return error.OutOfMemory;
+    w.writeAll("<body class=\"home\"><main><h1 class=\"brand\"><a href=\"/\">") catch return error.OutOfMemory;
+    html.writeBrandName(w) catch return error.OutOfMemory;
+    w.writeAll("</a></h1><h2>Create an account</h2>") catch return error.OutOfMemory;
+    if (message) |m| {
+        w.writeAll("<p class=\"notice\" role=\"alert\">") catch return error.OutOfMemory;
+        html.writeEscaped(w, m) catch return error.OutOfMemory;
+        w.writeAll("</p>") catch return error.OutOfMemory;
+    }
+    if (!done) w.print("<form class=\"stack\" action=\"/register\" method=\"post\"><label>Name <input type=\"text\" name=\"name\" autocomplete=\"username\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"32\" required></label> <label>Password <input type=\"password\" name=\"password\" autocomplete=\"new-password\" minlength=\"{d}\" maxlength=\"{d}\" required></label> <label>Password again <input type=\"password\" name=\"password2\" autocomplete=\"new-password\" required></label> <button type=\"submit\">Create</button></form>", .{ settings.min_password, dk.accounts.max_password }) catch return error.OutOfMemory;
+    w.writeAll("<p><a href=\"/login\">Log in</a></p>") catch return error.OutOfMemory;
     html.writeFooter(w) catch return error.OutOfMemory;
     w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
     var r = htmlResponse(arena, .ok, aw.written());
@@ -1763,9 +1897,10 @@ fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: 
 /// Logs the browser out: both cookies are deleted.
 fn logoutAction(arena: Allocator, services: Services) error{OutOfMemory}!Response {
     const secure: []const u8 = if (services.cookie_secure) "; Secure" else "";
+    const user_gone = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{s}", .{ dk.accounts.cookie_name, secure });
     const key_gone = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{s}", .{ login_cookie, secure });
     const owner_gone = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{s}", .{ dk.owner.cookie_name, secure });
-    return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = "/" }, .{ .name = "set-cookie", .value = key_gone }, .{ .name = "set-cookie", .value = owner_gone }, no_store }) };
+    return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = "/" }, .{ .name = "set-cookie", .value = key_gone }, .{ .name = "set-cookie", .value = owner_gone }, .{ .name = "set-cookie", .value = user_gone }, no_store }) };
 }
 
 /// Ends the unlock of this browser: safe search is on again.
@@ -2247,6 +2382,7 @@ fn citedBy(arena: Allocator, searcher: dk.search.Searcher, services: Services, i
 
 fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, path: []const u8, params: query.Params) error{OutOfMemory}!Response {
     var hex = path["/doc/".len..];
+    var want_read = false;
     var want_file = false;
     var want_open = false;
     var want_relay = false;
@@ -2266,6 +2402,9 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     } else if (std.mem.endsWith(u8, hex, "/open")) {
         want_open = true;
         hex = hex[0 .. hex.len - "/open".len];
+    } else if (std.mem.endsWith(u8, hex, "/read")) {
+        want_read = true;
+        hex = hex[0 .. hex.len - "/read".len];
     } else if (std.mem.endsWith(u8, hex, "/file")) {
         want_file = true;
         hex = hex[0 .. hex.len - "/file".len];
@@ -2301,6 +2440,8 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     const can_open = if (services.originals) |o| (if (hit.url) |u| o.serves(hit.connector, u) else false) else false;
     if (want_file) return if (can_open) originalFile(arena, services.originals.?, hit) else htmlError(arena, .not_found, "Not found", "The original file of this document is not available here.");
     if (want_image) |n| return if (can_open) documentImage(arena, services.originals.?, hit, n) else htmlError(arena, .not_found, "Not found", "The pictures of this document are not available here.");
+    const is_book = can_open and dk.ebooks.kindOf(hit.url.?) != null;
+    if (want_read) return if (is_book) readBook(arena, services.originals.?, hit, hex, params) else htmlError(arena, .not_found, "Not found", "This document cannot be read here.");
     // The document server shows office files read-only; the caller was checked above.
     const doc_format: ?dk.docserver.Format = if (services.docserver != null and can_open) (if (hit.url) |u| dk.docserver.formatOf(u) else null) else null;
     if (want_open) return if (doc_format) |f| openInDocServer(arena, services.docserver.?, hex, hit, f) else htmlError(arena, .not_found, "Not found", "This document cannot be opened in a document server here.");
@@ -2312,6 +2453,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
         try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/pdf", .{hex}), .label = "Open the PDF it was made from" });
     };
     if (can_open) {
+        if (is_book) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/read", .{hex}), .label = "Read in the browser" });
         try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/file", .{hex}), .label = "Open the original file" });
         if (doc_format != null) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/open", .{hex}), .label = "Open in the document viewer" });
     } else if (services.zims) |z| if (hit.url) |u| if (zimAddress(u)) |za| if (z.has(za.name)) {
@@ -2524,6 +2666,27 @@ fn relayedImage(arena: Allocator, services: Services, id: dk.document.Id, hit: d
     // The browser may keep it for a while (this server keeps nothing).
     headers[4] = .{ .name = "cache-control", .value = "private, max-age=3600" };
     return .{ .status = .ok, .content_type = img.content_type, .body = img.bytes, .headers = headers };
+}
+
+/// A part of an e-book as a page (`?s=`), or one of its pictures (`?r=`).
+fn readBook(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit, hex: []const u8, params: query.Params) error{OutOfMemory}!Response {
+    const got = svc.read(arena, hit.connector, hit.url.?) catch |e| return originalError(arena, e);
+    var book = dk.ebooks.lib.Publication.open(arena, got.bytes, .{}, null) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => htmlError(arena, .not_found, "Not found", "This book cannot be read: it may be damaged or locked."),
+    };
+    defer book.deinit();
+    if (params.get("r")) |text| {
+        const r = std.fmt.parseInt(u32, text, 10) catch return htmlError(arena, .not_found, "Not found", "No such picture.");
+        const picture = try reader.picture(arena, &book, r) orelse return htmlError(arena, .not_found, "Not found", "No such picture.");
+        const headers = headersWith(arena, &.{.{ .name = "cache-control", .value = "private, max-age=600" }});
+        return .{ .status = .ok, .content_type = picture.content_type, .body = picture.bytes, .headers = headers };
+    }
+    const section = std.fmt.parseInt(u32, params.get("s") orelse "0", 10) catch return htmlError(arena, .not_found, "Not found", "No such part.");
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const doc_href = try std.fmt.allocPrint(arena, "/doc/{s}", .{hex});
+    const found = reader.writePage(arena, &aw.writer, &book, doc_href, hit.title orelse "Book", section) catch return error.OutOfMemory;
+    return if (found) htmlResponse(arena, .ok, aw.written()) else htmlError(arena, .not_found, "Not found", "No such part.");
 }
 
 fn originalFile(arena: Allocator, svc: *const dk.originals.Service, hit: dk.search.Hit) error{OutOfMemory}!Response {
@@ -3318,7 +3481,7 @@ fn followCitation(arena: Allocator, searcher: dk.search.Searcher, services: Serv
 /// Asks the question of `params` (if any, and not already answered) after those of its conversation, keeps the
 /// exchange, and returns what the chat page shows. `svc` is `services.answers`.
 fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, svc: *dk.answer.Service, params: query.Params) error{OutOfMemory}!html.Chat {
-    const store = chatStore(services);
+    const store = try chatStore(arena, services);
     var chat: html.Chat = .{ .login = loginNote(services) };
     chat.picker = .{ .sources = try sourceChoicesFor(arena, services, searcher), .collections = try collectionChoices(arena, services), .picked = (try choosingSources(arena, services, params)).answer_sources };
     var notes: []const u8 = "";
@@ -3332,10 +3495,28 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
     // A reload, or going back, shows what was already answered without asking again.
     const from = try std.mem.join(arena, "\n", chat.picker.picked);
-    const again = chat.turns.len > 0 and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
-    if (asked.len > 0 and !again) {
+    chat.may_fuller = mayFuller(services);
+    const full = params.get("full") != null and chat.may_fuller;
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    // An account's limits are checked before the model is asked anything.
+    var full_up: ?[]const u8 = null;
+    if (services.user) |u| if (store) |st| {
+        if (asked.len > 0 and !again) {
+            if (chat.talk != null and chat.turns.len >= u.max_turns) {
+                full_up = try std.fmt.allocPrint(arena, "This chat is as long as it may be ({d} questions). Start a new chat.", .{u.max_turns});
+            } else if (chat.talk == null and (try st.list(arena)).len >= u.max_chats) {
+                full_up = try std.fmt.allocPrint(arena, "You have as many saved chats as you may ({d}). Delete one to start another.", .{u.max_chats});
+            }
+        }
+    };
+    if (full_up) |why| {
+        chat.asked = asked;
+        notes = try std.fmt.allocPrint(arena, "{s}{s}", .{ notes, why });
+    } else if (asked.len > 0 and !again) {
         const question = if (asked.len <= 500 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
-        const why: ?[]const u8 = switch (try answerFor(arena, searcher, try choosingSources(arena, services, params), question)) {
+        var asking = try choosingSources(arena, services, params);
+        asking.full = full;
+        const why: ?[]const u8 = switch (try answerFor(arena, searcher, asking, question)) {
             .ok => |ok| blk: {
                 const sources = try arena.alloc(dk.answer.Cited, ok.passages.len);
                 for (ok.passages, sources, 1..) |p, *s, n| {
@@ -3343,7 +3524,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);
@@ -3360,7 +3541,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                 @memcpy(turns[0..chat.turns.len], chat.turns);
                 turns[chat.turns.len] = turn;
                 // A saved conversation is shown whole; one held in memory is as long as memory keeps it.
-                chat.turns = if (store != null) turns else turns[turns.len -| dk.answer.max_turns..];
+                chat.turns = if (store != null) turns else turns[turns.len -| dk.answer.max_held..];
                 break :blk null;
             },
             .no_passages => "No passage in the documents matched well enough to write an answer.",
@@ -3379,27 +3560,41 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     return chat;
 }
 
-/// The store that keeps this visitor's conversations: only the owner's are saved.
-fn chatStore(services: Services) ?*dk.chats.Store {
+/// The store that keeps this visitor's conversations: an account's own, or the owner's. Others are not saved.
+fn chatStore(arena: Allocator, services: Services) error{OutOfMemory}!?*dk.chats.Store {
+    if (services.user) |u| if (services.accounts) |a| return try a.chatStore(arena, u);
     return if (services.is_owner) services.chats else null;
+}
+
+fn mayFuller(services: Services) bool {
+    return if (services.user) |u| u.fuller else true;
 }
 
 fn chatRefused(arena: Allocator, services: Services) error{OutOfMemory}!?Response {
     if (services.answers == null) return try htmlError(arena, .not_found, "Not found", "This server does not write answers.");
-    if (services.scope.none()) return try htmlError(arena, .not_found, "Not found", "This server does not write answers for you.");
+    if (services.user) |u| if (!u.chat) return try htmlError(arena, .forbidden, "Forbidden", "Your account may search, but not use the chat.");
+    if (services.scope.none()) {
+        if (services.user == null and services.accounts != null) return try redirectTo(arena, "/login");
+        return try htmlError(arena, .not_found, "Not found", "This server does not write answers for you.");
+    }
     return null;
+}
+
+fn redirectTo(arena: Allocator, location: []const u8) error{OutOfMemory}!Response {
+    return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = location }, no_store }) };
 }
 
 /// `/chat`: a question and its answer, after those before it (`talk`). A plain form that needs no script.
 fn chatPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     if (try chatRefused(arena, services)) |r| return r;
     var chat = try chatAsk(arena, searcher, services, services.answers.?, params);
-    if (chatStore(services)) |st| {
+    if (try chatStore(arena, services)) |st| {
         const listed = try st.list(arena);
         const past = try arena.alloc(html.Past, listed.len);
         for (listed, past) |*l, *p| p.* = .{ .id = try arena.dupe(u8, &l.id), .title = l.title, .updated = l.updated };
         chat.past = past;
         chat.saving = true;
+        if (services.user) |u| chat.user = u.name;
     }
     var aw: std.Io.Writer.Allocating = .init(arena);
     html.writeChat(&aw.writer, chat) catch return error.OutOfMemory;
@@ -3466,8 +3661,7 @@ fn chatsAction(arena: Allocator, services: Services, method: http.Method, caller
         resp.headers = headersWith(arena, &.{ .{ .name = "allow", .value = "POST" }, no_store });
         return resp;
     }
-    const store = services.chats orelse return plain(.not_found, "chats are not saved on this server\n");
-    if (!services.is_owner) return plain(.forbidden, "sign in as the owner\n");
+    const store = try chatStore(arena, services) orelse return plain(.forbidden, "log in to manage saved chats\n");
     const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
     const t = query.parseTarget(arena, form_target) catch return plain(.bad_request, "the form could not be read\n");
     const id = t.params.get("id") orelse "";
@@ -3489,6 +3683,7 @@ fn chatsAction(arena: Allocator, services: Services, method: http.Method, caller
 /// What a visitor may see, as one number: a conversation is only given back to a visitor who may see the same.
 fn viewerKey(services: Services) u64 {
     var h = std.hash.Wyhash.init(0);
+    if (services.user) |u| h.update(u.name);
     h.update(&.{ @intFromBool(services.is_owner), @intFromBool(services.safe), @intFromBool(services.scope.sources == null) });
     if (services.scope.sources) |list| for (list) |name| {
         h.update(name);
@@ -5094,6 +5289,32 @@ test "sign in with a key: the browser gets the key's collections, an adult key s
     try testing.expectEqual(http.Status.not_found, handleSigned(a, fake.searcher(), .{}, .GET, "/login", null, .{}).status);
 }
 
+test "an account logs in by name, sees its own sources, and a required login shuts visitors out" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var accounts: dk.accounts.Store = .{ .io = testing.io, .data_dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
+    try accounts.put(testing.allocator, a, .{ .name = "tyler", .hash = "", .sources = &.{"books"} }, "long enough");
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    const services: Services = .{ .accounts = &accounts };
+
+    const good = handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = "name=Tyler&credential=long+enough" });
+    const set = headerValue(good, "set-cookie").?;
+    try testing.expect(std.mem.startsWith(u8, set, "dks_user=tyler."));
+    const header = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+    const scope = try scopeFor(a, services, null, .{ .cookie = header }, .GET, "/");
+    try testing.expectEqualStrings("books", scope.ok.scope.sources.?[0]);
+    try testing.expect(!scope.ok.owner);
+
+    // Visitors see everything until a login is required, then nothing.
+    try testing.expect((try scopeFor(a, services, null, .{}, .GET, "/")).ok.scope.sources == null);
+    try accounts.setRequireLogin(a, true);
+    try testing.expect((try scopeFor(a, services, null, .{}, .GET, "/")).ok.scope.none());
+    try testing.expect((try scopeFor(a, services, null, .{ .cookie = header }, .GET, "/")).ok.user != null);
+}
+
 test "owner login: the password gives the full view with safe search lifted, a wrong one is told so, and logout clears the cookie" {
     var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
     var ar = std.heap.ArenaAllocator.init(testing.allocator);
@@ -5130,14 +5351,14 @@ test "owner login: the password gives the full view with safe search lifted, a w
     try testing.expect(fake.last.?.scope == null); // no limit: every source
     const home = handleSigned(a, fake.searcher(), services, .GET, "/", null, .{ .cookie = header });
     try testing.expect(std.mem.indexOf(u8, home.body, ">Logout<") != null and std.mem.indexOf(u8, home.body, ">Login</a>") == null);
-    // Logout clears both cookies; a changed password ends every login.
+    // Logout clears the three sign-in cookies; a changed password ends every login.
     const out = handleSigned(a, fake.searcher(), services, .POST, "/logout", null, .{ .cookie = header });
     try testing.expectEqual(http.Status.see_other, out.status);
     var cleared: u32 = 0;
     for (out.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "set-cookie") and std.mem.indexOf(u8, h.value, "Max-Age=0") != null) {
         cleared += 1;
     };
-    try testing.expectEqual(@as(u32, 2), cleared);
+    try testing.expectEqual(@as(u32, 3), cleared);
     try owner.setPassword("a different password");
     _ = handleSigned(a, fake.searcher(), services, .GET, "/api/v1/search?q=odin", null, .{ .cookie = header });
     try testing.expect(fake.last.?.safe_search);
@@ -5527,7 +5748,7 @@ test "chats: the owner's are saved, listed, renamed and deleted; a live answer c
     const used = svc.used;
     const page = handleSigned(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}&q=who+had+ravens", .{saved[0].id}), null, as_owner);
     try testing.expectEqual(used, svc.used);
-    try testing.expect(std.mem.indexOf(u8, page.body, "Past chats (1)") != null);
+    try testing.expect(std.mem.indexOf(u8, page.body, "Chats (1)") != null);
     try testing.expect(std.mem.indexOf(u8, page.body, "Two ravens") != null);
     // Another visitor who has its address is told it is not held.
     const stranger = handleSigned(a, found.searcher(), services, .GET, try std.fmt.allocPrint(a, "/chat?talk={s}", .{saved[0].id}), null, .{});

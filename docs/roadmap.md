@@ -47,6 +47,20 @@ Agreed 2026-12-26. Built that day and described in the manual and ADRs 0082 to 0
 5. **Management and network:** saved searches and opt-in statistics; syncing deletions between copies; serving over Tor or I2P; the public network.
 6. **Search quality:** near-duplicates, other languages, measuring tag ranking and a `/tags` page.
 
+**A research engine that knows what kind of document it has** (added 2026-12-27; full proposal in [design/research-engine.md](design/research-engine.md)). A foundation for every subject, not a theology feature; meant to come before much more work on answer prompts. Relevance, authority, accuracy, applicability and support for a claim are kept apart.
+
+1. Universal metadata for every document, and a classification registry in TOML.
+2. Work, edition, document and passage levels, so that each work in an anthology is classified on its own.
+3. Domain profiles: religion, law, medicine, science and journals, mathematics, computing, history, philosophy.
+4. Manual and automatic classification, with confidence, "unknown" and overrides that last.
+5. Retrieval that uses it: research modes, source filters, authority judged in context.
+6. Checking each claim against its passage, contradictions, and relationships between documents.
+7. Bibliographic import and export, and a test suite that measures all of it.
+
+**Published journals** (added 2026-12-27): PubMed and PMC first, then open journals and preprints in every field, with bulk import of the published sets and cross-references between articles (sections 19 and 20 of the design).
+
+**Built first** from the research-engine design: works split out of anthologies, a few metadata fields filled from folder and file names with lasting corrections, and filtering by them (section 21).
+
 Not yet placed in the order: GovInfo and CourtListener, US and other countries' sources, law reviews, a fuller citation test, two-factor and organisation sign-in.
 
 ## Next

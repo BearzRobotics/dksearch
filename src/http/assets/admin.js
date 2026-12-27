@@ -2,10 +2,8 @@
 // ever put into the page as markup: only textContent and attributes are set.
 "use strict";
 (function () {
-  var card = document.getElementById("import-live");
-  if (!card) return;
-
-  var bar = document.getElementById("import-bar");
+  var card, bar;
+  var polling = false;
   var prev = null;
   var smoothRate = 0;
 
@@ -60,11 +58,74 @@
     fetch("/api/v1/admin/imports", { credentials: "same-origin", headers: { accept: "application/json" } })
       .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("status " + r.status)); })
       .then(function (d) {
-        if (!d.running) { window.location.reload(); return; } // finished: show how it ended
-        update(d.running);
+        // The ZIM page follows the download, which runs beside whatever else does.
+        var run = document.getElementById("zim-downloads") ? d.downloading : d.running;
+        if (!run) { // finished: show how it ended
+          polling = false;
+          if (document.getElementById("zim-downloads")) refreshDownloads(); else window.location.reload();
+          return;
+        }
+        update(run);
         window.setTimeout(poll, 1000);
       })
       .catch(function () { window.setTimeout(poll, 3000); });
   }
-  poll();
+
+  function watch() {
+    card = document.getElementById("import-live");
+    bar = document.getElementById("import-bar");
+    if (!card || polling) return;
+    polling = true;
+    prev = null;
+    smoothRate = 0;
+    poll();
+  }
+
+  // The ZIM page: only the part that says what is downloading and waiting is replaced, so the list stays where it is.
+  function showDownloads(html) {
+    var fresh = new DOMParser().parseFromString(html, "text/html").getElementById("zim-downloads");
+    var old = document.getElementById("zim-downloads");
+    if (!fresh || !old) return false;
+    // What is above the list may grow or shrink: keep the reader's place.
+    var height = old.offsetHeight, below = old.getBoundingClientRect().top < 0;
+    old.replaceWith(document.adoptNode(fresh));
+    if (below) window.scrollBy(0, fresh.offsetHeight - height);
+    watch();
+    return true;
+  }
+
+  function refreshDownloads() {
+    fetch("/zim", { credentials: "same-origin" })
+      .then(function (r) { return r.text(); })
+      .then(showDownloads)
+      .catch(function () {});
+  }
+
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    var action = form.getAttribute("action");
+    if ((action !== "/actions/zim" && action !== "/actions/zim-unqueue") || !document.getElementById("zim-downloads")) return;
+    e.preventDefault();
+    var button = form.querySelector("button");
+    var label = button.textContent;
+    button.disabled = true;
+    fetch(action, { method: "POST", credentials: "same-origin", body: new URLSearchParams(new FormData(form)) })
+      .then(function (r) {
+        return r.text().then(function (html) {
+          if (!r.ok || !showDownloads(html)) throw new Error("refused");
+          if (action === "/actions/zim") {
+            button.textContent = "Pending";
+            button.classList.add("pending");
+          }
+        });
+      })
+      .catch(function () {
+        // Send it the ordinary way, so that the server's reason is shown.
+        button.disabled = false;
+        button.textContent = label;
+        form.submit();
+      });
+  });
+
+  watch();
 })();

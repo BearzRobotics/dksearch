@@ -114,3 +114,7 @@ Each record states the context, the options considered, the decision and who mad
 | 0095 | A citations page, and provisions named by the model |
 | 0096 | Playing sound and video in the browser |
 | 0097 | Downloading church texts and state codes |
+| 0098 | Reading e-books in the browser with ebook-zig |
+| 0099 | A fuller answer, asked for per question |
+| 0100 | Accounts for other people, with their own chats |
+| 0101 | Downloads beside imports, and imports that give way |

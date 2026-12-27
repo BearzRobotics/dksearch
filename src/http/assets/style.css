@@ -455,9 +455,11 @@ p.tags a.tag:hover { text-decoration: underline; }
 .imgpage p.tags, .imgpage h3, .imgpage p, .imgpage section.similar { max-width: 60rem; margin-left: auto; margin-right: auto; }
 
 /* The sources of an answer, beside it: hidden until a citation is followed. */
-aside.facts { display: none; position: fixed; top: 0; right: 0; bottom: 0; width: min(36rem, 100%); overflow-y: auto; box-sizing: border-box; padding: 1rem 1.2rem; background: var(--bg); color: var(--fg); border-left: 1px solid var(--border); box-shadow: -4px 0 18px rgba(0, 0, 0, 0.25); z-index: 20; }
+aside.facts { display: none; position: fixed; top: 0; right: 0; bottom: 0; width: min(36rem, 100%); overflow-y: auto; box-sizing: border-box; padding: 0 1.2rem 1rem; background: var(--bg); color: var(--fg); border-left: 1px solid var(--border); box-shadow: -4px 0 18px rgba(0, 0, 0, 0.25); z-index: 20; }
 aside.facts:target, aside.facts:has(:target) { display: block; }
-aside.facts .facts-close { float: right; }
+.facts-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0 -1.2rem; padding: 0.6rem 1.2rem; background: var(--bg); border-bottom: 1px solid var(--border); }
+.facts-head h2 { margin: 0; }
+aside.facts article { scroll-margin-top: 3.5rem; }
 aside.facts article { padding: 0.6rem; border-bottom: 1px solid var(--border); }
 aside.facts article:target { outline: 2px solid currentColor; border-radius: 0.5rem; }
 aside.facts blockquote { margin: 0.4rem 0; padding-left: 0.8rem; border-left: 3px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.9rem; }
@@ -500,3 +502,33 @@ footer.brandfoot { margin-top: 2rem; text-align: center; }
 .cite-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.5rem; align-items: end; }
 .cite-form label { display: flex; flex-direction: column; font-size: 0.85rem; }
 .player { display: block; width: 100%; max-height: 70vh; margin: 0.6rem 0; }
+.book { max-width: 42rem; line-height: 1.6; }
+.book img { max-width: 100%; height: auto; }
+.book-quote { margin-left: 2rem; }
+.book-item { margin-left: 1rem; }
+.book-item.depth-2 { margin-left: 2rem; }
+.book-item.depth-3, .book-item.depth-4 { margin-left: 3rem; }
+.book-turns { margin: 0.8rem 0; }
+.full-text { white-space: pre-wrap; }
+.full-choice { flex-basis: 100%; padding: 0 0.9rem; font-size: 0.9rem; }
+.full-text pre.diagram { white-space: pre; overflow: auto; font: 0.85rem/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+img.diagram { display: block; max-width: 100%; margin: 0.6rem 0; background: #fff; border-radius: 0.4rem; }
+
+/* The chat page's panel of saved chats. */
+.chat-side { border-bottom: 1px solid var(--border); padding: 0.5rem 1rem; font-size: 0.9rem; }
+.chat-side .new-chat { display: block; padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: 0.5rem; text-decoration: none; }
+.chat-side ul { list-style: none; margin: 0.4rem 0; padding: 0; max-height: 30vh; overflow: auto; }
+.chat-side li { padding: 0.35rem 0.4rem; border-radius: 0.4rem; overflow-wrap: anywhere; }
+.chat-side li.current { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+@media (min-width: 60rem) {
+  body.chat:has(.chat-side) { padding-left: 17rem; }
+  .chat-side { position: fixed; top: 0; bottom: 0; left: 0; width: 17rem; box-sizing: border-box; overflow: auto; padding: 1rem 0.8rem; border-bottom: 0; border-right: 1px solid var(--border); }
+  .chat-side ul { max-height: none; }
+}
+.langs { display: inline-block; max-width: 12rem; overflow-wrap: anywhere; }
+.editions { list-style: none; margin: 0; padding: 0; min-width: 20rem; }
+.editions li { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.25rem 0; }
+.btn.pending:disabled { background: #b45309; border-color: #b45309; color: #fff; opacity: 1; }
+.btn.busy:disabled { background: #1d4ed8; border-color: #1d4ed8; color: #fff; opacity: 1; }
+.btn.danger { background: #b91c1c; border-color: #b91c1c; color: #fff; }
+.adminnav .opensite { display: block; margin: 0.6rem 0; text-align: center; text-decoration: none; }

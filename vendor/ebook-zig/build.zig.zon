@@ -1,0 +1,12 @@
+.{
+    .name = .ebook,
+    .fingerprint = 0x7d51730d0986ad68,
+    .version = "0.1.0-rc.9",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // Vendored: no network access is needed to build. See docs/dependencies.md.
+        .xml = .{ .path = "vendor/xml-zig" },
+        .libarchive = .{ .path = "vendor/libarchive" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "include", "examples", "tools", "vendor", "ai", "docs", "tests", "README.md", "LICENSE" },
+}
