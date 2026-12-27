@@ -22,6 +22,8 @@ const state_sqlite = @import("state_sqlite.zig");
 const pipeline = @import("pipeline.zig");
 const runner = @import("runner.zig");
 const maintenance = @import("maintenance.zig");
+const events = @import("events.zig");
+const rebuild = @import("rebuild.zig");
 const sourcestore = @import("sourcestore.zig");
 const kiwix = @import("kiwix.zig");
 const legaldl = @import("legaldl.zig");
@@ -83,6 +85,8 @@ pub const Op = enum {
     backup,
     /// Delete every document of a source.
     remove,
+    /// Recreate the search index from the stored text, while searches go on using the old one.
+    rebuild,
     /// Download a ZIM file from the Kiwix library into `zim_dir`.
     download,
     /// Pull a model into the local Ollama (the model name is the argument).
@@ -561,7 +565,7 @@ pub const Manager = struct {
                 source.name = name;
             },
             .backup => if (self.opts.backup_dir == null) return error.NotConfigured,
-            .check => {},
+            .check, .rebuild => {},
             .download => source.name = arg orelse return error.BadArgument,
             .model_pull => source.name = arg orelse return error.BadArgument,
             .legal_download => {
@@ -887,6 +891,29 @@ pub const Manager = struct {
         self.summaryPrint(out, "Pulled {s}. It is now in Ollama's model list; use it for embeddings or answers on the Models page.", .{name});
     }
 
+    fn runRebuild(self: *Manager, control: *connector.Control, out: *Outcome) void {
+        var state = state_sqlite.SqliteStateStore.open(self.gpa, self.opts.state_path, self.opts.sync_off) catch return self.fail(out, "cannot open state.db");
+        defer state.close();
+        var content = content_sqlite.SqliteContentStore.open(self.gpa, self.opts.content_path, self.opts.sync_off) catch return self.fail(out, "cannot open content.db");
+        defer content.close();
+        var index = index_sqlite.SqliteIndex.open(self.opts.index_path, .{ .tokenizer = self.opts.tokenizer, .chunk_min_bytes = self.opts.chunk_min_bytes, .sync = if (self.opts.sync_off) .off else .normal }) catch |e|
+            return self.fail(out, if (e == error.TokenizerMismatch or e == error.SchemaMismatch) "the index was built with other settings; stop the server and run `dksearch rebuild`" else "cannot open index.db");
+        defer index.close();
+        const total = index.count() catch 0;
+        const stats = rebuild.rebuildWith(self.gpa, index.indexer(), content.store(), state.documents(), control, total) catch |e| {
+            if (e == error.Cancelled) {
+                out.state = .cancelled;
+                return self.summaryPrint(out, "Stopped; the index is as it was before.", .{});
+            }
+            return self.fail(out, if (e == error.NoSpace) "the disk is full; the index is as it was before" else "the rebuild failed; the index is as it was before");
+        };
+        index.truncateLog();
+        out.state = .completed;
+        out.submitted = stats.reindexed;
+        out.rejected = stats.failed;
+        self.summaryPrint(out, "Index rebuilt: {d} documents indexed, {d} without stored text (left out), {d} unreadable.", .{ stats.reindexed, stats.unrecoverable, stats.failed });
+    }
+
     fn task(self: *Manager, op: Op, source: config.Source, control: *connector.Control, lock: ?maintenance.WriterLock, dl: ?*OwnedDownload) Io.Cancelable!void {
         // Each runner sets the state on every path; `failed` is the safe default.
         var outcome: Outcome = .{ .state = .failed };
@@ -895,6 +922,7 @@ pub const Manager = struct {
             .check => runCheck(self, control, &outcome),
             .backup => runBackup(self, control, &outcome),
             .remove => runRemove(self, source.name, control, &outcome),
+            .rebuild => runRebuild(self, control, &outcome),
             .download => runDownload(self, dl.?, control, &outcome),
             .model_pull => runPull(self, source.name, control, &outcome),
             .legal_download => runLegal(self, source.name, control, &outcome),
@@ -902,6 +930,7 @@ pub const Manager = struct {
         }
         if (dl) |d| d.destroy(self.gpa);
         if (lock) |l| l.release(self.io);
+        noteOutcome(self.io, op, source.name, outcome);
         self.record(op, source.name, outcome);
         self.startNext();
         self.keepQueue();
@@ -932,6 +961,16 @@ pub const Manager = struct {
         const builtin = @import("builtin");
         if (builtin.os.tag != .linux or !builtin.link_libc or nice == 0) return;
         _ = setpriority(0, 0, nice);
+    }
+
+    fn noteOutcome(io: Io, op: Op, name: []const u8, o: Outcome) void {
+        const area: events.Area = if (op == .import or op == .download) .import else .maintenance;
+        const space: []const u8 = if (name.len > 0) " " else "";
+        switch (o.state) {
+            .failed => events.add(io, .@"error", area, "{s}{s}{s} failed: {s}", .{ @tagName(op), space, name, o.failure orelse "no reason was given" }),
+            .completed => events.add(io, if (o.rejected > 0) .warning else .info, area, "{s}{s}{s} completed: {d} done, {d} skipped", .{ @tagName(op), space, name, o.submitted, o.rejected }),
+            else => events.add(io, .info, area, "{s}{s}{s}: {s}", .{ @tagName(op), space, name, @tagName(o.state) }),
+        }
     }
 
     fn summaryPrint(self: *Manager, out: *Outcome, comptime fmt: []const u8, args: anytype) void {
@@ -1354,6 +1393,28 @@ test "making vectors runs as a background job, can be run again, and is refused 
     const failed = (try m2.lastResult(a)).?;
     try testing.expectEqual(state_sqlite.JobState.failed, failed.state);
     try testing.expect(std.mem.indexOf(u8, failed.failure orelse "", "did not answer") != null);
+}
+
+test "a rebuild runs as a background job and keeps every document" {
+    var env: Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var m = Manager.init(testing.allocator, testing.io, env.options());
+    defer m.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try m.start("notes");
+    try waitIdle(&m);
+    try m.startOp(.rebuild, null);
+    try waitIdle(&m);
+    const last = (try m.lastResult(arena.allocator())).?;
+    try testing.expectEqual(Op.rebuild, last.op);
+    try testing.expectEqual(state_sqlite.JobState.completed, last.state);
+    try testing.expectEqual(@as(u64, 2), last.submitted);
+    var index = try index_sqlite.SqliteIndex.open(env.options().index_path, .{ .sync = .off });
+    defer index.close();
+    try testing.expectEqual(@as(u64, 2), try index.count());
+    try index.indexer().check();
 }
 
 test "unknown and disabled sources, a second start, and a held lock are refused" {

@@ -17,6 +17,7 @@ const Allocator = std.mem.Allocator;
 const config = @import("config.zig");
 const jobs = @import("jobs.zig");
 const state_sqlite = @import("state_sqlite.zig");
+const events = @import("events.zig");
 
 pub const tick_seconds = 30;
 /// How long a watched seeds file must have been left alone before its source is imported for the change.
@@ -119,7 +120,12 @@ fn tick(gpa: Allocator, io: Io, manager: *jobs.Manager, state_path: [:0]const u8
 fn startDue(io: Io, manager: *jobs.Manager, sources: []const config.Source, last: []const LastStart, changed: []const Changed, log: *const fn (Io, []const u8) void) void {
     const now = Io.Clock.real.now(io).toSeconds();
     const name = nextDueWith(sources, last, changed, now) orelse return;
-    manager.start(name) catch return; // busy or locked: try again at the next tick
+    manager.start(name) catch |e| {
+        // Busy is normal; anything else is worth knowing. Either way the next tick tries again.
+        if (e != error.AlreadyRunning) events.add(io, .warning, .scheduler, "scheduled import of {s} not started: {t}", .{ name, e });
+        return;
+    };
+    events.add(io, .info, .scheduler, "scheduled import of {s} started", .{name});
     var buf: [128]u8 = undefined;
     log(io, std.fmt.bufPrint(&buf, "scheduled import of {s} started", .{name}) catch "scheduled import started");
 }

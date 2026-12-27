@@ -124,3 +124,7 @@ Each record states the context, the options considered, the decision and who mad
 | 0105 | Preferred sources, where a passage came from, and tags in chat |
 | 0106 | Tags from folders, and the PDF's own details for converted books |
 | 0107 | An override for robots.txt |
+| 0108 | Rebuilding the index while the server runs |
+| 0109 | A logs page |
+| 0110 | Testing a source before importing from it |
+| 0111 | Checking the configuration through the API, and reload |

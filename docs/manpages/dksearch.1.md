@@ -13,6 +13,7 @@ dksearch - self-hosted search engine: import documents, serve a search index ove
     dksearch remove --config FILE (SOURCE | --blocked) [--yes]
 
     dksearch rebuild [--config FILE]
+    dksearch test-source --config FILE SOURCE
 
     dksearch repair [--config FILE] [--dry-run | --audit-languages]
 
@@ -166,6 +167,12 @@ Usage: dksearch remove --config FILE SOURCE [--yes]
 Arguments: SOURCE, the name the documents were imported under. **--config** is required because it names the data directory. **--yes** performs the removal.
 
 Examples: dksearch remove --config dksearch.toml old-notes --yes
+
+test-source
+
+Show what a source would give without storing anything: its connector runs, stops after 5 documents or 30 seconds, and the documents, what was skipped and why, and any problem (a wrong path, format or setting) are printed. A crawl source asks its sites for a few pages of its seeds. Exit status 0 when it gives documents, 4 when not. The Sources page of the administration interface has the same as a **Test** button.
+
+Usage: dksearch test-source --config FILE SOURCE
 
 rebuild
 
@@ -931,6 +938,8 @@ Because anyone who can reach the public page can type a pattern, everything is b
 
 The matcher works on bytes, not characters (so `.` matches one byte of a multi-byte character) and has no Unicode properties (`\p{L}`); it is regex-zig (vendor/regex-zig, docs/decisions/0020). Set `regex = false` to switch the feature off.
 
+
+After editing the configuration file by hand, **Check the file** on the Settings page of the administration interface reports what is wrong, and **Reload** takes it into use: at once when only sources changed, otherwise by restarting. A file with a problem changes nothing.
 
 # OLLAMA, MODELS AND WRITTEN ANSWERS
 

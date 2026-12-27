@@ -57,6 +57,8 @@ pub const Options = struct {
     config_path: ?[]const u8 = null,
     /// Present when the process can restart itself: the "Restart dksearch" button.
     restart: ?Restart = null,
+    /// The configuration the process started with: what a reload is compared against.
+    running: ?*const dk.config.Config = null,
     /// The owner's password sign-in on the search page (the card on the Access page sets it).
     owner: ?*dk.owner.OwnerLogin = null,
     /// Accounts for other people (the Users page); null: the page says they are not available.
@@ -201,7 +203,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/actions/config-check", "/actions/config-reload", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -209,7 +211,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, action_config_check, action_config_reload, api_config_check, api_config_reload, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
 
     /// Anything not named here is for administrators alone.
     fn areaOf(route: Route) Area {
@@ -235,12 +237,20 @@ pub const App = struct {
         const table = [_]struct { []const u8, Route }{
             .{ "/", .dashboard },
             .{ "/jobs", .jobs },
+            .{ "/logs", .logs_page },
+            .{ "/actions/config-check", .action_config_check },
+            .{ "/actions/config-reload", .action_config_reload },
+            .{ "/api/v1/admin/config/check", .api_config_check },
+            .{ "/api/v1/admin/config/reload", .api_config_reload },
+            .{ "/api/v1/admin/events", .api_events },
             .{ "/jobs/skipped", .jobs_skipped },
             .{ "/api/v1/admin/jobs/skipped", .api_jobs_skipped },
             .{ "/sources", .sources_page },
             .{ "/sources/new", .sources_new },
             .{ "/sources/edit", .source_edit },
             .{ "/actions/sources", .action_sources },
+            .{ "/actions/source-test", .action_source_test },
+            .{ "/api/v1/admin/sources/test", .api_source_test },
             .{ "/settings", .settings_page },
             .{ "/actions/settings", .action_settings },
             .{ "/maintenance", .maintenance },
@@ -339,7 +349,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -372,10 +382,18 @@ pub const App = struct {
         return switch (route) {
             .dashboard => self.pageDashboard(arena, csrf),
             .jobs => self.pageJobs(arena, csrf),
+            .logs_page => self.pageLogs(arena, csrf),
+            .action_config_check => self.configAction(arena, req, auth, false, false),
+            .action_config_reload => self.configAction(arena, req, auth, false, true),
+            .api_config_check => self.configAction(arena, req, auth, true, false),
+            .api_config_reload => self.configAction(arena, req, auth, true, true),
+            .api_events => handler.jsonResponse(arena, .ok, .{ .events = try dk.events.process.list(self.io, arena) }),
             .jobs_skipped => self.pageSkipped(arena, csrf, t.params),
             .api_jobs_skipped => self.apiSkipped(arena, t.params),
             .maintenance => self.pageMaintenance(arena, csrf),
             .action_maintenance => self.startOperation(arena, req, auth, false),
+            .action_source_test => self.testSource(arena, req, auth, csrf, false),
+            .api_source_test => self.testSource(arena, req, auth, csrf, true),
             .docs_page => self.pageDocs(arena, csrf, t.params),
             .action_embed => self.startEmbedding(arena, req, auth),
             .findimage_page => self.pageFindImage(arena, csrf, null, null),
@@ -578,6 +596,94 @@ pub const App = struct {
         return .{ .ok = form };
     }
 
+    /// Tries a configured source and shows what it would give (docs/decisions/0110). Nothing is stored; it answers
+    /// when the test is over, which its limits keep to seconds.
+    fn testSource(self: *App, arena: Allocator, req: server.Request, auth: Auth, csrf: ?[]const u8, is_api: bool) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, is_api)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const name = params.get("source") orelse "";
+        const source = for (self.opts.jobs.?.sources()) |s| {
+            if (std.mem.eql(u8, s.name, name)) break s;
+        } else return actionFailure(arena, is_api, .{ .status = .not_found, .code = "unknown_source", .message = "no such source" });
+        const report = try dk.sourcetest.run(self.gpa, arena, self.io, source, .{});
+        if (is_api) return handler.jsonResponse(arena, .ok, report);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Test a source", csrf, "sources") catch return error.OutOfMemory;
+        writeSourceTest(w, name, report) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
+
+    // ------------------------------------------------- checking and reloading
+
+    /// What a check or reload found. `outcome` is `valid`, `invalid`, `unchanged`, `applied` or `restarting`.
+    const ConfigReport = struct { outcome: []const u8, key: []const u8 = "", message: []const u8 = "" };
+
+    /// Checks the configuration (the posted `text`, or the file) as `check-config` does; with `apply`, takes the file
+    /// into use, all of it or none (docs/decisions/0111).
+    fn configAction(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool, apply: bool) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, is_api)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const path = self.opts.config_path orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_config_file", .message = "the server was started without --config, so there is no configuration file" });
+
+        self.edit_mutex.lockUncancelable(self.io);
+        defer self.edit_mutex.unlock(self.io);
+        // Posted text is only ever checked; a reload takes what is in the file.
+        const posted: ?[]const u8 = if (apply) null else if (params.get("text")) |t| (if (t.len > 0) t else null) else null;
+        const text = posted orelse (self.readConfigText(arena) orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "config_unreadable", .message = "cannot read the configuration file" }));
+
+        var d: dk.config.Diagnostic = .{};
+        var cfg = dk.config.loadFromSlice(self.gpa, path, text, &d) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return configReport(arena, is_api, .bad_request, try invalidReport(arena, &d)),
+        };
+        var taken = false;
+        defer if (!taken) cfg.deinit();
+        dk.connectors.validateAll(cfg.sources, &d) catch return configReport(arena, is_api, .bad_request, try invalidReport(arena, &d));
+        if (!apply) return configReport(arena, is_api, .ok, .{ .outcome = "valid" });
+
+        const running = self.opts.running orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_reload", .message = "reloading is not available here" });
+        switch (dk.reload.plan(running, self.sources(), &cfg)) {
+            .unchanged => return configReport(arena, is_api, .ok, .{ .outcome = "unchanged", .message = "the server is already running what the file says" }),
+            .sources => {
+                const store = self.opts.store orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "no_reload", .message = "reloading is not available here" });
+                try store.replace(cfg);
+                taken = true;
+                return configReport(arena, is_api, .ok, .{ .outcome = "applied", .message = "the sources were changed while running" });
+            },
+            .restart => {
+                const hook = self.opts.restart orelse return actionFailure(arena, is_api, .{ .status = .conflict, .code = "needs_restart", .message = "these changes need a restart, which this server cannot do itself; nothing was changed" });
+                if ((self.opts.jobs.?.current(arena) catch return error.OutOfMemory) != null) return actionFailure(arena, is_api, .{ .status = .conflict, .code = "busy", .message = "these changes need a restart, and an import is running; nothing was changed" });
+                hook.request(hook.ctx);
+                return configReport(arena, is_api, .ok, .{ .outcome = "restarting", .message = "these changes need a restart; dksearch is restarting" });
+            },
+        }
+    }
+
+    fn invalidReport(arena: Allocator, d: *const dk.config.Diagnostic) Allocator.Error!ConfigReport {
+        return .{ .outcome = "invalid", .key = try arena.dupe(u8, d.key()), .message = try arena.dupe(u8, d.message()) };
+    }
+
+    fn configReport(arena: Allocator, is_api: bool, status: http.Status, r: ConfigReport) error{OutOfMemory}!Response {
+        if (is_api) return handler.jsonResponse(arena, status, r);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Configuration", null, "settings") catch return error.OutOfMemory;
+        w.print("<p class=\"notice {s}\" role=\"status\">{s}. ", .{ if (status == .ok) "ok" else "err", r.outcome }) catch return error.OutOfMemory;
+        if (r.key.len > 0) {
+            html.writeEscaped(w, r.key) catch return error.OutOfMemory;
+            w.writeAll(": ") catch return error.OutOfMemory;
+        }
+        html.writeEscaped(w, r.message) catch return error.OutOfMemory;
+        w.writeAll("</p><p><a class=\"btn secondary\" href=\"/settings\">Back to Settings</a></p></main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, status, aw.written());
+    }
+
     fn startImport(self: *App, arena: Allocator, req: server.Request, auth: Auth, is_api: bool) error{OutOfMemory}!Response {
         const params = switch (try self.checkAction(arena, req, auth, is_api)) {
             .ok => |p| p,
@@ -625,7 +731,7 @@ pub const App = struct {
             .refused => |r| return r,
         };
         const op_text = params.get("op") orelse "";
-        const op: dk.jobs.Op = if (std.mem.eql(u8, op_text, "check")) .check else if (std.mem.eql(u8, op_text, "backup")) .backup else if (std.mem.eql(u8, op_text, "remove")) .remove else return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be check, backup or remove" });
+        const op: dk.jobs.Op = if (std.mem.eql(u8, op_text, "check")) .check else if (std.mem.eql(u8, op_text, "backup")) .backup else if (std.mem.eql(u8, op_text, "remove")) .remove else if (std.mem.eql(u8, op_text, "rebuild")) .rebuild else return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be check, backup, rebuild or remove" });
         const source = params.get("source") orelse "";
         if (op == .remove) {
             const typed = params.get("confirm") orelse "";
@@ -634,7 +740,7 @@ pub const App = struct {
                 return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "confirmation_required", .message = "removing documents needs confirmation: send confirm=yes (or type the source name to confirm)" });
             }
         }
-        self.opts.jobs.?.startOp(op, if (op == .check or op == .backup) null else source) catch |e| return actionFailure(arena, is_api, switch (e) {
+        self.opts.jobs.?.startOp(op, if (op == .remove) source else null) catch |e| return actionFailure(arena, is_api, switch (e) {
             error.UnknownSource => .{ .status = .not_found, .code = "unknown_source", .message = "no such source" },
             error.SourceDisabled => .{ .status = .conflict, .code = "source_disabled", .message = "that source is disabled in the configuration" },
             error.NotConfigured => .{ .status = .conflict, .code = "not_configured", .message = "backups from the interface need a backup directory: set [admin] backup_dir" },
@@ -777,6 +883,9 @@ pub const App = struct {
         if (csrf) |token| {
             w.writeAll("<section class=\"card\"><h2>Restart</h2><p class=\"muted\">Settings are read when dksearch starts. The file is checked first: if it has a problem nothing is restarted.</p>") catch return error.OutOfMemory;
             self.writeRestartForm(w, token) catch return error.OutOfMemory;
+            if (self.opts.jobs != null and self.opts.config_path != null) {
+                w.print("<p class=\"muted\">After editing the file by hand: Check reads it and says what is wrong; Reload takes it into use, without a restart when only sources changed.</p><form class=\"inline\" action=\"/actions/config-check\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn secondary\">Check the file</button></form> <form class=\"inline\" action=\"/actions/config-reload\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn secondary\">Reload</button></form>", .{ token, token }) catch return error.OutOfMemory;
+            }
             if (self.opts.restart == null) w.writeAll("<p class=\"muted\">This server cannot restart itself; restart it from the shell or with <code>systemctl restart dksearch</code>.</p>") catch return error.OutOfMemory;
             w.writeAll("</section>") catch return error.OutOfMemory;
         }
@@ -3599,6 +3708,21 @@ pub const App = struct {
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
     }
+
+    /// Recent events of this process, and the jobs that did not go well (kept in `state.db`, so those of the
+    /// command line too).
+    fn pageLogs(self: *App, arena: Allocator, csrf: ?[]const u8) error{OutOfMemory}!Response {
+        const snap = self.snapshot(arena, 100);
+        const list = try dk.events.process.list(self.io, arena);
+        var bad: std.ArrayList(dk.state_sqlite.Job) = .empty;
+        for (snap.jobs) |j| if (j.state == .failed or j.state == .interrupted or j.rejected > 0) try bad.append(arena, j);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Logs", csrf, "logs") catch return error.OutOfMemory;
+        writeLogs(w, list, bad.items) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
+    }
 };
 
 // ---------------------------------------------------------------- helpers
@@ -3654,6 +3778,7 @@ fn renderLogin(arena: Allocator, status: http.Status, notice: ?[]const u8) error
 const nav_items = [_]struct { []const u8, []const u8, []const u8, []const u8, []const u8 }{
     .{ "dashboard", "/", "Dashboard", "Overview", "grid" },
     .{ "jobs", "/jobs", "Jobs", "Overview", "activity" },
+    .{ "logs", "/logs", "Logs", "Overview", "activity" },
     .{ "sources", "/sources", "Sources", "Library", "database" },
     .{ "zim", "/zim", "ZIM files", "Library", "book" },
     .{ "downloads", "/downloads", "Legal downloads", "Library", "download" },
@@ -3904,6 +4029,7 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
         .check => try w.writeAll("Checking the stored data"),
         .backup => try w.writeAll("Backing up"),
         .remove => try w.writeAll("Removing "),
+        .rebuild => try w.writeAll("Rebuilding the search index"),
         .download => try w.writeAll("Downloading "),
         .model_pull => try w.writeAll("Pulling the model "),
         .legal_download => try w.writeAll("Downloading "),
@@ -4139,6 +4265,9 @@ fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8,
                 try w.writeAll("<td class=\"actions\"><a class=\"btn secondary\" href=\"/sources/edit?name=");
                 try query.writeEncoded(w, s.name);
                 try w.writeAll("\">Edit</a> ");
+                try w.print("<form class=\"inline\" action=\"/actions/source-test\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"source\" value=\"", .{csrf.?});
+                try html.writeEscaped(w, s.name);
+                try w.writeAll("\"><button type=\"submit\" class=\"btn secondary\">Test</button></form> ");
                 for ([_]struct { []const u8, []const u8, []const u8, []const u8 }{
                     .{ "toggle", if (s.enabled) "0" else "1", if (s.enabled) "Disable" else "Enable", "secondary" },
                     .{ "delete", "", "Delete", "danger" },
@@ -4465,6 +4594,7 @@ fn opTitle(op: dk.jobs.Op) []const u8 {
         .check => "Check of the stored data",
         .backup => "Backup",
         .remove => "Removal",
+        .rebuild => "Index rebuild",
         .download => "Download",
         .model_pull => "Model pull",
         .legal_download => "Legal download",
@@ -4533,7 +4663,9 @@ fn writeMaintenance(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapsh
     try w.writeAll("</section>\n");
 
     try writeThumbsCard(app, arena, w, token);
-    try w.writeAll("<section class=\"card\"><h2>Rebuild and restore</h2><p class=\"muted\">These stay on the command line: <code>dksearch rebuild</code> recreates the index (stop <code>serve</code> first), and <code>dksearch restore DIR</code> recreates the stored data from a backup. Both replace files the running server is using.</p></section>\n");
+    try w.writeAll("<section class=\"card\"><h2>Rebuild the index</h2><p class=\"muted\">Recreates the search index from the stored text. Searches keep using the old index until the new one is complete, and stopping it leaves the old one. It needs free disk space about the size of the index.</p>");
+    try w.print("<form action=\"/actions/maintenance\" method=\"post\"><input type=\"hidden\" name=\"op\" value=\"rebuild\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn\"{s}>Rebuild the index</button></form></section>\n", .{ token, off });
+    try w.writeAll("<section class=\"card\"><h2>Restore</h2><p class=\"muted\">Stays on the command line: <code>dksearch restore DIR</code> recreates the stored data from a backup, replacing files the running server is using.</p></section>\n");
 }
 
 fn writeSkipped(w: *Io.Writer, job: i64, skips: []const dk.connector.Sample) Io.Writer.Error!void {
@@ -4565,6 +4697,68 @@ fn writeJobs(w: *Io.Writer, jobs: []const dk.state_sqlite.Job) Io.Writer.Error!v
         try w.writeAll("</td></tr>\n");
     }
     try w.writeAll("</tbody></table></div>\n");
+}
+
+fn writeLogs(w: *Io.Writer, list: []const dk.events.Event, bad: []const dk.state_sqlite.Job) Io.Writer.Error!void {
+    try w.writeAll("<h2>Events since the server started</h2>");
+    if (list.len == 0) {
+        try w.writeAll("<p class=\"muted\">Nothing to report.</p>\n");
+    } else {
+        try w.writeAll("<div class=\"tablewrap\"><table class=\"data\"><thead><tr><th>When</th><th>Level</th><th>Where</th><th>What</th></tr></thead><tbody>\n");
+        for (list) |e| {
+            try w.writeAll("<tr><td>");
+            try writeTime(w, e.at);
+            try w.print("</td><td>{t}</td><td>{t}</td><td>", .{ e.level, e.area });
+            try html.writeEscaped(w, e.message);
+            try w.writeAll("</td></tr>\n");
+        }
+        try w.writeAll("</tbody></table></div>\n");
+    }
+    try w.writeAll("<h2>Imports that failed, stopped or skipped items</h2><p class=\"muted\">From the last hundred jobs, those run on the command line included. The number of skipped items links to examples.</p>");
+    try writeJobs(w, bad);
+}
+
+fn writeSourceTest(w: *Io.Writer, name: []const u8, r: dk.sourcetest.Report) Io.Writer.Error!void {
+    try w.writeAll("<h2>Test of ");
+    try html.writeEscaped(w, name);
+    try w.writeAll("</h2><p>");
+    try w.writeAll(switch (r.verdict) {
+        .ok => "<span class=\"badge ok\">works</span> Nothing was stored.",
+        .nothing => "<span class=\"badge off\">gave no documents</span>",
+        .failed => "<span class=\"badge off\">cannot be read</span>",
+    });
+    if (r.stopped_early and r.documents.len > 0) try w.writeAll(" Stopped early: there may be more.");
+    try w.writeAll("</p>\n");
+    for (r.problems) |p| {
+        try w.writeAll("<p class=\"error\">");
+        try html.writeEscaped(w, p);
+        try w.writeAll("</p>\n");
+    }
+    for (r.documents) |d| {
+        try w.writeAll("<section class=\"card\"><h3>");
+        try html.writeEscaped(w, if (d.title.len > 0) d.title else "(no title)");
+        try w.writeAll("</h3><p class=\"muted\"><code>");
+        try html.writeEscaped(w, d.source_id);
+        try w.print("</code>, {d} characters ", .{d.characters});
+        try html.writeEscaped(w, d.url);
+        try w.writeAll("</p><p>");
+        try html.writeEscaped(w, d.excerpt);
+        try w.writeAll("</p></section>\n");
+    }
+    if (r.rejected > 0) {
+        try w.print("<h3>Skipped: {d}</h3><p class=\"muted\">", .{r.rejected});
+        try html.writeEscaped(w, r.reasons);
+        try w.writeAll("</p><ul>");
+        for (r.examples) |e| {
+            try w.writeAll("<li>");
+            try html.writeEscaped(w, e.reason);
+            try w.writeAll(": ");
+            try html.writeEscaped(w, e.what);
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul>\n");
+    }
+    try w.writeAll("<p><a class=\"btn secondary\" href=\"/sources\">Back to the sources</a></p>\n");
 }
 
 // ---------------------------------------------------------------- tests
@@ -4782,6 +4976,12 @@ test "api: sources and jobs" {
     try testing.expect(std.mem.indexOf(u8, src.body, "\"configured\":false") != null); // the removed source
     try testing.expect(std.mem.indexOf(u8, src.body, "\"enabled\":false") != null);
 
+    dk.events.add(testing.io, .@"error", .program, "a <program> failed", .{});
+    const logs = try f.call(a, .GET, "/logs", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, logs.body, "a &lt;program&gt; failed") != null);
+    const evs = try f.call(a, .GET, "/api/v1/admin/events", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, evs.body, "\"area\":\"program\"") != null);
+    try testing.expectEqual(http.Status.unauthorized, (try f.call(a, .GET, "/api/v1/admin/events", .{})).status);
     const jobs = try f.call(a, .GET, "/api/v1/admin/jobs", .{ .auth = auth });
     try testing.expect(std.mem.indexOf(u8, jobs.body, "\"submitted\":2") != null);
     try testing.expect(std.mem.indexOf(u8, jobs.body, "\"started_at\":1709634030") != null);
@@ -5117,6 +5317,10 @@ test "start an import through the API, watch it finish, and see it on the dashbo
     const a = arena.allocator();
     const auth = try f.bearer(a);
 
+    const tried = try f.call(a, .POST, "/api/v1/admin/sources/test", .{ .auth = auth, .body = "source=notes" });
+    try testing.expectEqual(http.Status.ok, tried.status);
+    try testing.expect(std.mem.indexOf(u8, tried.body, "\"verdict\":\"ok\"") != null);
+    try testing.expectEqual(http.Status.not_found, (try f.call(a, .POST, "/api/v1/admin/sources/test", .{ .auth = auth, .body = "source=nope" })).status);
     const bad = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "source=nope" });
     try testing.expectEqual(http.Status.not_found, bad.status);
     const off = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "source=wiki" });
@@ -6266,4 +6470,44 @@ test "what an account may do here follows its rights" {
     try testing.expectEqual(Area.full, App.areaOf(.action_sources));
     try testing.expectEqual(Area.full, App.areaOf(.action_owner_password));
     try testing.expectEqual(Area.full, App.areaOf(.action_user_settings));
+}
+
+test "checking and reloading the configuration: a bad file changes nothing" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.enableJobs();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var store = dk.sourcestore.Store.init(testing.allocator, testing.io, &.{});
+    defer store.deinit();
+    var d: dk.config.Diagnostic = .{};
+    var running = try dk.config.loadFromSlice(testing.allocator, "t", "", &d);
+    defer running.deinit();
+    var pb: [160]u8 = undefined;
+    const path = try std.fmt.bufPrint(&pb, ".zig-cache/tmp/{s}/dk.toml", .{f.tmp.sub_path});
+    f.app.opts.config_path = path;
+    f.app.opts.store = &store;
+    f.app.opts.running = &running;
+    const auth = try f.bearer(a);
+
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "dk.toml", .data = "[[source]]\nname = \"new\"\nkind = \"files\"\n" });
+    const bad = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
+    try testing.expectEqual(http.Status.bad_request, bad.status);
+    try testing.expect(std.mem.indexOf(u8, bad.body, "\"invalid\"") != null);
+    try testing.expectEqual(@as(usize, 0), store.snapshot().len);
+
+    const checked = try f.call(a, .POST, "/api/v1/admin/config/check", .{ .auth = auth, .body = "text=%5Bserver%5D%0Aport%3D9000%0A" });
+    try testing.expect(std.mem.indexOf(u8, checked.body, "\"valid\"") != null);
+
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "dk.toml", .data = "[[source]]\nname = \"new\"\nkind = \"files\"\npath = \"/x\"\n" });
+    const good = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
+    try testing.expect(std.mem.indexOf(u8, good.body, "\"applied\"") != null);
+    try testing.expectEqualStrings("new", store.snapshot()[0].name);
+
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "dk.toml", .data = "[server]\nport = 9000\n" });
+    const needs = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
+    try testing.expectEqual(http.Status.conflict, needs.status);
+    try testing.expectEqualStrings("new", store.snapshot()[0].name);
 }
