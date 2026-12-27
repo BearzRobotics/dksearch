@@ -356,3 +356,47 @@
     });
   });
 })();
+
+// Good and bad on a chat answer and on each of its sources, for those allowed (the server writes p.marks only for them).
+"use strict";
+(function () {
+  if (!window.fetch || !window.URLSearchParams) return;
+  // Delegated: answers that arrive while the page is open are marked the same way. The buttons are made on demand.
+  function fill(root) {
+    Array.prototype.forEach.call(root.querySelectorAll("p.marks:not([data-ready])"), function (p) {
+      p.setAttribute("data-ready", "1");
+      [["good", 1], ["bad", -1]].forEach(function (d) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.textContent = d[0];
+        b.className = "fb-" + d[0];
+        b.setAttribute("data-grade", d[1]);
+        p.appendChild(b);
+      });
+    });
+  }
+  var main = document.querySelector("body.chat main");
+  if (!main) return;
+  fill(main);
+  if (window.MutationObserver) new MutationObserver(function () { fill(main); }).observe(main, { childList: true, subtree: true });
+  main.addEventListener("click", function (e) {
+    var b = e.target, p = b.parentNode;
+    if (!b.getAttribute || !b.getAttribute("data-grade") || !p.classList.contains("marks")) return;
+    var taking = b.classList.contains("on"); // the same button again takes the mark back
+    var body = new URLSearchParams({ q: p.getAttribute("data-q"), grade: taking ? 0 : b.getAttribute("data-grade") });
+    if (p.hasAttribute("data-url")) body.set("url", p.getAttribute("data-url"));
+    else {
+      body.set("answer", p.getAttribute("data-answer"));
+      body.set("mode", p.getAttribute("data-mode"));
+      body.set("sources", p.getAttribute("data-sources"));
+    }
+    fetch("/feedback", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: body.toString() })
+      .then(function (r) {
+        if (!r.ok) { p.setAttribute("data-failed", "1"); return; }
+        p.removeAttribute("data-failed");
+        Array.prototype.forEach.call(p.children, function (c) { c.classList.remove("on"); });
+        if (!taking) b.classList.add("on");
+      })
+      .catch(function () { p.setAttribute("data-failed", "1"); });
+  });
+})();

@@ -40,6 +40,8 @@ pub const User = struct {
     fuller: bool = true,
     /// May attach files to a chat.
     upload: bool = true,
+    /// May mark results and answers good or bad; the marks are what the search is scored against.
+    feedback: bool = false,
     /// Most attached files kept, and the megabytes they may take together.
     max_files: u32 = 200,
     max_mb: u32 = 100,

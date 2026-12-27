@@ -574,3 +574,8 @@ details.picker > summary { cursor: pointer; padding: 0.4rem 0.7rem; border: 1px 
 .settings fieldset { margin: 0 0 1rem; border: 1px solid var(--border); border-radius: 6px; }
 .settings label { display: block; margin: 0.4rem 0; }
 .settings textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 0.6rem; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
+.marks { display: flex; align-items: center; gap: 0.4rem; margin: 0.5rem 0 0; color: var(--muted); font-size: 0.85rem; }
+.marks button { font: inherit; padding: 0.1rem 0.7rem; border: 1px solid var(--border); border-radius: 1rem; background: transparent; color: var(--fg); cursor: pointer; }
+.marks .fb-good.on { border-color: #15803d; color: #15803d; font-weight: 600; }
+.marks .fb-bad.on { border-color: #c2410c; color: #c2410c; font-weight: 600; }
+.marks[data-failed]::after { content: "not saved"; color: #c2410c; }

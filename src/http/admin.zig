@@ -1944,7 +1944,7 @@ pub const App = struct {
         }
         try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label></div></fieldset><fieldset><legend>What they may use</legend>", .{if (u.enabled) " checked" else ""});
         try sourceBoxes(w, configured, u);
-        try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> The chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> Fuller answers</label><label><input type=\"checkbox\" name=\"upload\" value=\"1\"{s}> Attach files to chats</label><label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Without safe search</label></div></fieldset>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "", if (u.upload) " checked" else "", if (u.adult) " checked" else "" });
+        try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> The chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> Fuller answers</label><label><input type=\"checkbox\" name=\"upload\" value=\"1\"{s}> Attach files to chats</label><label><input type=\"checkbox\" name=\"feedback\" value=\"1\"{s}> Mark results and answers good or bad</label><label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Without safe search</label></div></fieldset>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "", if (u.upload) " checked" else "", if (u.feedback) " checked" else "", if (u.adult) " checked" else "" });
         try w.print("<fieldset><legend>Chat modes</legend><div class=\"checks\"><label><input type=\"checkbox\" name=\"strict\" value=\"1\"{s}> Strict</label><label><input type=\"checkbox\" name=\"balanced\" value=\"1\"{s}> Balanced</label><label><input type=\"checkbox\" name=\"general\" value=\"1\"{s}> General chat</label></div><p class=\"muted small\">Fuller answers are ticked above.</p><label>A new chat starts in<select name=\"default_mode\">", .{ if (u.strict) " checked" else "", if (u.balanced) " checked" else "", if (u.general) " checked" else "" });
         for ([_][2][]const u8{ .{ "strict", "Strict" }, .{ "balanced", "Balanced" }, .{ "full", "Fuller" }, .{ "general", "General chat" } }) |m| try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ m[0], if (std.mem.eql(u8, u.default_mode, m[0])) " selected" else "", m[1] });
         try w.writeAll("</select></label></fieldset>");
@@ -2024,6 +2024,7 @@ pub const App = struct {
             .chat = params.get("chat") != null,
             .fuller = params.get("fuller") != null,
             .upload = params.get("upload") != null,
+            .feedback = params.get("feedback") != null,
             .strict = params.get("strict") != null,
             .balanced = params.get("balanced") != null,
             .general = params.get("general") != null,

@@ -13,6 +13,9 @@ const Io = std.Io;
 const search = @import("search.zig");
 
 pub const file_name = "feedback.jsonl";
+/// Marks on whole chat answers, kept apart: `dksearch eval` scores sources, not prose.
+pub const answers_file = "answer-feedback.jsonl";
+const max_answer_bytes = 2000;
 /// Sites the owner suggests: one address per line, the seeds file of a crawl source (`seeds_file`).
 pub const suggested_file = "suggested-sites.txt";
 pub const max_suggested_sites = 5000;
@@ -78,11 +81,23 @@ pub const Store = struct {
         s.write(now_s) catch return error.OutOfMemory;
         s.endObject() catch return error.OutOfMemory;
         aw.writer.writeByte('\n') catch return error.OutOfMemory;
-        const line = aw.written();
+        return self.append(file_name, aw.written());
+    }
 
+    /// Adds a mark on a chat answer: the question, how it was to be answered, the start of what was said and where it
+    /// came from.
+    pub fn recordAnswer(self: *Store, arena: Allocator, query: []const u8, mode: []const u8, answer: []const u8, sources: []const u8, grade: i32, now_s: i64) Error!void {
+        if (query.len == 0 or query.len > search.max_query_bytes) return error.Invalid;
+        if (answer.len == 0 or answer.len > max_answer_bytes or mode.len > 16 or sources.len > 8 * max_url_bytes) return error.Invalid;
+        if (grade < -1 or grade > 1) return error.Invalid;
+        const line = try std.fmt.allocPrint(arena, "{f}\n", .{std.json.fmt(.{ .query = query, .mode = mode, .answer = answer, .sources = sources, .grade = grade, .time = now_s }, .{})});
+        return self.append(answers_file, line);
+    }
+
+    fn append(self: *Store, name: []const u8, line: []const u8) Error!void {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        const f = self.dir.createFile(self.io, file_name, .{ .truncate = false }) catch return error.Io;
+        const f = self.dir.createFile(self.io, name, .{ .truncate = false }) catch return error.Io;
         defer f.close(self.io);
         const size = (f.stat(self.io) catch return error.Io).size;
         if (size + line.len > max_file_bytes) return error.TooBig;

@@ -811,6 +811,8 @@ pub fn fuseMeaning(arena: Allocator, ranked: []const Scored, likeness: []const f
 /// Common English words that carry no meaning for finding a passage; used only to shape a question into a search.
 const question_stop_words = [_][]const u8{
     "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be", "been", "before", "being", "but", "by", "can", "could", "did", "do", "does", "doing", "done", "each", "for", "from", "had", "has", "have", "he", "her", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "me", "my", "no", "not", "of", "on", "or", "our", "she", "should", "so", "some", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "to", "us", "was", "we", "were", "what", "when", "where", "which", "who", "whom", "why", "will", "with", "would", "you", "your",
+    // What a question asks a writer or a page to have done: the subject is what finds the passage.
+    "describe", "explain", "happen", "happened", "happens", "say", "said", "says", "taught", "teach", "teaches", "tell", "write", "writes", "written", "wrote",
 };
 
 pub fn isQuestionStopWord(word: []const u8) bool {
@@ -875,6 +877,34 @@ pub fn candidateQuery(arena: Allocator, text: []const u8) Allocator.Error![]cons
     return out.items;
 }
 
+/// How much more a passage counts when its document is named for what was asked: up to twice, by the share of the
+/// title's meaningful words that are words of the question. "Bowline" for "how do I tie a bowline" counts twice,
+/// "Portuguese bowline" half as much again. A long title is a sentence, not a name, and counts as it is.
+pub fn titleBoost(terms: []const []const u8, title: []const u8) f64 {
+    var words: u32 = 0;
+    var found: u32 = 0;
+    var it = std.mem.tokenizeAny(u8, title, " \t,.;:!?'\"()[]-_/");
+    while (it.next()) |w| {
+        if (w.len < 2 or isQuestionStop(w)) continue;
+        words += 1;
+        for (terms) |t| if (std.ascii.eqlIgnoreCase(t, w)) {
+            found += 1;
+            break;
+        };
+    }
+    if (words == 0 or words > 6) return 1.0;
+    return 1.0 + @as(f64, @floatFromInt(found)) / @as(f64, @floatFromInt(words));
+}
+
+/// Whether a wiki page is a copy in another language, which its title says at the end: "Pacman (Magyar)".
+pub fn isTranslation(title: []const u8) bool {
+    if (!std.mem.endsWith(u8, title, ")")) return false;
+    const open = std.mem.lastIndexOfScalar(u8, title, '(') orelse return false;
+    const inside = title[open + 1 .. title.len - 1];
+    for ([_][]const u8{ "Bahasa Indonesia", "Bosanski", "Čeština", "Dansk", "Deutsch", "Español", "Français", "Hrvatski", "Italiano", "Lietuvių", "Magyar", "Nederlands", "Polski", "Português", "Română", "Slovenčina", "Slovenský", "Suomi", "Svenska", "Tiếng Việt", "Türkçe", "Ελληνικά", "Български", "Русский", "Српски", "Українська", "עברית", "العربية", "فارسی", "हिन्दी", "বাংলা", "ไทย", "ქართული", "日本語", "简体中文", "正體中文", "한국어" }) |name| if (std.mem.eql(u8, inside, name)) return true;
+    return false;
+}
+
 /// A document address without its extension: the same work in several file formats has the same stem.
 pub fn stemOf(url: []const u8) []const u8 {
     const slash = std.mem.lastIndexOfScalar(u8, url, '/') orelse 0;
@@ -893,6 +923,16 @@ pub fn formatRank(url: []const u8) u8 {
 }
 
 const testing = std.testing;
+
+test "a page named for the question counts for more, and translated copies are told by their titles" {
+    const terms = [_][]const u8{ "tie", "bowline" };
+    try testing.expectEqual(@as(f64, 2.0), titleBoost(&terms, "Bowline"));
+    try testing.expectEqual(@as(f64, 1.5), titleBoost(&terms, "Portuguese bowline"));
+    try testing.expectEqual(@as(f64, 1.0), titleBoost(&terms, "Sheet bend"));
+    try testing.expectEqual(@as(f64, 1.0), titleBoost(&terms, "one two three four five six bowline"));
+    try testing.expect(isTranslation("Pacman (Magyar)") and isTranslation("Pacman (हिन्दी)"));
+    try testing.expect(!isTranslation("Pacman") and !isTranslation("Mercury (element)"));
+}
 
 fn textsOf(arena: Allocator, cs: []const Chunk) ![]const []const u8 {
     const out = try arena.alloc([]const u8, cs.len);

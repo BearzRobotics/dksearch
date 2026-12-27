@@ -257,6 +257,23 @@ pub fn serve(gpa: Allocator, io: Io, listener: *net.Server, searcher: dk.search.
 /// POST to any other address).
 pub const public_form_body_bytes: u32 = 1024;
 
+/// What a form of someone signed in may hold beyond that: the handler decides whose cookie it is.
+fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
+    if (lim.upload_max_bytes == 0) return 0;
+    if (std.mem.eql(u8, target, "/chat/attach") or std.mem.eql(u8, target, "/chat/dictate")) return lim.upload_max_bytes;
+    // A full profile (40 lines of 300 bytes, percent-encoded), or a mark with its question and the start of an answer.
+    if (std.mem.eql(u8, target, "/settings") or std.mem.eql(u8, target, "/feedback")) return 48 * 1024;
+    return 0;
+}
+
+test "only the few forms of someone signed in may be large" {
+    const lim: Limits = .{ .upload_max_bytes = 1 << 20 };
+    try std.testing.expectEqual(@as(u32, 48 * 1024), signedBodyBytes(lim, "/settings"));
+    try std.testing.expectEqual(@as(u32, 1 << 20), signedBodyBytes(lim, "/chat/attach"));
+    try std.testing.expectEqual(@as(u32, 0), signedBodyBytes(lim, "/login"));
+    try std.testing.expectEqual(@as(u32, 0), signedBodyBytes(.{}, "/feedback"));
+}
+
 /// The public search interface, with an optional regular-expression service
 /// and an optional access log.
 pub fn servePublic(gpa: Allocator, io: Io, listener: *net.Server, searcher: dk.search.Searcher, services: handler.Services, access_log: ?*AccessLog, limits: Limits, stats: *Stats, control: *Control) ServeError!void {
@@ -390,10 +407,10 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
         // listener allows are refused unread; the public listener allows none.
         const clen = req.head.content_length orelse 0;
         var most = lim.max_body_bytes;
-        if (lim.upload_max_bytes > most and req.head.method == .POST and (std.mem.eql(u8, req.head.target, "/chat/attach") or std.mem.eql(u8, req.head.target, "/chat/dictate"))) {
+        if (req.head.method == .POST) {
             var sent = req.iterateHeaders();
             while (sent.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
-                most = lim.upload_max_bytes;
+                most = @max(most, signedBodyBytes(lim, req.head.target));
             };
         }
         const too_big = clen > most or req.head.transfer_encoding != .none or req.head.expect != null;

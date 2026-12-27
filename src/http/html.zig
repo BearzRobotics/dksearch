@@ -221,6 +221,8 @@ pub const Chat = struct {
     may_upload: bool = false,
     /// May speak a question instead of typing it.
     may_dictate: bool = false,
+    /// May mark answers and their sources good or bad.
+    may_mark: bool = false,
     /// Which answer modes may be chosen, in the order of `dk.answer.Depth`, and the one chosen.
     modes: [4]bool = .{ true, true, true, false },
     mode: dk.answer.Depth = .strict,
@@ -274,9 +276,24 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         var part: Part = .documents;
         if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced or t.general) &part else null);
         if (deep) try w.writeAll("</div>");
+        // The script puts the two buttons here.
+        if (c.may_mark and t.answer.len > 0) {
+            try w.writeAll("<p class=\"marks\" data-q=\"");
+            try writeEscaped(w, t.question);
+            try w.print("\" data-mode=\"{s}\" data-sources=\"", .{if (t.full) "full" else if (t.balanced) "balanced" else if (t.general) "general" else "strict"});
+            for (t.sources, 0..) |s, n| {
+                if (n > 0) try w.writeByte(' ');
+                try writeEscaped(w, markedAs(s));
+            }
+            try w.writeAll("\" data-answer=\"");
+            var cut: usize = @min(t.answer.len, 500);
+            while (cut < t.answer.len and cut > 0 and t.answer[cut] & 0xc0 == 0x80) cut -= 1;
+            try writeEscaped(w, t.answer[0..cut]);
+            try w.writeAll("\">This answer: </p>");
+        }
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
         try w.writeAll("</div>");
-        try writeFacts(w, t, i, last);
+        try writeFacts(w, t, i, last, c.may_mark);
         try w.writeAll("</section>\n");
     }
     if (c.asked) |q| {
@@ -666,7 +683,13 @@ fn writeCiteAs(w: *Writer, title: []const u8, year: ?u16, page: ?u32) Writer.Err
 
 /// The side panel: every source with its passage and page. The stylesheet shows it when a link into it is followed,
 /// without any script; its page pictures are only fetched then.
-fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.Error!void {
+/// What a mark on a source is kept against: what `dksearch eval` knows it by (its address, or the document's id).
+fn markedAs(s: dk.answer.Cited) []const u8 {
+    if (s.url.len > 0) return s.url;
+    return if (std.mem.startsWith(u8, s.href, "/doc/") and s.href.len >= 37) s.href[5..37] else s.href;
+}
+
+fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool, may_mark: bool) Writer.Error!void {
     if (t.sources.len == 0) return;
     // The button on the right, like the menu button on the left.
     if (button) try w.print("<a class=\"facts-open\" href=\"#facts-{d}\" title=\"Check your sources\" aria-label=\"Check your sources\">&#128214;</a>", .{turn});
@@ -696,6 +719,13 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool) Writer.E
         try w.writeAll("<a href=\"");
         try writeEscaped(w, s.href);
         try w.writeAll("\">The whole text</a></p>");
+        if (may_mark) {
+            try w.writeAll("<p class=\"marks small\" data-q=\"");
+            try writeEscaped(w, t.question);
+            try w.writeAll("\" data-url=\"");
+            try writeEscaped(w, markedAs(s));
+            try w.writeAll("\">For this question: </p>");
+        }
         try writeCiteAs(w, s.title, s.year, s.page);
         try w.writeAll("</article>\n");
     }

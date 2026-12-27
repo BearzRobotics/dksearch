@@ -18,6 +18,8 @@ pub const Passage = struct {
     source: []const u8,
     text: []const u8,
     view_url: []const u8,
+    /// The document's own address, when the search gave one.
+    url: []const u8 = "",
     page: ?u32 = null,
     /// The headings the passage is under, joined.
     heading: []const u8 = "",
@@ -428,6 +430,7 @@ pub const Cited = struct {
     n: u32,
     title: []const u8,
     href: []const u8,
+    url: []const u8 = "",
     source: []const u8,
     page: ?u32 = null,
     year: ?u16 = null,
@@ -466,6 +469,7 @@ fn copyTurn(arena: Allocator, turn: Turn) Allocator.Error!Turn {
         .n = s.n,
         .title = try arena.dupe(u8, s.title),
         .href = try arena.dupe(u8, s.href),
+        .url = try arena.dupe(u8, s.url),
         .source = try arena.dupe(u8, s.source),
         .page = s.page,
         .year = s.year,

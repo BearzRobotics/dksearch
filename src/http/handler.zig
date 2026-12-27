@@ -1539,7 +1539,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         if (title) |t| if (dk.answer.isListPage(t)) continue;
         // Where the source says what kind of writing this is, the answer and the reader are told.
         const shown_source = if (dk.answer.isForum(src)) try std.fmt.allocPrint(arena, "{s}; forum posts", .{src}) else if (o.get("material")) |m| (if (m == .string) try std.fmt.allocPrint(arena, "{s}; {s}", .{ src, m.string }) else src) else src;
-        try list.append(arena, .{ .title = title, .source = shown_source, .text = text, .view_url = view, .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
+        try list.append(arena, .{ .title = title, .source = shown_source, .text = text, .view_url = view, .url = if (o.get("url")) |u| (if (u == .string) u.string else "") else "", .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
     }
     if (list.items.len > 0 and svc.check) {
         if (services.live) |out| {
@@ -1732,6 +1732,11 @@ fn unlockPage(arena: Allocator, services: Services, method: http.Method, caller:
     return r;
 }
 
+/// The owner, and any account ticked for it, may mark results and answers.
+fn mayMark(services: Services) bool {
+    return services.is_owner or if (services.user) |u| u.feedback else false;
+}
+
 /// `/feedback`: the owner's mark on a result (POST `q`, `url`, `grade` of 1, -1 or 0), added to `feedback.jsonl`. Only the
 /// owner signed in (the password at /login) may: anyone else is refused, and nothing is written.
 fn feedbackAction(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
@@ -1741,12 +1746,17 @@ fn feedbackAction(arena: Allocator, services: Services, method: http.Method, cal
         return resp;
     }
     const store = services.feedback orelse return plain(.not_found, "no feedback on this server\n");
-    if (!services.is_owner) return plain(.forbidden, "sign in as the owner to mark results\n");
+    if (!mayMark(services)) return plain(.forbidden, "your account may not mark results\n");
     const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
     const t = query.parseTarget(arena, form_target) catch return plain(.bad_request, "the form could not be read\n");
     const grade = std.fmt.parseInt(i32, t.params.get("grade") orelse "", 10) catch return plain(.bad_request, "grade must be 1, -1 or 0\n");
     const now = std.Io.Clock.real.now(store.io).toSeconds();
-    store.record(arena, t.params.get("q") orelse "", t.params.get("url") orelse "", grade, now) catch |e| return switch (e) {
+    const q = t.params.get("q") orelse "";
+    const marked = if (t.params.get("answer")) |said|
+        store.recordAnswer(arena, q, t.params.get("mode") orelse "", said, t.params.get("sources") orelse "", grade, now)
+    else
+        store.record(arena, q, t.params.get("url") orelse "", grade, now);
+    marked catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Invalid => plain(.bad_request, "the query, the address or the grade is not valid\n"),
         error.TooBig => plain(.insufficient_storage, "the feedback file is full\n"),
@@ -3019,6 +3029,20 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     q.limit = candidates;
     q.offset = 0;
     q.sort = .relevance;
+    // A page named for one of the words may rank too low on a question's other, commoner words ("tie" a bowline) to
+    // be among the candidates at all, so the best few by title are added for each word.
+    var by_name: std.ArrayList(dk.search.Hit) = .empty;
+    var named: usize = 0;
+    if (meaningful.items.len > 1) for (meaningful.items) |term| {
+        if (named >= 4) break;
+        if (term.len < 4) continue;
+        var by_title = q;
+        by_title.text = try std.fmt.allocPrint(arena, "title:{s}", .{term});
+        by_title.limit = 5;
+        const found = searcher.search(arena, by_title) catch continue;
+        named += 1;
+        try by_name.appendSlice(arena, found.hits);
+    };
     const page = searcher.search(arena, q) catch |e| return searchFailure(arena, e, true);
 
     // Passages of very large documents (books) come from the chunk index, so a document whose relevant section is a
@@ -3046,6 +3070,13 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
         }
     }
 
+    for (by_name.items) |h| {
+        const known = for (combined.items) |have| {
+            if (std.mem.eql(u8, &have.id, &h.id)) break true;
+        } else false;
+        if (!known) try combined.append(arena, h);
+    }
+
     // The same work in several formats (book.md, book.pdf, book.epub in one folder) is one candidate: the
     // format that keeps the most structure wins.
     var kept: std.ArrayList(dk.search.Hit) = .empty;
@@ -3053,6 +3084,9 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     // The PDF copy of a work whose other copy was kept: its page breaks give the kept copy page numbers.
     var twins: std.ArrayList(dk.search.Hit) = .empty;
     for (combined.items) |h| {
+        // A forum's index of questions answers nothing, and a wiki page's copy in another language only takes the
+        // place of the English one.
+        if (h.title) |name| if (dk.answer.isListPage(name) or dk.retrieve.isTranslation(name)) continue;
         if (dedupe) if (h.url) |u| {
             const stem = dk.retrieve.stemOf(u);
             var merged = false;
@@ -3113,7 +3147,18 @@ fn apiRetrieve(arena: Allocator, searcher: dk.search.Searcher, services: Service
     try page_indexes.resize(arena, twins.items.len);
     try page_built.appendNTimes(arena, false, twins.items.len);
     @memset(page_indexes.items, null);
-    var ranked = try dk.retrieve.rank(arena, terms, all_text.items, all_head.items);
+    const by_words = try dk.retrieve.rank(arena, terms, all_text.items, all_head.items);
+    const boosted = try arena.dupe(dk.retrieve.Scored, by_words);
+    for (boosted) |*s| if (docs.items[owner.items[s.at].doc].hit.title) |name| {
+        s.score *= dk.retrieve.titleBoost(terms, name);
+    };
+    std.mem.sort(dk.retrieve.Scored, boosted, {}, struct {
+        fn lt(_: void, a: dk.retrieve.Scored, b: dk.retrieve.Scored) bool {
+            if (a.score != b.score) return a.score > b.score;
+            return a.at < b.at;
+        }
+    }.lt);
+    var ranked: []const dk.retrieve.Scored = boosted;
     const document = try arena.alloc(u32, owner.items.len);
     for (owner.items, document) |ow, *d| d.* = ow.doc;
     // With an embedding model, the best passages of each document are also compared with the question by meaning.
@@ -3356,7 +3401,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         .bad => |b| return htmlError(arena, .bad_request, "Bad request", try std.fmt.allocPrint(arena, "{s}: {s}", .{ b.name, b.message })),
     };
     const defaulted = if (default) |d| (picked.len == 1 and std.mem.startsWith(u8, picked[0], "collection:") and std.mem.eql(u8, picked[0]["collection:".len..], d) and (try params.all(arena, "source")).len == 0) else false;
-    var form: html.Form = .{ .translate_url = services.translate_url, .feedback = services.feedback != null and services.is_owner, .login = loginNote(services), .safe_note = safeNote(services), .back = backFor(services.request_target), .default_note = if (defaulted) default else null, .all_sources = all_asked, .q = parsed.typed, .language = q.language orelse "", .picked = picked, .regex_enabled = regex != null, .exact_only = q.fuzzy == .off, .sources = sources, .collections = try collectionChoices(arena, services), .sort = params.get("sort") orelse "" };
+    var form: html.Form = .{ .translate_url = services.translate_url, .feedback = services.feedback != null and mayMark(services), .login = loginNote(services), .safe_note = safeNote(services), .back = backFor(services.request_target), .default_note = if (defaulted) default else null, .all_sources = all_asked, .q = parsed.typed, .language = q.language orelse "", .picked = picked, .regex_enabled = regex != null, .exact_only = q.fuzzy == .off, .sources = sources, .collections = try collectionChoices(arena, services), .sort = params.get("sort") orelse "" };
     if (parsed.re) |req| {
         // A pattern typed in the box is already part of `q` and travels with it; only one given
         // as a parameter has to be carried separately (the pager and the exact-spelling link).
@@ -3557,6 +3602,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const files_dir = try filesDir(arena, services);
     chat.may_upload = files_dir != null;
     chat.may_dictate = mayDictate(services);
+    chat.may_mark = services.feedback != null and mayMark(services);
     chat.may_keep = chat.may_upload and mayKeep(services);
     const files_list = params.get("files") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].files else "";
     var names: std.ArrayList(html.Attached) = .empty;
@@ -6753,6 +6799,17 @@ test "settings, answer modes and attached files are each account's own, within w
 
     // Dictating is for those signed in, and only a recording is taken.
     try testing.expect(std.mem.indexOf(u8, chat, "class=\"mic\"") != null);
+    // Marking is for accounts ticked for it.
+    var marks = dk.feedback.Store.init(testing.io, tmp.dir);
+    var marking = services;
+    marking.feedback = &marks;
+    const mark: Caller = .{ .cookie = cookies[0], .body = "q=c&grade=1&answer=yes&mode=strict&sources=a" };
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), marking, .POST, "/feedback", null, mark).status);
+    var ticked = (try accounts.load(a)).find("tyler").?;
+    ticked.feedback = true;
+    try accounts.put(testing.allocator, a, ticked, "");
+    try testing.expectEqual(http.Status.ok, handleSigned(a, fake.searcher(), marking, .POST, "/feedback", null, mark).status);
+    try testing.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(testing.io, dk.feedback.answers_file, a, .limited(10_000)), "\"answer\":\"yes\"") != null);
     try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .cookie = cookies[0], .body = "hello" }).status);
     try testing.expect(handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .body = "RIFF" }).status != .ok);
 }
