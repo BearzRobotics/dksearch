@@ -19,6 +19,7 @@ const admin_js = @embedFile("assets/admin.js");
 const admin_js_version = html.assetVersion(admin_js);
 const html = @import("html.zig");
 const docspage = @import("docspage.zig");
+const docservercard = @import("docservercard.zig");
 const multipart = @import("multipart.zig");
 const query = @import("query.zig");
 
@@ -206,7 +207,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/actions/config-check", "/actions/config-reload", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/actions/config-check", "/actions/config-reload", "/actions/docserver", "/actions/docserver-test", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -214,7 +215,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, action_config_check, action_config_reload, api_config_check, api_config_reload, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, action_config_check, action_config_reload, action_docserver, action_docserver_test, api_config_check, api_config_reload, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
 
     /// Anything not named here is for administrators alone.
     fn areaOf(route: Route) Area {
@@ -243,6 +244,8 @@ pub const App = struct {
             .{ "/logs", .logs_page },
             .{ "/actions/config-check", .action_config_check },
             .{ "/actions/config-reload", .action_config_reload },
+            .{ "/actions/docserver", .action_docserver },
+            .{ "/actions/docserver-test", .action_docserver_test },
             .{ "/api/v1/admin/config/check", .api_config_check },
             .{ "/api/v1/admin/config/reload", .api_config_reload },
             .{ "/api/v1/admin/events", .api_events },
@@ -352,7 +355,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_docserver or route == .action_docserver_test or route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -388,6 +391,8 @@ pub const App = struct {
             .logs_page => self.pageLogs(arena, csrf),
             .action_config_check => self.configAction(arena, req, auth, false, false),
             .action_config_reload => self.configAction(arena, req, auth, false, true),
+            .action_docserver => self.saveDocServer(arena, req, auth),
+            .action_docserver_test => self.testDocServer(arena, req, auth),
             .api_config_check => self.configAction(arena, req, auth, true, false),
             .api_config_reload => self.configAction(arena, req, auth, true, true),
             .api_events => handler.jsonResponse(arena, .ok, .{ .events = try dk.events.process.list(self.io, arena) }),
@@ -888,6 +893,7 @@ pub const App = struct {
         const text = self.readConfigText(arena);
         const editable = self.canEditSources() and text != null;
         writeSettings(arena, w, csrf orelse "", text, editable, self.opts.config_path != null, done, problem, posted) catch return error.OutOfMemory;
+        if (text) |t| docservercard.write(arena, w, csrf orelse "", t, editable and csrf != null, if (self.runningDocServer()) |s| s.settings else null) catch return error.OutOfMemory;
         if (csrf) |token| {
             w.writeAll("<section class=\"card\"><h2>Restart</h2><p class=\"muted\">Settings are read when dksearch starts. The file is checked first: if it has a problem nothing is restarted.</p>") catch return error.OutOfMemory;
             self.writeRestartForm(w, token) catch return error.OutOfMemory;
@@ -926,6 +932,51 @@ pub const App = struct {
             error.Io => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_not_writable", .message = "the configuration file could not be written (check its permissions); nothing was changed" }),
         };
         return redirect(arena, "/settings?done=saved", null);
+    }
+
+    fn runningDocServer(self: *App) ?*const dk.docserver.Service {
+        const public = self.public.load(.acquire) orelse return null;
+        return public.docserver;
+    }
+
+    /// The Document server card's Save.
+    fn saveDocServer(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const path = self.opts.config_path orelse return actionFailure(arena, false, .{ .status = .conflict, .code = "no_config_file", .message = "the server was started without --config, so there is no configuration file to edit" });
+        if (!self.canEditSources()) return actionFailure(arena, false, .{ .status = .conflict, .code = "no_config_file", .message = "editing settings is not available here" });
+        self.editMutex().lockUncancelable(self.io);
+        defer self.editMutex().unlock(self.io);
+        const text = self.readConfigText(arena) orelse return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" });
+        const data_dir = self.opts.data_dir;
+        const saved = switch (try docservercard.change(arena, text, params, data_dir)) {
+            .ok => |ok| ok,
+            .refused => |why| return self.renderSettings(arena, try csrfCopy(arena, auth), null, why, null, .bad_request),
+        };
+        if (saved.secret) |secret| docservercard.writeSecret(self.io, arena, data_dir, secret) catch return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "secret_not_written", .message = "the secret could not be saved in the data directory; nothing was changed" });
+        dk.sourceedit.writeFile(self.io, arena, path, saved.text) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Io => return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_not_writable", .message = "the configuration file could not be written (check its permissions); nothing was changed" }),
+        };
+        return redirect(arena, "/settings?done=saved", null);
+    }
+
+    fn testDocServer(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => {},
+            .refused => |r| return r,
+        }
+        const service = self.runningDocServer() orelse return actionFailure(arena, false, .{ .status = .conflict, .code = "no_docserver", .message = "no document server is set up in the running server; save the settings and restart" });
+        const checks = try dk.docservertest.run(self.gpa, self.io, arena, service, &service.probed);
+        const csrf = try csrfCopy(arena, auth);
+        var aw: Io.Writer.Allocating = .init(arena);
+        const w = &aw.writer;
+        writePage(w, "Document server", csrf, "settings") catch return error.OutOfMemory;
+        docservercard.writeChecks(w, checks) catch return error.OutOfMemory;
+        w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
+        return handler.htmlResponse(arena, .ok, aw.written());
     }
 
     /// The server refuses to start when a file named by `[branding]` cannot be used, so such a setting is refused
@@ -1290,7 +1341,7 @@ pub const App = struct {
         var account: ?dk.accounts.User = null;
         if (name.len > 0) {
             const store = self.opts.accounts orelse return self.loginFailed(arena);
-            account = switch (try store.tryLogin(self.gpa, arena, name, credential)) {
+            account = switch (try store.tryLogin(self.gpa, arena, name, credential, req.client)) {
                 .ok => |l| try store.userOf(arena, l.value),
                 .wrong, .throttled => null,
             };
@@ -5708,7 +5759,7 @@ test "Access: the owner password is set, changed and removed from the page, with
     try testing.expect(!owner.hasPassword());
     const saved = try post(&f, a, cookie, csrf, "password=correct+horse&password2=correct+horse");
     try testing.expect(std.mem.indexOf(u8, saved.body, "works at once") != null);
-    try testing.expect(owner.hasPassword() and owner.tryLogin("correct horse") == .ok);
+    try testing.expect(owner.hasPassword() and owner.tryLogin("correct horse", 0) == .ok);
     try testing.expect(std.mem.indexOf(u8, (try f.call(a, .GET, "/access", .{ .cookie = cookie })).body, "a password is set") != null);
     _ = try post(&f, a, cookie, csrf, "remove=1");
     try testing.expect(!owner.hasPassword());
@@ -6278,7 +6329,7 @@ test "Safe search page: status, the switch in the configuration, the PIN (live),
     try testing.expect(std.mem.indexOf(u8, (try post(&f, a, cookie, csrf, "/actions/safesearch-pin", "pin=12&pin2=12")).body, "characters") != null);
     try testing.expect(!unlock.hasPin());
     try testing.expect(std.mem.indexOf(u8, (try post(&f, a, cookie, csrf, "/actions/safesearch-pin", "pin=4321&pin2=4321")).body, "works at once") != null);
-    try testing.expect(unlock.hasPin() and unlock.tryUnlock("4321") == .ok);
+    try testing.expect(unlock.hasPin() and unlock.tryUnlock("4321", 0) == .ok);
     try testing.expect(std.mem.indexOf(u8, (try f.call(a, .GET, "/safesearch", .{ .cookie = cookie })).body, "Change PIN") != null);
     _ = try post(&f, a, cookie, csrf, "/actions/safesearch-pin", "remove=1");
     try testing.expect(!unlock.hasPin());

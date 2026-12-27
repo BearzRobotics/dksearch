@@ -34,6 +34,8 @@ pub const Service = struct {
     settings: Settings,
     secret: [32]u8,
     io: std.Io,
+    /// How often the connection test's file has been fetched.
+    probed: std.atomic.Value(u32) = .init(0),
 
     pub fn init(io: std.Io, settings: Settings) !Service {
         var s: Service = .{ .settings = settings, .secret = undefined, .io = io };

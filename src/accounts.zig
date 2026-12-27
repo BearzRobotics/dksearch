@@ -7,6 +7,7 @@
 //! on the server, and changing the password, disabling or removing the account ends it.
 
 const std = @import("std");
+const tries = @import("tries.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const secrets = @import("secrets.zig");
@@ -120,11 +121,11 @@ pub const Store = struct {
     mutex: Io.Mutex = .init,
     /// Shared by every account's chat store.
     chat_mutex: Io.Mutex = .init,
-    window_end: i64 = 0,
-    failures: u32 = 0,
+    /// Wrong passwords, by visitor and by name and visitor.
+    tries: tries.Tries = .{},
+    clients: tries.Tries = .{},
     register_window_end: i64 = 0,
     registered: u32 = 0,
-    tried: [32]struct { name: u64 = 0, failures: u32 = 0 } = @splat(.{}),
 
     fn path(self: *const Store, arena: Allocator) Allocator.Error![]const u8 {
         return std.fmt.allocPrint(arena, "{s}/{s}", .{ self.data_dir, file_name });
@@ -298,25 +299,17 @@ pub const Store = struct {
         return std.fmt.bytesToHex(out, .lower);
     }
 
-    /// Five wrong passwords a minute for a name, thirty for all names together; further tries are not checked.
-    pub fn tryLogin(self: *Store, gpa: Allocator, arena: Allocator, typed: []const u8, password: []const u8) Allocator.Error!Login {
+    /// A visitor may try five wrong passwords a minute for a name and twenty in all, and everyone together two hundred;
+    /// further tries are not checked.
+    pub fn tryLogin(self: *Store, gpa: Allocator, arena: Allocator, typed: []const u8, password: []const u8, client: u64) Allocator.Error!Login {
         const name = try normalName(arena, typed);
-        const key = std.hash.Wyhash.hash(1, name) | 1;
-        const slot = &self.tried[key % self.tried.len];
+        const key = std.hash.Wyhash.hash(client, name) | 1;
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
             const t = self.now();
-            if (t >= self.window_end) {
-                self.window_end = t + 60;
-                self.failures = 0;
-                self.tried = @splat(.{});
-            }
-            if (slot.name != key) slot.* = .{ .name = key };
-            if (slot.failures >= 5 or self.failures >= 30) return .throttled;
             // Counted before the slow check, so that requests sent at once cannot all get past the limit.
-            slot.failures += 1;
-            self.failures += 1;
+            if (!self.clients.take(t, client, 20, 200, false) or !self.tries.take(t, key, 5, 200, false)) return .throttled;
         }
         const data = try self.load(arena);
         const found = if (data.find(name)) |u| (if (u.enabled) u else null) else null;
@@ -328,8 +321,8 @@ pub const Store = struct {
         if (!right) return .wrong;
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        slot.failures -|= 1;
-        self.failures -|= 1;
+        self.tries.right(key);
+        self.clients.right(client);
         const max_age = self.days * 86400;
         const expiry = self.now() + max_age;
         return .{ .ok = .{ .value = try std.fmt.allocPrint(arena, "{s}.{d}.{s}", .{ u.name, expiry, mac(u.hash, u.name, expiry) }), .max_age = max_age } };
@@ -362,9 +355,9 @@ test "an account signs in with its password; changing, disabling or removing it 
     try testing.expectError(error.BadName, store.put(testing.allocator, a, .{ .name = "../x", .hash = "" }, "long enough"));
     try testing.expectError(error.BadPassword, store.put(testing.allocator, a, .{ .name = "tyler", .hash = "" }, "short"));
     try store.put(testing.allocator, a, .{ .name = "tyler", .hash = "", .sources = &.{"books"} }, "long enough");
-    try testing.expect(try store.tryLogin(testing.allocator, a, "tyler", "wrong password") == .wrong);
-    try testing.expect(try store.tryLogin(testing.allocator, a, "nobody", "long enough") == .wrong);
-    const in = try store.tryLogin(testing.allocator, a, "tyler", "long enough");
+    try testing.expect(try store.tryLogin(testing.allocator, a, "tyler", "wrong password", 0) == .wrong);
+    try testing.expect(try store.tryLogin(testing.allocator, a, "nobody", "long enough", 0) == .wrong);
+    const in = try store.tryLogin(testing.allocator, a, "tyler", "long enough", 0);
     try testing.expectEqualStrings("books", (try store.userOf(a, in.ok.value)).?.sources[0]);
     try testing.expect(try store.userOf(a, "tyler.9999999999.0000") == null);
 
@@ -373,7 +366,7 @@ test "an account signs in with its password; changing, disabling or removing it 
     try testing.expectEqual(@as(u32, 3), (try store.userOf(a, in.ok.value)).?.max_chats);
     try store.put(testing.allocator, a, .{ .name = "tyler", .hash = "", .enabled = false }, "");
     try testing.expect(try store.userOf(a, in.ok.value) == null);
-    try testing.expect(try store.tryLogin(testing.allocator, a, "tyler", "long enough") == .wrong);
+    try testing.expect(try store.tryLogin(testing.allocator, a, "tyler", "long enough", 0) == .wrong);
     try store.put(testing.allocator, a, .{ .name = "tyler", .hash = "" }, "another password");
     try testing.expect(try store.userOf(a, in.ok.value) == null);
 
@@ -387,8 +380,8 @@ test "an account signs in with its password; changing, disabling or removing it 
 
     // Five wrong tries and the sixth is not checked.
     var i: u32 = 0;
-    while (i < 5) : (i += 1) _ = try store.tryLogin(testing.allocator, a, "bill", "nope nope");
-    try testing.expect(try store.tryLogin(testing.allocator, a, "bill", "nope nope") == .throttled);
+    while (i < 5) : (i += 1) _ = try store.tryLogin(testing.allocator, a, "bill", "nope nope", 0);
+    try testing.expect(try store.tryLogin(testing.allocator, a, "bill", "nope nope", 0) == .throttled);
 }
 
 test "registering follows the settings and never changes an account" {
@@ -406,7 +399,7 @@ test "registering follows the settings and never changes an account" {
     const made = (try store.load(a)).find("ann").?;
     try testing.expect(made.pending and !made.enabled);
     try testing.expectEqualStrings("books", made.sources[0]);
-    try testing.expect(try store.tryLogin(testing.allocator, a, "ann", "abc") == .wrong);
+    try testing.expect(try store.tryLogin(testing.allocator, a, "ann", "abc", 0) == .wrong);
     try testing.expectError(error.Taken, store.register(testing.allocator, a, "ann", "another"));
     try store.setSettings(a, .{ .registration = .open });
     try testing.expect(try store.register(testing.allocator, a, "ben", "long enough"));

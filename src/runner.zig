@@ -180,6 +180,8 @@ pub fn runImport(
         };
     }
 
+    if (!js.commit_failed) conn.committed();
+
     if (js.commit_failed) {
         // The last batch is lost. Report only what is durable.
         final = .failed;

@@ -741,10 +741,22 @@ fn pptxSlide(arena: Allocator, scratch: Allocator, archive: *ziparchive.Archive,
     var rd = xmlReader(scratch, bytes, &src);
     defer rd.deinit();
     var in_t = false;
+    var fallback: usize = 0; // inside the copy of a text box made for old programs
     while (true) {
         const ev = rd.next() catch return error.Unreadable;
+        if (fallback > 0) {
+            switch (ev) {
+                .start_element => fallback += 1,
+                .end_element => fallback -= 1,
+                .end_of_document => break,
+                else => {},
+            }
+            continue;
+        }
         switch (ev) {
-            .start_element => |s| if (std.mem.eql(u8, s.name.uri, ns_a)) {
+            .start_element => |s| if (s.name.is(ns_mc, "Fallback")) {
+                fallback = 1;
+            } else if (std.mem.eql(u8, s.name.uri, ns_a)) {
                 if (std.mem.eql(u8, s.name.local, "t")) in_t = true else if (std.mem.eql(u8, s.name.local, "br")) try append(arena, text, max, "\n");
             },
             .end_element => |e| if (std.mem.eql(u8, e.name.uri, ns_a)) {
@@ -1205,4 +1217,13 @@ test "long properties are cut between characters" {
     try testing.expect(std.unicode.utf8ValidateSlice(got.subject.?));
     try testing.expect(std.unicode.utf8ValidateSlice(got.custom[0].value));
     for (extras.items) |x| try testing.expect(std.unicode.utf8ValidateSlice(x.value));
+}
+
+test "a slide's text box written twice for old programs is read once" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const slide = "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:AlternateContent><mc:Choice Requires=\"p14\"><a:p><a:r><a:t>boxed</a:t></a:r></a:p></mc:Choice><mc:Fallback><a:p><a:r><a:t>boxed</a:t></a:r></a:p></mc:Fallback></mc:AlternateContent></p:sld>";
+    const parts = [_][2][]const u8{.{ "ppt/slides/slide1.xml", slide }};
+    try testing.expectEqualStrings("boxed", std.mem.trim(u8, (try testExtract(a, .pptx, &parts, 1 << 20)).text, "\n"));
 }

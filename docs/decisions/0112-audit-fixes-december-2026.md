@@ -21,7 +21,9 @@ An audit of retrieval, imports and the web surface found faults. Fixing some of 
 - A thumbnail of a local file is made again when the file's change time is newer than the thumbnail.
 - The tags offered to the model are those of documents the caller may see. Accounts are throttled like visitors while registration is open.
 - Passages are cut to the model's memory by a cost that counts non-ASCII bytes twice.
-- A browser without `Sec-Fetch-Site` is judged by the host of its `Referer`.
+- Wrong passwords and PINs are counted per visitor address, with a ceiling for the server. `X-Forwarded-For` is believed only from a proxy on this machine.
+- A browser without `Sec-Fetch-Site` asks and saves by itself only when its `Referer` is this host; the pages' `Referrer-Policy` is therefore `same-origin`.
+- What the crawler learned about pages takes effect only after their documents are committed.
 - A partial download is resumed only against the same version (`If-Range`), and only for zips.
 - A damaged `users.json` is never written over.
 - One document may unpack to at most 256 MiB.
@@ -30,8 +32,6 @@ A second audit covered parsers, downloads and connectors, and sign-in, browser c
 
 ## Not fixed
 
-- The check of a statement against its passage is still word matching: a reason to look, not proof.
-- Wrong passwords are counted for the whole server, not per address, so someone who can reach the sign-in page can keep the owner out for as long as they keep trying.
-- A link from another site can still ask a question in an old browser that sends neither `Sec-Fetch-Site` nor a `Referer`.
-- The crawler saves what it learned about a page before the run's last batch is committed; if that commit fails the page may not be fetched again until the validators file is deleted.
+- The check of a statement against its passage is word matching. That is enough for its purpose: to show where to read.
+- Behind a proxy on another machine every visitor has the proxy's address, so they share one count.
 - A reload's check cannot foresee every failure of a start (the data directory's databases on another disk, for one).

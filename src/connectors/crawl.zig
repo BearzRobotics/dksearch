@@ -454,11 +454,20 @@ pub const CrawlConnector = struct {
     }
 
     pub fn connector(self: *CrawlConnector) api.Connector {
-        return .{ .ptr = self, .vtable = &.{ .info = info, .run = run } };
+        return .{ .ptr = self, .vtable = &.{ .info = info, .run = run, .committed = committed } };
     }
 
     fn info(_: *anyopaque) api.Info {
         return .{ .kind = kind, .requires_network = true, .resumable = true };
+    }
+
+    /// The pages of the run are saved: what it learned about them may now keep them from being fetched again.
+    fn committed(ptr: *anyopaque) void {
+        const self: *CrawlConnector = @ptrCast(@alignCast(ptr));
+        const path = self.validators_file orelse return;
+        const pending = std.fmt.allocPrint(self.gpa, "{s}.pending", .{path}) catch return;
+        defer self.gpa.free(pending);
+        Io.Dir.cwd().rename(pending, Io.Dir.cwd(), path, self.io) catch {};
     }
 
     fn run(ptr: *anyopaque, sink: api.Sink, control: *api.Control, resume_from: ?[]const u8) api.RunError!api.Outcome {
@@ -589,7 +598,13 @@ pub const CrawlConnector = struct {
         }
 
         if (sh.out_of_memory.load(.monotonic)) return error.OutOfMemory;
-        if (self.validators_file) |path| self.saveValidators(path, &sh);
+        if (self.validators_file) |path| {
+            // Held aside until the runner says the documents are stored (`committed`).
+            if (std.fmt.allocPrint(self.gpa, "{s}.pending", .{path})) |pending| {
+                defer self.gpa.free(pending);
+                self.saveValidators(pending, &sh);
+            } else |_| {}
+        }
         if (self.report_file) |path| self.saveReport(path, &sh);
         sh.mutex.lockUncancelable(self.io);
         const done = sh.last_done;
@@ -2685,6 +2700,7 @@ test "recrawl on a schedule: pages not due are not asked, unchanged ones wait lo
             defer got.deinit();
             var ctl: api.Control = .{};
             _ = try c.connector().run(got.sink(), &ctl, null);
+            c.connector().committed(); // as the runner does once the documents are stored
             return got.ids.items.len;
         }
         /// Rewrites field `index` of every line of the file (tab separated) to `value`.
@@ -2882,6 +2898,9 @@ test "pages at the depth limit are asked for conditionally on the next run, and 
     _ = try conn.connector().run(first.sink(), &ctl1, null);
     try testing.expectEqual(@as(usize, 2), first.ids.items.len);
     try testing.expectEqual(@as(usize, 0), srv.conditional);
+    // Until the documents are stored, nothing learned about them counts.
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "seeds.txt.validators", .{}));
+    conn.connector().committed();
     const saved = try tmp.dir.readFileAlloc(testing.io, "seeds.txt.validators", testing.allocator, .limited(4096));
     defer testing.allocator.free(saved);
     try testing.expect(std.mem.indexOf(u8, saved, "/a\t\"v1\"\t") != null);

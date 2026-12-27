@@ -7,6 +7,7 @@
 //! The banlist (`[filters]`) is not touched by any of this: it hides domains from everyone.
 
 const std = @import("std");
+const tries = @import("tries.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const secrets = @import("secrets.zig");
@@ -29,10 +30,7 @@ pub const Unlock = struct {
     mutex: Io.Mutex = .init,
     sessions: [max_sessions]?Session = @splat(null),
     /// Failed PIN attempts in the current window, and when the window ends (monotonic nanoseconds).
-    failures: u32 = 0,
-    /// Runs of five wrong PINs since the last right one.
-    strikes: u3 = 0,
-    window_end_ns: i96 = 0,
+    tries: tries.Tries = .{},
     /// Where the PIN file is, and when it was last looked at: a PIN set or changed while the server runs (the command,
     /// or another process) is picked up within a few seconds, no restart needed.
     dir: Io.Dir,
@@ -73,7 +71,7 @@ pub const Unlock = struct {
         self.pin.deinit(self.gpa);
         self.pin = fresh;
         self.sessions = @splat(null);
-        self.failures = 0;
+        self.tries.clear();
     }
 
     fn now(self: *const Unlock) i96 {
@@ -82,25 +80,15 @@ pub const Unlock = struct {
 
     /// Checks `pin`; on success returns the token to put in the cookie. After five wrong PINs in a minute further
     /// tries are refused (without being checked) until the minute is over.
-    pub fn tryUnlock(self: *Unlock, pin: []const u8) Result {
+    pub fn tryUnlock(self: *Unlock, pin: []const u8, client: u64) Result {
         if (!self.hasPin()) return .not_set;
         const t = self.now();
         {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            if (t > self.window_end_ns) {
-                self.failures = 0;
-                self.window_end_ns = t + 60 * std.time.ns_per_s;
-            }
-            if (self.failures >= 5) return .throttled;
-            // A short PIN is guessed in a day at a steady five a minute: every five wrong ones double the wait, up to
-            // an hour, until the right PIN is given.
-            if (self.failures == 4) {
-                self.strikes = @min(self.strikes + 1, 6);
-                self.window_end_ns = t + (@as(i96, 60) << self.strikes >> 1) * std.time.ns_per_s;
-            }
-            // Counted before the slow check, so that requests sent at once cannot all get past the limit.
-            self.failures += 1;
+            // Counted before the slow check, so that requests sent at once cannot all get past the limit. Each five
+            // wrong ones double that visitor's wait: a short PIN is otherwise guessed in a day.
+            if (!self.tries.take(@intCast(@divFloor(t, std.time.ns_per_s)), client, 5, 30, true)) return .throttled;
         }
         var buf: [512]u8 = undefined;
         const hash = blk: {
@@ -118,8 +106,7 @@ pub const Unlock = struct {
         defer self.mutex.unlock(self.io);
         if (!ok) return .wrong;
         if (!std.mem.eql(u8, hash, self.pin.password_hash orelse return .wrong)) return .wrong;
-        self.strikes = 0;
-        self.failures -|= 1;
+        self.tries.right(client);
         var raw: [32]u8 = undefined;
         self.io.randomSecure(&raw) catch return .wrong;
         var token: [token_hex_len]u8 = undefined;
@@ -171,7 +158,7 @@ pub const Unlock = struct {
         fresh.password_hash = null;
         if (old) |o| self.gpa.free(o);
         self.sessions = @splat(null);
-        self.failures = 0;
+        self.tries.clear();
     }
 
     /// Removes the PIN: nothing can be unlocked any more.
@@ -226,8 +213,8 @@ test "a PIN unlocks a browser; a wrong one does not, and too many wrong ones are
     var u = try testUnlock(&tmp, "4321");
     defer u.deinit();
     try testing.expect(u.hasPin());
-    try testing.expect(u.tryUnlock("1111") == .wrong);
-    const ok = u.tryUnlock("4321");
+    try testing.expect(u.tryUnlock("1111", 0) == .wrong);
+    const ok = u.tryUnlock("4321", 0);
     try testing.expect(ok == .ok);
     var cookie_buf: [100]u8 = undefined;
     const cookie = try std.fmt.bufPrint(&cookie_buf, "other=1; {s}={s}", .{ cookie_name, &ok.ok });
@@ -238,8 +225,8 @@ test "a PIN unlocks a browser; a wrong one does not, and too many wrong ones are
     u.lock(cookie);
     try testing.expect(!u.unlocked(cookie));
     // Four more wrong tries (five in all) and the right PIN is refused too until the minute is over.
-    for (0..4) |_| try testing.expect(u.tryUnlock("2222") == .wrong);
-    try testing.expect(u.tryUnlock("4321") == .throttled);
+    for (0..4) |_| try testing.expect(u.tryUnlock("2222", 0) == .wrong);
+    try testing.expect(u.tryUnlock("4321", 0) == .throttled);
 }
 
 test "with no PIN set nothing can be unlocked" {
@@ -248,7 +235,7 @@ test "with no PIN set nothing can be unlocked" {
     var u = try testUnlock(&tmp, null);
     defer u.deinit();
     try testing.expect(!u.hasPin());
-    try testing.expect(u.tryUnlock("1234") == .not_set);
+    try testing.expect(u.tryUnlock("1234", 0) == .not_set);
 }
 
 test "the PIN can be changed and removed while running; unlocks made with the old one end" {
@@ -256,21 +243,21 @@ test "the PIN can be changed and removed while running; unlocks made with the ol
     defer tmp.cleanup();
     var u = try testUnlock(&tmp, "4321");
     defer u.deinit();
-    const first = u.tryUnlock("4321");
+    const first = u.tryUnlock("4321", 0);
     var cb: [100]u8 = undefined;
     const cookie = try std.fmt.bufPrint(&cb, "{s}={s}", .{ cookie_name, &first.ok });
     try testing.expect(u.unlocked(cookie));
     try u.setPin(tmp.dir, "9999");
     try testing.expect(!u.unlocked(cookie)); // locked again
-    try testing.expect(u.tryUnlock("4321") == .wrong);
-    try testing.expect(u.tryUnlock("9999") == .ok);
+    try testing.expect(u.tryUnlock("4321", 0) == .wrong);
+    try testing.expect(u.tryUnlock("9999", 0) == .ok);
     // The file holds the new hash: a fresh Unlock reads it.
     var again = try Unlock.init(testing.allocator, testing.io, tmp.dir, 8);
     defer again.deinit();
-    try testing.expect(again.tryUnlock("9999") == .ok);
+    try testing.expect(again.tryUnlock("9999", 0) == .ok);
     u.removePin(tmp.dir);
     try testing.expect(!u.hasPin());
-    try testing.expect(u.tryUnlock("9999") == .not_set);
+    try testing.expect(u.tryUnlock("9999", 0) == .not_set);
     var gone = try Unlock.init(testing.allocator, testing.io, tmp.dir, 8);
     defer gone.deinit();
     try testing.expect(!gone.hasPin());
@@ -289,5 +276,5 @@ test "a PIN set by another process while the server runs is picked up without a 
     try secrets.save(testing.io, tmp.dir, pin_file_name, other);
     u.checked_ns = 0; // the two seconds have passed
     try testing.expect(u.hasPin());
-    try testing.expect(u.tryUnlock("3239") == .ok);
+    try testing.expect(u.tryUnlock("3239", 0) == .ok);
 }

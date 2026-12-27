@@ -249,11 +249,18 @@ pub const Connector = struct {
         /// Optional: lets `import --prune` remove documents whose items left
         /// the source. Connectors without it never have anything pruned.
         exists: ?*const fn (ptr: *anyopaque, source_id: []const u8) Presence = null,
+        /// Optional: called once everything the run submitted is durably stored. What a connector remembers so as not
+        /// to fetch it again must only take effect here.
+        committed: ?*const fn (ptr: *anyopaque) void = null,
     };
 
     pub fn exists(self: Connector, source_id: []const u8) Presence {
         const f = self.vtable.exists orelse return .unknown;
         return f(self.ptr, source_id);
+    }
+
+    pub fn committed(self: Connector) void {
+        if (self.vtable.committed) |f| f(self.ptr);
     }
 
     pub fn info(self: Connector) Info {

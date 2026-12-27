@@ -1201,7 +1201,7 @@ The Maintenance page of the administration interface shows the cache and has a b
 
 **Login on the search page.** Set a password with `dksearch owner-password` (or on the Access page of the administration interface) and the search page shows a **Login** button at the top right. The owner who logs in sees everything the server holds (every source, safe search lifted); visitors see only what `[access] anonymous_collections` allows.
 
-A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Wrong passwords are limited to five a minute. A password may not begin or end with a space, or begin with `dkk_`. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
+A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Each visitor may give five wrong passwords a minute (by address; for a proxy on this machine, the last `X-Forwarded-For` entry), and everyone together a hundred, so someone guessing does not keep others out. A password may not begin or end with a space, or begin with `dkk_`. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
 
 **The search box.** With scripts on, the box is a multi-line field: **Enter** searches, **Shift+Enter** starts a new line, and it grows with its text (a line break counts as a space). Without scripts it is a one-line box that searches on Enter.
 
@@ -1327,7 +1327,62 @@ For Collabora, allow dksearch as a WOPI host (`storage.wopi.host`, in Docker `-e
 
 OnlyOffice's page uses a policy that allows only its own script (by hash), the document server's script and frame; the rest of dksearch stays script-free.
 
-REPLICATING A PEER'S DOCUMENTS
+# SETTING UP A DOCUMENT SERVER
+
+You install and run the document server; dksearch only connects to it, and the administration interface never runs Docker. These are the steps for OnlyOffice Docs in Docker on the same machine as dksearch. The image `ghcr.io/euro-office/documentserver` takes the same settings as `onlyoffice/documentserver`.
+
+**1. A secret, and the server.** The secret stops others using your document server. Publish it to this machine only (`127.0.0.1`), and let it fetch from private addresses, which is where your dksearch is:
+
+    umask 077
+    openssl rand -hex 32 > ~/onlyoffice.jwt
+    sudo docker run -d --name documentserver --restart unless-stopped \
+      -p 127.0.0.1:8000:80 \
+      -e JWT_SECRET="$(cat ~/onlyoffice.jwt)" \
+      -e ALLOW_PRIVATE_IP_ADDRESS=true \
+      --add-host host.docker.internal:host-gateway \
+      onlyoffice/documentserver
+
+It takes a minute or two to start; `curl http://127.0.0.1:8000/healthcheck` then says `true`. Anyone who may run `docker` on this machine can read the secret from the container.
+
+**2. Let it reach dksearch.** From inside the container `127.0.0.1` is the container, so dksearch must listen where the container can reach it. With the command above that is the Docker bridge, normally `172.17.0.1`. Either set `[server] address = "172.17.0.1"` (this machine and its containers only; you then open dksearch at that address), or `"0.0.0.0"` (every interface, so allow the port in your firewall only where you want it).
+
+**3. Tell dksearch.** On the **Settings** page, under **Document server**: kind *onlyoffice*, its address `http://127.0.0.1:8000`, this dksearch as the server reaches it `http://host.docker.internal:8080` (with your port), and the secret from `~/onlyoffice.jwt`. Save, restart dksearch, and press **Test the connection**. The source whose files you want to open needs `serve_originals = true`. The browser must reach the document server at the address given, so to use it from another computer publish it on that interface instead of `127.0.0.1` and give that address.
+
+**Start on boot.** `--restart unless-stopped` starts the container whenever Docker starts. Have Docker start:
+
+    sudo systemctl enable --now docker.service containerd.service    # systemd
+    sudo dinitctl enable docker                                       # dinit
+
+**Updating.** The server keeps nothing of yours, so replace it:
+
+    sudo docker pull onlyoffice/documentserver
+    sudo docker stop documentserver && sudo docker rm documentserver
+
+then run the command of step 1 again (with the same secret file).
+
+**Reading the secret a container has.** One started with `JWT_SECRET`:
+
+    sudo docker inspect documentserver --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^JWT_SECRET='
+
+One started without it makes its own: look for `services.CoAuthoring.secret` in `local.json` under `/etc/onlyoffice/documentserver/` (or `/etc/euro-office/documentserver/`) inside the container.
+
+**When the test fails.**
+
+- *Does not reach the document server:* it is still starting, or stopped (`sudo docker ps -a`, `sudo docker logs documentserver`), or the port differs from the one published.
+- *Does not accept the secret:* the two secrets differ. Paste the server's and save again.
+- *Never asked for the file:* dksearch listens only on `127.0.0.1`; a firewall blocks the Docker bridge; `ALLOW_PRIVATE_IP_ADDRESS` is not `true`; or the address given for dksearch is wrong.
+
+**Collabora** instead: kind *collabora*, no secret, and
+
+    sudo docker run -d --name collabora --restart unless-stopped \
+      -p 127.0.0.1:9980:9980 \
+      -e 'extra_params=--o:ssl.enable=false --o:storage.wopi.host[0]=host.docker.internal:8080' \
+      --add-host host.docker.internal:host-gateway \
+      collabora/code
+
+The test then only checks that dksearch reaches it.
+
+# REPLICATING A PEER'S DOCUMENTS
 
 Federated search asks a peer at query time. A node can also keep a *copy* of one of a peer's sources, so its documents are searchable here when the peer is away. Both sides agree to it:
 

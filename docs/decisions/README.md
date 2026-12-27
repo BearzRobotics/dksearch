@@ -129,3 +129,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0110 | Testing a source before importing from it |
 | 0111 | Checking the configuration through the API, and reload |
 | 0112 | Choices made while fixing the audit of 27 December 2026 |
+| 0113 | The document server is connected from the administration interface, not run by it |

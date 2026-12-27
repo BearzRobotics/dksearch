@@ -50,7 +50,8 @@ const csp = "default-src 'none'; style-src 'self'; script-src 'self'; connect-sr
 /// Sent with every response.
 pub const common_headers = [_]Header{
     .{ .name = "x-content-type-options", .value = "nosniff" },
-    .{ .name = "referrer-policy", .value = "no-referrer" },
+    // Nothing is told to other sites; our own pages are named, which is how old browsers are told apart.
+    .{ .name = "referrer-policy", .value = "same-origin" },
     .{ .name = "content-security-policy", .value = csp },
     .{ .name = "cross-origin-resource-policy", .value = "same-origin" },
 };
@@ -445,6 +446,7 @@ pub const Caller = struct {
     signed: ?dk.identity.Signed = null,
     /// The browser says another site sent it here (`Sec-Fetch-Site: cross-site`).
     cross_site: bool = false,
+    client: u64 = 0,
     /// A `dk-nonce` without a signature: the caller only wants the answer signed.
     nonce_only: ?[]const u8 = null,
 };
@@ -1749,7 +1751,7 @@ fn unlockPage(arena: Allocator, services: Services, method: http.Method, caller:
     if (method == .POST) {
         const form_target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
         const t = query.parseTarget(arena, form_target) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
-        switch (u.tryUnlock(t.params.get("pin") orelse "")) {
+        switch (u.tryUnlock(t.params.get("pin") orelse "", caller.client)) {
             .ok => |token| {
                 const cookie = try std.fmt.allocPrint(arena, "{s}={s}; HttpOnly; SameSite=Lax; Path=/; Max-Age={d}", .{ dk.safesearch.cookie_name, token, @as(u64, u.hours) * 3600 });
                 const unforced = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0", .{safe_cookie});
@@ -1884,7 +1886,7 @@ fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: 
         const name = std.ascii.allocLowerString(arena, std.mem.trim(u8, t.params.get("name") orelse "", " \t")) catch return error.OutOfMemory;
         if (name.len > 0) {
             if (services.accounts) |accounts| {
-                switch (try accounts.tryLogin(std.heap.smp_allocator, arena, name, t.params.get("credential") orelse (t.params.get("password") orelse ""))) {
+                switch (try accounts.tryLogin(std.heap.smp_allocator, arena, name, t.params.get("credential") orelse (t.params.get("password") orelse ""), caller.client)) {
                     .ok => |r| {
                         const cookie = try std.fmt.allocPrint(arena, "{s}={s}; HttpOnly; SameSite=Lax; Path=/; Max-Age={d}{s}", .{ dk.accounts.cookie_name, r.value, r.max_age, secure });
                         const no_owner = try std.fmt.allocPrint(arena, "{s}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{s}", .{ dk.owner.cookie_name, secure });
@@ -1909,7 +1911,7 @@ fn loginPage(arena: Allocator, services: Services, method: http.Method, caller: 
                 message = "That key is bound to a node and cannot be used in a browser.";
             } else message = "That key is not valid.";
         } else if (services.owner) |o| {
-            switch (o.tryLogin(given)) {
+            switch (o.tryLogin(given, caller.client)) {
                 .ok => |r| {
                     const cookie = try std.fmt.allocPrint(arena, "{s}={s}; HttpOnly; SameSite=Lax; Path=/; Max-Age={d}{s}", .{ dk.owner.cookie_name, &r.value, r.max_age, secure });
                     return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = "/" }, .{ .name = "set-cookie", .value = cookie }, no_store }) };
@@ -2672,7 +2674,15 @@ fn wopiPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, 
             return apiError(a, .unauthorized, "invalid_token", "the access token is missing, expired or for another document");
         }
     }.at;
-    var id: dk.document.Id = undefined;
+    const probing = std.mem.eql(u8, hex, dk.docservertest.probe_name);
+    var id: dk.document.Id = dk.docservertest.probe_id;
+    if (probing) {
+        const token = params.get("access_token") orelse return refused(arena);
+        const for_id = dk.docserver.checkToken(&svc.secret, token, svc.now()) orelse return refused(arena);
+        if (!contents or !std.mem.eql(u8, &for_id, &id)) return refused(arena);
+        _ = @constCast(&svc.probed).fetchAdd(1, .monotonic);
+        return .{ .status = .ok, .content_type = "text/plain; charset=utf-8", .body = dk.docservertest.probe_text, .headers = headersWith(arena, &.{no_store}) };
+    }
     if (hex.len != 2 * @sizeOf(dk.document.Id)) return refused(arena);
     _ = std.fmt.hexToBytes(&id, hex) catch return refused(arena);
     const token = params.get("access_token") orelse return refused(arena);
@@ -4440,7 +4450,7 @@ test "every response carries the security headers" {
     for ([_][]const u8{ "/", "/search?q=x", "/api/v1/search?q=x", "/api/v1/health", "/assets/style.css", "/nope", "/api/x", "/bad target" }) |t| {
         const r = run(&f, .GET, t, &ar);
         try testing.expectEqualStrings("nosniff", headerValue(r, "x-content-type-options").?);
-        try testing.expectEqualStrings("no-referrer", headerValue(r, "referrer-policy").?);
+        try testing.expectEqualStrings("same-origin", headerValue(r, "referrer-policy").?);
         const policy = headerValue(r, "content-security-policy").?;
         try testing.expect(std.mem.indexOf(u8, policy, "default-src 'none'") != null);
         // Scripts only from this origin (the admin interface's one file): never inline, never eval.

@@ -20,6 +20,7 @@
 //! Handlers run in `Io.Group` tasks; cancelling `serve` stops everything.
 
 const std = @import("std");
+const tries = @import("dksearch").tries;
 const Io = std.Io;
 const net = Io.net;
 const http = std.http;
@@ -106,6 +107,8 @@ pub const Request = struct {
     signed: ?dk.identity.Signed = null,
     /// The browser says another site sent it here.
     cross_site: bool = false,
+    /// Who is asking, for counting wrong passwords (`tries.keyOf`).
+    client: u64 = 0,
     /// A `dk-nonce` sent without a signature: the caller wants the answer signed.
     nonce_only: ?[]const u8 = null,
     /// The body (at most `Limits.max_body_bytes`), empty if none.
@@ -126,7 +129,7 @@ const PublicApp = struct {
 
     fn handle(ptr: *anyopaque, arena: Allocator, req: Request) handler.Response {
         const self: *PublicApp = @ptrCast(@alignCast(ptr));
-        return handler.handleSigned(arena, self.searcher, self.services, req.method, req.target, req.authorization, .{ .cookie = req.cookie, .body = req.body, .content_type = req.content_type, .host = req.host, .accept_language = req.accept_language, .signed = req.signed, .nonce_only = req.nonce_only, .cross_site = req.cross_site });
+        return handler.handleSigned(arena, self.searcher, self.services, req.method, req.target, req.authorization, .{ .cookie = req.cookie, .body = req.body, .content_type = req.content_type, .host = req.host, .accept_language = req.accept_language, .signed = req.signed, .nonce_only = req.nonce_only, .cross_site = req.cross_site, .client = req.client });
     }
 
     var dummy_for_tests: PublicApp = .{ .searcher = FixedSearch.searcher() };
@@ -255,18 +258,18 @@ pub fn serve(gpa: Allocator, io: Io, listener: *net.Server, searcher: dk.search.
     return servePublic(gpa, io, listener, searcher, .{}, null, limits, stats, control);
 }
 
-/// Whether `referer` is a page of another host than the one asked. No referer says nothing.
-fn otherHost(referer: []const u8, host: ?[]const u8) bool {
+/// Whether `referer` is a page of the host asked.
+fn sameHost(referer: []const u8, host: ?[]const u8) bool {
     const at = std.mem.indexOf(u8, referer, "://") orelse return false;
     const rest = referer[at + 3 ..];
     const named = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
-    return !std.ascii.eqlIgnoreCase(named, host orelse return false);
+    return std.ascii.eqlIgnoreCase(named, host orelse return false);
 }
 
-test "a referer of another host marks a request as from another site" {
-    try std.testing.expect(otherHost("https://evil.example/page", "search.lan:8096"));
-    try std.testing.expect(!otherHost("http://search.lan:8096/chat?q=a", "search.lan:8096"));
-    try std.testing.expect(!otherHost("", "search.lan:8096"));
+test "only a referer of the host asked marks a request as our own" {
+    try std.testing.expect(sameHost("http://search.lan:8096/chat?q=a", "search.lan:8096"));
+    try std.testing.expect(!sameHost("https://evil.example/page", "search.lan:8096"));
+    try std.testing.expect(!sameHost("", "search.lan:8096"));
 }
 
 /// The body the public listener accepts: the safe-search PIN form is the only thing posted to it (the handler refuses a
@@ -395,6 +398,7 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
     var writer = stream.writer(io, &wbuf);
     var srv = http.Server.init(&reader.interface, &writer.interface);
 
+    const peer = stream.socket.address;
     var served: u32 = 0;
     while (served < lim.max_requests_per_connection) {
         state.setDeadline(slot, lim.request_head_timeout_ms);
@@ -460,6 +464,7 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
         // invalidates the head's strings.
         var dreq: Request = .{ .method = req.head.method, .target = a.dupe(u8, req.head.target) catch return };
         var hdrs = req.iterateHeaders();
+        dreq.client = tries.keyOf(peer);
         var sig_node: ?[]const u8 = null;
         var fetch_site = false;
         var referer: []const u8 = "";
@@ -477,6 +482,12 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
                 dreq.cross_site = std.ascii.eqlIgnoreCase(h.value, "cross-site");
             } else if (std.ascii.eqlIgnoreCase(h.name, "referer") and h.value.len <= 2000) {
                 referer = a.dupe(u8, h.value) catch return;
+            } else if (std.ascii.eqlIgnoreCase(h.name, "x-forwarded-for") and tries.isLoopback(peer)) {
+                // A proxy on this machine names who it speaks for; the last entry is the one it added itself.
+                const last = std.mem.trim(u8, h.value[if (std.mem.lastIndexOfScalar(u8, h.value, ',')) |at| at + 1 else 0..], " ");
+                if (net.IpAddress.parse(last, 0)) |named| {
+                    dreq.client = tries.keyOf(named);
+                } else |_| {}
             } else if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
                 dreq.cookie = a.dupe(u8, h.value) catch return;
             } else if (std.ascii.eqlIgnoreCase(h.name, "content-type") and h.value.len <= 200) {
@@ -495,8 +506,9 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
                 sig_sig = a.dupe(u8, h.value) catch return;
             }
         }
-        // Older browsers send no Sec-Fetch-Site: where they name the page that led here, its host tells the same.
-        if (!fetch_site) dreq.cross_site = otherHost(referer, dreq.host);
+        // Older browsers send no Sec-Fetch-Site. Our own pages name themselves in Referer (`same-origin`), so a
+        // request without that is taken to come from elsewhere: it is answered, but asks and saves nothing by itself.
+        if (!fetch_site) dreq.cross_site = !sameHost(referer, dreq.host);
         // A request is "signed" when it has all four; a bare nonce asks only for a signed answer.
         if (sig_node != null and sig_time != null and sig_nonce != null and sig_sig != null) dreq.signed = .{ .node = sig_node.?, .time = sig_time.?, .nonce = sig_nonce.?, .sig = sig_sig.? };
         dreq.nonce_only = if (dreq.signed == null) sig_nonce else null;

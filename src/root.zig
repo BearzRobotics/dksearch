@@ -27,6 +27,8 @@ pub const events = @import("events.zig");
 pub const reload = @import("reload.zig");
 pub const scheduler = @import("scheduler.zig");
 pub const sourcetest = @import("sourcetest.zig");
+pub const tries = @import("tries.zig");
+pub const docservertest = @import("docservertest.zig");
 pub const retrieve = @import("retrieve.zig");
 pub const editdistance = @import("editdistance.zig");
 pub const access = @import("access.zig");
@@ -121,6 +123,8 @@ test {
     _ = retrievecache;
     _ = peers;
     _ = docserver;
+    _ = docservertest;
+    _ = tries;
     _ = sourcestats;
     _ = embed;
     _ = identity;
