@@ -481,8 +481,8 @@ body.chat main { padding-bottom: 1rem; }
 .ask details.answer-sources { flex-basis: 100%; padding: 0 0.9rem; font-size: 0.9rem; }
 .ask details.answer-sources summary { font-weight: normal; cursor: pointer; }
 .ask details.answer-sources fieldset.sources { max-height: 40vh; overflow: auto; margin: 0.5rem 0 0; padding: 0.4rem 0.8rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; }
-.ask input[type=text] { flex: 1; min-width: 0; font: inherit; padding: 0.7rem 0.9rem; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 1.4rem; }
-.ask button { font: inherit; padding: 0.6rem 1.2rem; cursor: pointer; border-radius: 1.4rem; }
+.ask textarea { flex: 1; min-width: 0; font: inherit; line-height: 1.4; padding: 0.7rem 0.9rem; min-height: 5.6rem; max-height: 40vh; overflow-y: auto; resize: vertical; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 0.9rem; }
+.ask button { align-self: flex-end; font: inherit; padding: 0.6rem 1.2rem; cursor: pointer; border-radius: 1.4rem; }
 .caution { font-size: 0.8em; border: 1px solid #c2410c; color: #c2410c; border-radius: 0.3rem; padding: 0 0.3rem; white-space: nowrap; }
 @media (max-width: 40rem) { .caution { white-space: normal; } }
 
@@ -548,3 +548,7 @@ img.diagram { display: block; max-width: 100%; margin: 0.6rem 0; background: #ff
 details.picker > summary { cursor: pointer; padding: 0.4rem 0.7rem; border: 1px solid var(--border); border-radius: 0.4rem; max-width: 28rem; }
 .picker-list { max-height: 16rem; overflow: auto; max-width: 28rem; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 0.4rem; margin-top: 0.3rem; }
 .picker-list label { display: block; margin: 0.15rem 0; }
+.userform fieldset { max-width: 34rem; margin: 0 0 1rem; }
+.userform .checks { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; margin: 0.6rem 0; }
+.userform .checks label { display: inline-flex; flex-direction: row; align-items: center; gap: 0.4rem; margin: 0; width: auto; }
+.picker-list label { display: flex; flex-direction: row; align-items: center; gap: 0.4rem; }

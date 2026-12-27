@@ -1406,7 +1406,7 @@ pub fn tryAnswer(arena: Allocator, searcher: dk.search.Searcher, public: Service
     return switch (try answerFor(arena, searcher, services, question)) {
         .ok => |ok| .{ .answer = ok.text, .model = ok.model, .passages = ok.passages },
         .off => .{ .why = "Answers are not turned on ([answers] enabled = true)." },
-        .bad_question => .{ .why = "A question of 3 to 500 characters is needed." },
+        .bad_question => .{ .why = "A question of 3 to 1000 characters is needed." },
         .no_passages => .{ .why = "No passage matched well enough, so the model was not asked." },
         .timed_out => .{ .why = "Searching the long documents took too long." },
         .busy => .{ .why = "The limit of answers for this minute is reached." },
@@ -1419,7 +1419,7 @@ pub fn tryAnswer(arena: Allocator, searcher: dk.search.Searcher, public: Service
 fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services, question: []const u8) error{OutOfMemory}!AnswerOutcome {
     const svc = services.answers orelse return .off;
     const q = std.mem.trim(u8, question, " \t\r\n");
-    if (q.len < 3 or q.len > 500) return .bad_question;
+    if (q.len < 3 or q.len > 1000) return .bad_question;
     // Before any model is asked anything: finding the passages already takes several calls.
     if (services.throttled or svc.spent()) return .busy;
     // A question that cites a case is answered from that case; one that names a court, from its cases. If that
@@ -1607,7 +1607,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
     switch (outcome) {
         .off => return apiError(arena, .not_found, "answers_off", "answers are not turned on on this server ([answers])"),
-        .bad_question => return apiError(arena, .bad_request, "invalid_parameter", "q: a question of 3 to 500 characters is required"),
+        .bad_question => return apiError(arena, .bad_request, "invalid_parameter", "q: a question of 3 to 1000 characters is required"),
         .no_passages => return jsonResponse(arena, .ok, .{ .answer = @as(?[]const u8, null), .reason = "no passage in the documents matched the question", .sources = &[_]u8{} }),
         .timed_out => return apiError(arena, .service_unavailable, "search_timeout", "searching the long documents took too long (see [search] query_timeout_ms)"),
         .busy => {
@@ -3539,7 +3539,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         chat.asked = asked;
         notes = try std.fmt.allocPrint(arena, "{s}{s}", .{ notes, why });
     } else if (asked.len > 0 and !again) {
-        const question = if (asked.len <= 500 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
+        const question = if (asked.len <= 1000 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
         var asking = try choosingSources(arena, services, params);
         asking.full = full;
         asking.draw = draw;
@@ -3576,7 +3576,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
             .timed_out => "Searching the long documents took too long, so no answer was written. This does not mean nothing matches; try rarer words.",
             .busy => "This server has reached its limit of answers for this minute; try again shortly.",
             .unavailable => "The answer could not be written: the model did not respond.",
-            .bad_question => "A question of 3 to 500 characters is needed for an answer.",
+            .bad_question => "A question of 3 to 1000 characters is needed for an answer.",
             .off => "This server does not write answers.",
         };
         if (why) |w| {

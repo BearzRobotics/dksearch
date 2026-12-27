@@ -37,7 +37,7 @@ A short answer written by the local model of `[answers]` (Ollama) from the best 
 Parameters:
 
 q
-: Required. The question, 3 to 500 characters.
+: Required. The question, 3 to 1000 characters.
 
 The answer is `{"answer": TEXT, "model": NAME, "sources": [{"n": 1, "title": ..., "source": ..., "view_url": ...}], "notice": ...}`: `sources` are the numbered passages the text may cite as [1], [2]. With no matching passage `answer` is null and `reason` says why (the model is not asked).
 

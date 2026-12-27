@@ -148,8 +148,9 @@
     var words = add(bot, "div", "writing", "");
     form.parentNode.insertBefore(turn, form);
     button.disabled = true;
-    var box = form.querySelector("input[name=q]");
+    var box = form.querySelector("textarea[name=q]");
     box.value = "";
+    box.style.height = "";
     var intro = document.querySelector("body.chat main > p.muted:not(.small)");
     if (intro) intro.hidden = true;
     turn.scrollIntoView();
@@ -246,5 +247,22 @@
         if (!got) { box.value = params.get("q"); form.submit(); return; }
         stop("The connection was lost before the answer was finished.");
       });
+  });
+})();
+
+// The chat's question box: Enter sends, Shift+Enter starts a new line; it grows as it fills, then scrolls.
+"use strict";
+(function () {
+  var area = document.querySelector(".ask textarea[name=q]");
+  if (!area) return;
+  area.addEventListener("input", function () {
+    area.style.height = "auto";
+    area.style.height = area.scrollHeight + 2 + "px"; // the style sheet caps it
+  });
+  area.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && area.form.requestSubmit) {
+      e.preventDefault();
+      area.form.requestSubmit();
+    }
   });
 })();

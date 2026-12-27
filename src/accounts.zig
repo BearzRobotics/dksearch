@@ -87,6 +87,13 @@ pub fn validName(name: []const u8) bool {
     return true;
 }
 
+/// What someone typed as a name, in the form a name takes: "Uncle Bill" is `uncle-bill`.
+pub fn normalName(arena: Allocator, typed: []const u8) Allocator.Error![]const u8 {
+    const out = try std.ascii.allocLowerString(arena, std.mem.trim(u8, typed, " \t"));
+    std.mem.replaceScalar(u8, out, ' ', '-');
+    return out;
+}
+
 pub const Login = union(enum) { ok: struct { value: []const u8, max_age: u32 }, wrong, throttled };
 
 pub const max_password = 128;
@@ -146,7 +153,8 @@ pub const Store = struct {
 
     /// An account a person makes for themselves, as the settings say. It never changes one that exists. Five a minute
     /// for the whole server. Returns whether it may be used at once.
-    pub fn register(self: *Store, gpa: Allocator, arena: Allocator, name: []const u8, password: []const u8) Error!bool {
+    pub fn register(self: *Store, gpa: Allocator, arena: Allocator, typed: []const u8, password: []const u8) Error!bool {
+        const name = try normalName(arena, typed);
         const s = (try self.load(arena)).settings;
         if (s.registration == .off) return error.Closed;
         if (!validName(name)) return error.BadName;
@@ -261,7 +269,8 @@ pub const Store = struct {
     }
 
     /// Five wrong passwords a minute for a name, thirty for all names together; further tries are not checked.
-    pub fn tryLogin(self: *Store, gpa: Allocator, arena: Allocator, name: []const u8, password: []const u8) Allocator.Error!Login {
+    pub fn tryLogin(self: *Store, gpa: Allocator, arena: Allocator, typed: []const u8, password: []const u8) Allocator.Error!Login {
+        const name = try normalName(arena, typed);
         const key = std.hash.Wyhash.hash(1, name) | 1;
         const slot = &self.tried[key % self.tried.len];
         {
@@ -373,4 +382,11 @@ test "registering follows the settings and never changes an account" {
     try testing.expect(try store.register(testing.allocator, a, "ben", "long enough"));
     _ = store.register(testing.allocator, a, "cat", "long enough") catch {};
     try testing.expectError(error.Throttled, store.register(testing.allocator, a, "dee", "long enough"));
+}
+
+test "a name is taken as it is meant" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    try std.testing.expectEqualStrings("uncle-bill", try normalName(ar.allocator(), " Uncle Bill "));
+    try std.testing.expect(validName(try normalName(ar.allocator(), "Tyler")));
 }

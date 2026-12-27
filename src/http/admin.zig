@@ -1871,7 +1871,8 @@ pub const App = struct {
             if (u.pending) try w.writeAll(" <small>waiting</small>") else if (!u.enabled) try w.writeAll(" <small>disabled</small>");
             try w.writeAll("</a>");
         }
-        if (token != null) try w.print("<a class=\"add\" href=\"/users\"{s}>+ Add a user</a>", .{if (shown == null) " aria-current=\"page\"" else ""});
+        // Only while someone is shown: on the empty form it would look like the button that adds.
+        if (token != null and shown != null) try w.writeAll("<a class=\"add\" href=\"/users\">New user\u{2026}</a>");
         try w.writeAll("</nav>");
         if (shown) |u| {
             try w.writeAll("<h3>");
@@ -1888,7 +1889,10 @@ pub const App = struct {
                     try html.writeEscaped(w, u.name);
                     try w.writeAll("\"><label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete this account and its saved chats</label> <button type=\"submit\" class=\"btn secondary\">Delete</button></form>");
                 } else try w.writeAll("<p class=\"muted\">Only an administrator can change this account.</p>");
-            } else try userFields(w, t, configured, .{ .name = "", .hash = "" }, true, data.settings.min_password);
+            } else {
+                try w.writeAll("<h3>Add a user</h3>");
+                try userFields(w, t, configured, .{ .name = "", .hash = "" }, true, data.settings.min_password);
+            }
         }
         try w.writeAll("</section>");
 
@@ -1921,25 +1925,27 @@ pub const App = struct {
     }
 
     fn userFields(w: *Io.Writer, csrf: []const u8, configured: []const dk.config.Source, u: dk.accounts.User, new: bool, least: u32) !void {
-        try userForm(w, "/actions/user-save", csrf, "stack");
+        try userForm(w, "/actions/user-save", csrf, "stack userform");
+        try w.writeAll("<fieldset><legend>Account</legend>");
         if (new) {
-            try w.writeAll("<label>Name<input type=\"text\" name=\"name\" maxlength=\"32\" pattern=\"[a-z0-9][a-z0-9_\\-]*\" autocapitalize=\"none\" required><small>Lower-case letters, digits, - and _.</small></label><input type=\"hidden\" name=\"new\" value=\"1\">");
+            try w.writeAll("<label>Name<input type=\"text\" name=\"name\" maxlength=\"32\" autocapitalize=\"none\" required><small>Letters, digits, spaces, - and _. \"Uncle Bill\" signs in as uncle-bill or Uncle Bill.</small></label><input type=\"hidden\" name=\"new\" value=\"1\">");
         } else {
             try w.writeAll("<input type=\"hidden\" name=\"name\" value=\"");
             try html.writeEscaped(w, u.name);
             try w.writeAll("\">");
         }
         try w.print("<label>{s}<input type=\"password\" name=\"password\" minlength=\"{d}\" maxlength=\"128\" autocomplete=\"new-password\"{s}></label>", .{ if (new) "Password" else "New password (leave empty to keep)", least, if (new) " required" else "" });
-        try w.writeAll("<fieldset><legend>May see</legend>");
-        try sourceBoxes(w, configured, u);
-        try w.print("</fieldset><label>Saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one chat at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label>", .{ u.max_chats, u.max_turns });
-        try w.print("<label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> May use the chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> May ask for fuller answers</label>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "" });
+        // Only an administrator says who else may come into these pages.
         if (page_user == null or page_user.?.admin) {
-            try w.writeAll("<fieldset><legend>May sign in to the administration pages, for</legend>");
-            for ([_]struct { []const u8, []const u8, bool }{ .{ "admin", "Everything (an administrator)", u.admin }, .{ "library", "Imports and downloads", u.library }, .{ "safety", "Safe search and blocklists", u.safety }, .{ "people", "Accounts of ordinary users", u.people } }) |r| try w.print("<label><input type=\"checkbox\" name=\"{s}\" value=\"1\"{s}> {s}</label>", .{ r[0], if (r[2]) " checked" else "", r[1] });
-            try w.writeAll("</fieldset>");
+            const helper = !u.admin and u.manages();
+            try w.print("<label>Type of account<select name=\"type\"><option value=\"user\">User: search and chat only</option><option value=\"helper\"{s}>Helper: also the parts ticked below</option><option value=\"admin\"{s}>Administrator: everything</option></select></label><div class=\"checks\"><span class=\"muted\">A helper may look after:</span>", .{ if (helper) " selected" else "", if (u.admin) " selected" else "" });
+            for ([_]struct { []const u8, []const u8, bool }{ .{ "library", "Imports and downloads", u.library }, .{ "safety", "Safe search and blocklists", u.safety }, .{ "people", "Accounts of ordinary users", u.people } }) |r| try w.print("<label><input type=\"checkbox\" name=\"{s}\" value=\"1\"{s}> {s}</label>", .{ r[0], if (r[2]) " checked" else "", r[1] });
+            try w.writeAll("</div>");
         }
-        try w.print("<label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Safe search does not apply</label><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ if (u.adult) " checked" else "", if (u.enabled) " checked" else "", if (new) "Add" else "Save" });
+        try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label></div></fieldset><fieldset><legend>What they may use</legend>", .{if (u.enabled) " checked" else ""});
+        try sourceBoxes(w, configured, u);
+        try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> The chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> Fuller answers</label><label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Without safe search</label></div></fieldset>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "", if (u.adult) " checked" else "" });
+        try w.print("<fieldset><legend>Limits</legend><label>Saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one chat at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label></fieldset><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ u.max_chats, u.max_turns, if (new) "Add this user" else "Save" });
     }
 
     /// The sources as one line that opens: every source, or those ticked.
@@ -1978,7 +1984,7 @@ pub const App = struct {
         };
         const csrf = try csrfCopy(arena, auth);
         const store = self.opts.accounts orelse return self.pageUsers(arena, csrf, "Accounts are not available on this server.", .conflict);
-        const name = std.mem.trim(u8, params.get("name") orelse "", " ");
+        const name = try dk.accounts.normalName(arena, params.get("name") orelse "");
         const new = params.get("new") != null;
         if (new and (try store.load(arena)).find(name) != null) return self.pageUsers(arena, csrf, "There is an account with that name already.", .conflict);
         const wanted = try params.all(arena, "source");
@@ -2004,13 +2010,15 @@ pub const App = struct {
             };
             if (!within) return self.pageUsers(arena, csrf, "You can give only what your own account has.", .forbidden);
         }
+        const kind = params.get("type") orelse "helper";
+        const parts = giver == null and std.mem.eql(u8, kind, "helper");
         store.put(self.gpa, arena, .{
             .chat = params.get("chat") != null,
             .fuller = params.get("fuller") != null,
-            .admin = giver == null and params.get("admin") != null,
-            .library = giver == null and params.get("library") != null,
-            .safety = giver == null and params.get("safety") != null,
-            .people = giver == null and params.get("people") != null,
+            .admin = giver == null and (std.mem.eql(u8, kind, "admin") or (parts and params.get("admin") != null)),
+            .library = parts and params.get("library") != null,
+            .safety = parts and params.get("safety") != null,
+            .people = parts and params.get("people") != null,
             .name = name,
             .hash = "",
             .enabled = params.get("enabled") != null,

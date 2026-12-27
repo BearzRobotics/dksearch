@@ -279,7 +279,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         try writeEscaped(w, talk);
         try w.writeAll("\">");
     }
-    try w.writeAll("<input type=\"text\" name=\"q\" required minlength=\"3\" maxlength=\"500\" autocomplete=\"off\" placeholder=\"Ask a question\" aria-label=\"Ask a question\"><button type=\"submit\">Send</button>");
+    try w.writeAll("<textarea name=\"q\" rows=\"3\" required minlength=\"3\" maxlength=\"1000\" placeholder=\"Ask a question (Enter sends, Shift+Enter starts a new line)\" aria-label=\"Ask a question\" enterkeyhint=\"send\"></textarea><button type=\"submit\">Send</button>");
     // Kept ticked for the follow-ups of a fuller answer.
     const full = c.turns.len > 0 and c.turns[c.turns.len - 1].full;
     const balanced = c.turns.len > 0 and c.turns[c.turns.len - 1].balanced;
