@@ -119,7 +119,9 @@ a { color: var(--accent); }
 .notice { color: var(--muted); }
 .error { color: #c01c28; }
 ol.results { list-style: none; padding: 0; margin: 1.5rem 0; }
-ol.results li { margin: 0 0 1.5rem; }
+ol.results li { margin: 0 0 1.5rem; display: flow-root; }
+.hit-thumb { float: right; margin: 0 0 0.4rem 1rem; }
+.hit-thumb img { display: block; max-width: 6rem; max-height: 8rem; border: 1px solid var(--border); border-radius: 0.3rem; }
 /* A result you have opened is a different colour (a browser only lets a visited link change its colour). */
 ol.results a:visited, .gallery a:visited .cap { color: var(--visited); }
 .title { font-size: 1.1rem; }

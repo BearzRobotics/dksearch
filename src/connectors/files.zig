@@ -73,7 +73,7 @@ fn captionOf(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u
     }
     return out.items;
 }
-const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude", "split_by_outline", "catalog", "file_names" };
+const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude", "split_by_outline", "catalog", "file_names", "folder_tags", "extensions" };
 
 /// Checks a source's options without touching the filesystem.
 pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!void {
@@ -234,6 +234,13 @@ pub const FilesConnector = struct {
     catalog_text: []const u8 = "",
     /// Read title, year and author from names such as `Title (1882) Author.pdf`.
     file_names: bool = false,
+    /// Tag each document with the names of the folders it is in.
+    folder_tags: bool = false,
+    /// The only file name endings read (`extensions = "epub"`); empty: every kind the other options allow.
+    extensions: []const u8 = "",
+    /// Where the PDFs the Markdown was made from are (`pdf_dir`); empty: not said. Their author, keywords and
+    /// subject are given to the Markdown.
+    pdf_dir: []const u8 = "",
     /// Pictures embedded in Markdown files are indexed as pictures of their own.
     markdown_images: bool = true,
     /// Pictures with a shorter side than this (icons, rules, scanning specks) are not.
@@ -261,10 +268,17 @@ pub const FilesConnector = struct {
         const split_folders = try gpa.dupe(u8, source.optionString("split_by_outline") orelse "");
         errdefer gpa.free(split_folders);
         const catalog_path = try gpa.dupe(u8, source.optionString("catalog") orelse "");
+        errdefer gpa.free(catalog_path);
+        const pdf_dir = try gpa.dupe(u8, source.optionString("pdf_dir") orelse "");
+        errdefer gpa.free(pdf_dir);
+        const extensions = try gpa.dupe(u8, source.optionString("extensions") orelse "");
         return .{
             .split = split_folders,
             .catalog_path = catalog_path,
             .file_names = source.optionBool("file_names") orelse false,
+            .folder_tags = source.optionBool("folder_tags") orelse false,
+            .pdf_dir = pdf_dir,
+            .extensions = extensions,
             .gpa = gpa,
             .io = io,
             .name = name,
@@ -289,6 +303,8 @@ pub const FilesConnector = struct {
     pub fn deinit(self: *FilesConnector) void {
         self.gpa.free(self.split);
         self.gpa.free(self.catalog_path);
+        self.gpa.free(self.pdf_dir);
+        self.gpa.free(self.extensions);
         self.gpa.free(self.name);
         self.gpa.free(self.exclude);
         self.gpa.free(self.root);
@@ -452,7 +468,7 @@ pub const FilesConnector = struct {
         };
         self.sidecars = .empty;
         var sidecar_paths: std.ArrayList([]const u8) = .empty;
-        const paths = collect(arena, io, dir, .{ .pdf = self.pdf_text, .media = self.media, .office = self.office, .html = self.html, .code = self.code, .images = self.images, .exclude = self.exclude }, &sidecar_paths) catch |e| switch (e) {
+        const paths = collect(arena, io, dir, .{ .pdf = self.pdf_text, .media = self.media, .office = self.office, .html = self.html, .code = self.code, .images = self.images, .exclude = self.exclude, .only = self.extensions }, &sidecar_paths) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.SourceFailed,
         };
@@ -485,7 +501,7 @@ pub const FilesConnector = struct {
                 .no_text => control.rejectAt(.no_text, rel),
                 .refused => control.rejectAt(.unreadable, rel),
                 .works => |list| for (list) |w| {
-                    const d = self.labelled(file_arena, rel, w) catch return error.OutOfMemory;
+                    const d = self.labelled(file_arena, rel, self.described(file_arena, io, rel, w) catch return error.OutOfMemory) catch return error.OutOfMemory;
                     sink.submit(d) catch |e| switch (e) {
                         error.Rejected => {},
                         error.Stopped => return self.stopped(done),
@@ -494,7 +510,7 @@ pub const FilesConnector = struct {
                     _ = control.submitted.fetchAdd(1, .monotonic);
                 },
                 .document => |plain_document| {
-                    const d = self.labelled(file_arena, rel, plain_document) catch return error.OutOfMemory;
+                    const d = self.labelled(file_arena, rel, self.described(file_arena, io, rel, plain_document) catch return error.OutOfMemory) catch return error.OutOfMemory;
                     sink.submit(d) catch |e| switch (e) {
                         error.Rejected => {}, // the pipeline counts and reports it
                         error.Stopped => return self.stopped(done),
@@ -621,6 +637,52 @@ pub const FilesConnector = struct {
         return false;
     }
 
+    /// `d` with what its place and its original say about it: the folders as tags (`folder_tags`), and for Markdown
+    /// made from a PDF under `pdf_dir` that PDF's author, keywords and subject.
+    fn described(self: *FilesConnector, arena: Allocator, io: Io, rel: []const u8, d_in: doc.Document) Allocator.Error!doc.Document {
+        var d = d_in;
+        var added: std.ArrayList(doc.Extra) = .empty;
+        if (self.folder_tags) for (try folderTags(arena, rel)) |tag| try added.append(arena, .{ .key = "tag", .value = tag });
+        var author: ?[]const u8 = null;
+        if (self.pdf_dir.len > 0 and hasExtension(rel, ".md")) {
+            for ([_][]const u8{ ".pdf", ".PDF" }) |ext| {
+                const path = try std.fmt.allocPrint(arena, "{s}/{s}{s}", .{ self.pdf_dir, rel[0 .. rel.len - ".md".len], ext });
+                _ = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+                const r = std.process.run(arena, io, .{
+                    .argv = &.{ "pdfinfo", "-enc", "UTF-8", path },
+                    .stdout_limit = .limited(64 * 1024),
+                    .stderr_limit = .limited(16 * 1024),
+                    .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+                }) catch |e| {
+                    if (e == error.OutOfMemory) return error.OutOfMemory;
+                    break;
+                };
+                if (!r.term.success()) break;
+                const pdf = try parsePdfInfo(arena, r.stdout, "");
+                if (d.author == null) author = pdf.author;
+                var kept: usize = 0;
+                for (pdf.keywords) |k| if (k.len <= max_keyword_tag and kept < 10) {
+                    try added.append(arena, .{ .key = "tag", .value = k });
+                    kept += 1;
+                };
+                if (pdf.subject) |s| try added.append(arena, .{ .key = "subject", .value = s });
+                break;
+            }
+        }
+        if (added.items.len == 0 and author == null) return d;
+        if (author) |a| d.author = a;
+        // What was added is part of the document, so that an import that finds it new stores it.
+        var h = std.hash.Wyhash.init(0);
+        h.update(author orelse "");
+        for (added.items) |e| {
+            h.update("\x00");
+            h.update(e.value);
+        }
+        d.extra = try std.mem.concat(arena, doc.Extra, &.{ d.extra, added.items });
+        d.revision = try std.fmt.allocPrint(arena, "{s}meta-{x}", .{ d.revision orelse "", h.final() });
+        return d;
+    }
+
     /// `d` with what the file's name and the owner's catalog say about it. The catalog has the last word.
     fn labelled(self: *FilesConnector, arena: Allocator, rel: []const u8, d_in: doc.Document) Allocator.Error!doc.Document {
         var d = d_in;
@@ -728,6 +790,67 @@ pub const FilesConnector = struct {
         } };
     }
 };
+
+/// Whether `path` ends in one of `list` (split by spaces, commas or `;`, with or without the dot); an empty list
+/// takes everything.
+fn ofExtensions(list: []const u8, path: []const u8) bool {
+    var it = std.mem.tokenizeAny(u8, list, " ,;");
+    var any = false;
+    const dot = std.mem.lastIndexOfScalar(u8, path, '.');
+    while (it.next()) |raw| {
+        any = true;
+        const want = std.mem.trimStart(u8, raw, "*.");
+        if (dot) |i| if (std.ascii.eqlIgnoreCase(path[i + 1 ..], want)) return true;
+    }
+    return !any;
+}
+
+test "extensions limit what is read" {
+    try std.testing.expect(ofExtensions("", "a/b.txt"));
+    try std.testing.expect(ofExtensions("epub", "a/B.EPUB"));
+    try std.testing.expect(ofExtensions(".epub, *.docx", "x.docx"));
+    try std.testing.expect(!ofExtensions("epub", "notes.txt"));
+    try std.testing.expect(!ofExtensions("epub", "epub"));
+}
+
+/// A longer PDF keyword is a sentence or a shop's list of categories, and makes no tag.
+const max_keyword_tag = 40;
+const max_folder_tag = 40;
+
+/// The folders of `rel` as tags: lower case, without a leading number (`04_Roman_Catholic` is `roman-catholic`),
+/// other marks and spaces as single hyphens.
+fn folderTags(arena: Allocator, rel: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var parts = std.mem.splitScalar(u8, rel, '/');
+    while (parts.next()) |part| {
+        if (parts.peek() == null) break; // the file's own name
+        var name = part;
+        const digits = for (name, 0..) |ch, i| {
+            if (!std.ascii.isDigit(ch)) break i;
+        } else name.len;
+        if (digits > 0 and digits < name.len and std.mem.indexOfScalar(u8, "_ -.", name[digits]) != null) name = name[digits + 1 ..];
+        var tag: std.ArrayList(u8) = .empty;
+        var gap = false;
+        for (name) |ch| {
+            if (std.ascii.isAlphanumeric(ch) or ch >= 0x80) {
+                if (gap and tag.items.len > 0) try tag.append(arena, '-');
+                gap = false;
+                try tag.append(arena, std.ascii.toLower(ch));
+            } else gap = true;
+        }
+        if (tag.items.len > 1 and tag.items.len <= max_folder_tag) try out.append(arena, tag.items);
+    }
+    return out.items;
+}
+
+test "folders become tags" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const got = try folderTags(ar.allocator(), "04_Roman_Catholic/Admirality & Maritime/1909 Acts/x/book.md");
+    try std.testing.expectEqual(@as(usize, 3), got.len);
+    for (got, [_][]const u8{ "roman-catholic", "admirality-maritime", "acts" }) |g, want| try std.testing.expectEqualStrings(want, g);
+    try std.testing.expectEqual(@as(usize, 0), (try folderTags(ar.allocator(), "book.md")).len);
+}
 
 const pdf_timeout_seconds = 60;
 pub const max_pdf_workers = 32;
@@ -1275,7 +1398,7 @@ pub fn parsePdfInfo(arena: Allocator, out: []const u8, text: []const u8) Allocat
 }
 
 /// Paths (relative, '/'-separated) of every eligible file under `dir`.
-const Wanted = struct { pdf: bool, media: bool, office: bool, html: bool, code: bool = false, images: bool = false, exclude: []const u8 = "" };
+const Wanted = struct { pdf: bool, media: bool, office: bool, html: bool, code: bool = false, images: bool = false, exclude: []const u8 = "", only: []const u8 = "" };
 
 /// Whether `name` is one of the `;`-separated names to leave out; a name beginning `*` matches by its ending.
 fn excluded(rules: []const u8, name: []const u8) bool {
@@ -1354,7 +1477,7 @@ fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.A
                     (want.office and (officetext.kindOf(entry.path) != null or ebooks.kindOf(entry.path) != null)) or
                     (want.code and codeLanguage(entry.path) != null) or (want.images and imageFormat(entry.path) != null) or
                     (want.html and (hasExtension(entry.path, ".html") or hasExtension(entry.path, ".htm")));
-                if (wanted) {
+                if (wanted and ofExtensions(want.only, entry.path)) {
                     try list.append(arena, try arena.dupe(u8, entry.path));
                 } else if (media and avmeta.isSidecar(entry.path)) {
                     // Not a document of its own: its text goes with the media file it sits next to.

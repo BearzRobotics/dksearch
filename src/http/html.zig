@@ -146,6 +146,8 @@ pub const Form = struct {
     related: []const []const u8 = &.{},
     /// Show the gallery through the thumbnail cache (`/thumb`) instead of the originals.
     gallery_thumbs: bool = false,
+    /// Per result, whether a small picture of it can be shown beside it.
+    hit_thumbs: []const bool = &.{},
     login: LoginNote = .none,
     language: []const u8 = "",
     /// The sources ticked in the Source list: names, or `kind:NAME` for every source of a kind. Empty means
@@ -1163,7 +1165,7 @@ pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page
             try w.writeAll("\"");
         }
         try w.writeAll(">\n");
-        for (page.hits) |h| try writeHit(w, h, f.translate_url);
+        for (page.hits, 0..) |h, i| try writeHit(w, h, f.translate_url, i < f.hit_thumbs.len and f.hit_thumbs[i]);
         try w.writeAll("</ol>\n");
     }
 
@@ -1306,8 +1308,15 @@ fn writeInterpretation(w: *Writer, f: Form, page: dk.search.Page, offset: u32) W
     _ = offset;
 }
 
-fn writeHit(w: *Writer, h: dk.search.Hit, translate: ?[]const u8) Writer.Error!void {
+fn writeHit(w: *Writer, h: dk.search.Hit, translate: ?[]const u8, thumb: bool) Writer.Error!void {
     try w.writeAll("<li>");
+    if (thumb) {
+        try w.writeAll("<a class=\"hit-thumb\" tabindex=\"-1\" aria-hidden=\"true\" href=\"");
+        try writeViewHref(w, h);
+        try w.writeAll("\"><img loading=\"lazy\" decoding=\"async\" alt=\"\" src=\"");
+        try writeViewHref(w, h);
+        try w.writeAll("/thumb\"></a>");
+    }
     const label = h.title orelse h.url orelse "(untitled)";
     if (h.url) |u| if (h.remote_view == null and std.mem.startsWith(u8, u, "zim://")) {
         // An article of a ZIM file: it opens from the file (see handler.zimPage).

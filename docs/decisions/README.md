@@ -122,3 +122,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0103 | Attached files, chat modes per account, and a profile |
 | 0104 | Marking from accounts and chat, and picking passages by title |
 | 0105 | Preferred sources, where a passage came from, and tags in chat |
+| 0106 | Tags from folders, and the PDF's own details for converted books |
+| 0107 | An override for robots.txt |

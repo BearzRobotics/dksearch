@@ -480,6 +480,8 @@ Kind `files` indexes `.txt` and `.md` files (and `.pdf` files with `pdf_text`; e
 | max_pdf_bytes | Integer | 536870912 | Largest PDF file accepted, 1-8589934592 (8 GiB); larger ones are skipped. The file is read by **pdftotext** itself, so this is not memory held by dksearch, only a bound on what one file may cost. |
 | pdf_timeout_seconds | Integer | 120 | How long **pdftotext** may take on one PDF, 1-3600. A file that takes longer is refused. Raise it for very large books. |
 | serve_originals | Boolean | false | Let the document viewer offer the original file of each document from this source, so the browser can open it. See below. |
+| folder_tags | Boolean | false | Tag each document with every folder it is in: lower case, without a leading number, spaces and marks as hyphens (`04_Roman_Catholic` is `tag:roman-catholic`). |
+| extensions | String | (all) | Read only files whose names end this way (split by spaces, commas or `;`, as in `epub docx`). It narrows what the other options take; it adds nothing: `pdf` still needs `pdf_text`. |
 
 
 PDFs with `pdf_text = true`: each PDF is read by `pdftotext -layout` and the text is indexed with the page breaks kept as blank lines. A PDF with no text layer (a scan) is skipped and counted as `no_text`; damaged or encrypted ones are refused.
@@ -524,7 +526,7 @@ An unsaved conversation is held in memory, its last 30 exchanges, until the serv
 
 **Where a passage came from.** Each source of an answer, and each checked sentence of a fuller one, has a badge: *My documents* (a files source or an attached file), *ZIM*, *Web* (a crawl) or *Other*. Pointing at it names the source.
 
-**Tags in chat.** The model is shown the tags the index holds (the 40 most used) and may narrow a question to one, when the question plainly asks for that kind of document ("what did the church fathers say about…"). The answer then says so, and if nothing with the tag fits, it is answered without it. Tags are searched in the index only, so a narrowed question leaves ZIM files out.
+**Tags in chat.** The model is shown the tags the index holds (the 60 most used) and may narrow a question to one, when the question plainly asks for that kind of document ("what did the church fathers say about…"). The answer then says so, and if nothing with the tag fits, it is answered without it. Tags are searched in the index only, so a narrowed question leaves ZIM files out.
 
 **Weighing sources.** Pages that only list a forum's questions are not used for answers. Passages from question-and-answer sites are labelled as forum posts, and the model is told that a book, official text or reference work counts for more.
 
@@ -550,7 +552,7 @@ PASSAGE RANKING. Passages are found by the question's words. With `[embeddings]`
 
 SOURCES OF AN ANSWER. The button at the top right, or *Check the sources* under an answer, opens the panel. In an answer each number such as [1] opens a panel at the side with the passage it names, its page, and, when the PDF is at hand, a picture of that page and a link that opens the PDF there.
 
-The PDF is the document itself, or for `name.md` the `name.pdf` in the same folders under `pdf_dir` (a `files` option; without it, beside the Markdown). It needs `serve_originals = true`, and the page pictures need the `pdftoppm` program (poppler-utils).
+With `pdf_dir` set, an import also gives Markdown the author, keywords (as tags, those of 40 characters or fewer, up to ten) and subject of its PDF, read with **pdfinfo**; Markdown from a converter keeps none of them itself. The PDF is the document itself, or for `name.md` the `name.pdf` in the same folders under `pdf_dir` (a `files` option; without it, beside the Markdown). It needs `serve_originals = true`, and the page pictures need the `pdftoppm` program (poppler-utils).
 
 `exclude` (a `files` option) leaves files and folders out by name, separated by semicolons, a name starting with `*` matching by its ending: `exclude = "_catalog; *.part"`. Hidden files and folders are always left out.
 
@@ -758,7 +760,7 @@ path = "/data/legal-data/uscode"
 
 Kind `crawl` fetches the web pages listed in a file and indexes each as one document. It is the only connector that uses the network, and it does nothing unless a source of this kind is configured and imported.
 
-It is built to be polite: it reads `robots.txt` (RFC 9309) before any page of a host and never requests a page the file disallows; it keeps at least `delay_ms` between requests to one host, one request at a time (a larger `Crawl-delay` in `robots.txt`, up to 60 seconds, is honored); it sends exactly the user agent you configure; it follows redirects only within the same site (a leading `www.` is ignored), checking `robots.txt` again for each step, at most 5; and every request has a deadline and a size cap.
+It is built to be polite: it reads `robots.txt` (RFC 9309) before any page of a host and, unless the source sets `ignore_robots`, never requests a page the file disallows; it keeps at least `delay_ms` between requests to one host, one request at a time (a larger `Crawl-delay` in `robots.txt`, up to 60 seconds, is honored); it sends exactly the user agent you configure; it follows redirects only within the same site (a leading `www.` is ignored), checking `robots.txt` again for each step, at most 5; and every request has a deadline and a size cap.
 
 Addresses found on pages are tidied before they are followed: the fragment, a default port, repeated slashes, session parameters (`jsessionid`, `PHPSESSID`) and tracking parameters (`utm_*`, `fbclid`, `gclid`, ...) are removed and the remaining query parameters are put in order, so one page has one address.
 
@@ -847,6 +849,7 @@ By default it never leaves the site of the URL it started from (see `follow_exte
 | max_pages | Integer | 1000 | Most pages requested in one run (`robots.txt` not counted), 1-1000000. When it is reached the run ends normally; raise it to crawl more. The same pages are reached first next time, so this bounds a run, it does not resume a large crawl. |
 | max_pages_per_host | Integer | none | Most requests one site gets in a run, 1-1000000; the rest of its pages are skipped for the run. A site is asked by one worker at a time, so one site with tens of thousands of pages (a documentation index, a wiki) can otherwise hold every worker for days while the rest of the crawl waits. Leave unset for no limit. Like `max_pages`, the same pages come first next time. |
 | follow_external | Boolean | false | Also follow links, and redirects, to other sites, within `max_depth` and `max_pages`. Each new site gets its own `robots.txt` check and its own delay. Links to private or local addresses (localhost, names with no dot or ending in `.local`, `.internal` or `.lan`, IPv6 literals, and IPv4 addresses in private, loopback, link-local and reserved ranges) are still refused unless `allow_private_addresses` is true; this stops a public page from steering the crawler at your own network. A name that resolves to a private address is detected too: every address a host's name resolves to is checked (IPv4 and IPv6, including IPv4 mapped into IPv6), once per host, before the first request to it, for sites reached by links or redirects (not for seeds you list yourself, or links within a seed's own site). The request itself resolves the name again, so a name whose answers change between the check and the request (DNS rebinding) is not stopped: for a crawler on a network with sensitive services, also firewall it. |
+| ignore_robots | Boolean | false | Fetch pages that `robots.txt` disallows, and pages of a site whose `robots.txt` cannot be read. It covers every site this source reaches, including those found with `follow_external`. The file is still read: its `Crawl-delay` and (with `robots_sitemaps`) its sitemaps apply, as do `delay_ms`, the backoff after refusals, block lists and `noindex`/`nofollow` on pages. Sites may block your crawler for this, and their terms may forbid it. |
 | allow_private_addresses | Boolean | false | Let `follow_external` reach private and local addresses too. Seeds you list yourself are always fetched. |
 | max_hosts | Integer | 100 | Most different sites (scheme, host and port) one run contacts, 1-100000; pages of further sites are skipped. |
 | max_page_bytes | Integer | 2097152 | Largest response body accepted (after decompression), 1-33554432. Larger pages are skipped. |
@@ -1177,7 +1180,7 @@ SQLite's own excerpt function is slow on a word that occurs thousands of times i
 
 **Downloading ZIM files.** The Download button of the ZIM files page queues the file and keeps you on the same list; the page shows the one downloading with a progress bar (speed and time left), the ones waiting (each can be removed) and the free space. Downloads wait behind a running import or download and start by themselves; the room is checked when a file is queued and again when its turn comes.
 
-**Thumbnail cache (opt-in).** With `[images] thumbnails = true`, the gallery (the Images button) keeps a small JPEG copy of each picture it shows, made the first time the picture is shown, and serves that instead of the original: pages load fast, and large wallpapers are not sent to every browser.
+**Thumbnail cache (opt-in).** With `[images] thumbnails = true`, the gallery (the Images button) keeps a small JPEG copy of each picture it shows (and shows beside each search result its picture, or for a book the cover of an e-book or the first page of its PDF, from sources with `serve_originals`), made the first time the picture is shown, and serves that instead of the original: pages load fast, and large wallpapers are not sent to every browser.
 
 Only the small copy is kept; for pictures of the web (`index_images`, `[images] remote`) the original is fetched, shrunk and dropped.
 

@@ -4112,6 +4112,7 @@ fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8,
         if (msg) |m| try w.print("<p class=\"notice ok\" role=\"status\">{s}</p>\n", .{m});
     }
     const editable = app.canEditSources() and csrf != null;
+    if (editable) try w.writeAll("<p><a class=\"btn\" href=\"/sources/new\">Add a source</a></p>\n");
     if (snap.sources.len == 0) {
         try w.writeAll("<p>No sources are configured. dksearch works without them; a source tells it what to index.</p>\n");
     } else {
@@ -4153,7 +4154,7 @@ fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8,
         try w.writeAll("</tbody></table></div>\n");
     }
     if (editable) {
-        try w.writeAll("<p><a class=\"btn\" href=\"/sources/new\">Add a source</a></p><p class=\"muted\">Changes are written to the configuration file (the previous version is kept as <code>.bak</code>) and take effect at once. Deleting a source only removes it from the file; its documents stay until you remove them under Maintenance.</p>\n");
+        try w.writeAll("<p class=\"muted\">Changes are written to the configuration file (the previous version is kept as <code>.bak</code>) and take effect at once. Deleting a source only removes it from the file; its documents stay until you remove them under Maintenance.</p>\n");
     } else if (app.opts.jobs == null) {
         try w.writeAll("<p class=\"muted\">Editing sources from here is turned off (<code>admin.actions</code> is false). Edit the configuration file and restart, or see <code>dksearch help config</code>.</p>\n");
     } else if (app.opts.config_path == null) {
@@ -4227,7 +4228,7 @@ const kind_infos = [_]KindInfo{
     .{
         .kind = "crawl",
         .title = "A list of web pages (crawler)",
-        .blurb = "Fetches the web pages you list in a text file, one address per line, and can follow links on the same site. Polite by default: it obeys robots.txt and waits between requests.",
+        .blurb = "Fetches the web pages you list in a text file, one address per line, and can follow links on the same site. Polite by default: it obeys robots.txt (a source can be set to ignore it) and waits between requests.",
         .needs = "A seeds file (one URL per line) and who you are (user agent).",
         .template = "seeds_file = \"/etc/dksearch/seeds.txt\"   # one URL per line (change this)\nuser_agent = \"mysearch/1.0 (+https://example.org/about)\"   # who you are, so site owners can reach you\nmax_depth = 1       # 0 = only the listed pages; 1 = also pages they link to on the same site\nmax_pages = 500\n",
     },

@@ -2653,13 +2653,51 @@ fn wopiPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, 
 }
 
 /// The original file of a document, for the browser to show or download.
+/// Whether `/doc/ID/thumb` has something to show for this result: a picture, or the cover of a book.
+fn hasThumbnail(arena: Allocator, services: Services, h: dk.search.Hit) error{OutOfMemory}!bool {
+    if (services.thumbs == null or h.node != null) return false;
+    const o = services.originals orelse return false;
+    const url = h.url orelse return false;
+    if (!o.serves(h.connector, url)) return false;
+    if (h.kind) |k| if (std.mem.eql(u8, k, "image")) return true;
+    if (dk.ebooks.kindOf(url) != null) return true;
+    return try o.pdfPath(arena, h.connector, url) != null;
+}
+
+/// The cover of a book as a small JPEG: an e-book's own cover picture, or the first page of a document's PDF.
+fn coverThumbnail(arena: Allocator, services: Services, cache: *dk.thumbcache.Cache, id: dk.document.Id, hit: dk.search.Hit) error{OutOfMemory}!Response {
+    const gone = try htmlError(arena, .not_found, "Not found", "No cover here.");
+    const o = services.originals orelse return gone;
+    const url = hit.url orelse return gone;
+    if (!o.serves(hit.connector, url)) return gone;
+    if (cache.get(arena, id)) |bytes| return thumbnailResponse(arena, bytes);
+    const original: []const u8 = if (dk.ebooks.kindOf(url) != null) blk: {
+        const served = o.read(arena, hit.connector, url) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gone;
+        var book = dk.ebooks.lib.Publication.open(arena, served.bytes, .{}, null) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gone;
+        defer book.deinit();
+        if (book.cover) |n| if (try reader.picture(arena, &book, n)) |cover| break :blk try arena.dupe(u8, cover.bytes);
+        // Many scanned books name no cover: the first picture inside stands for it.
+        var r: u32 = 0;
+        while (r < @min(book.resources.len, 200)) : (r += 1) {
+            if (try reader.picture(arena, &book, r)) |first| break :blk try arena.dupe(u8, first.bytes);
+        }
+        return gone;
+    } else blk: {
+        const path = try o.pdfPath(arena, hit.connector, url) orelse return gone;
+        break :blk o.pdfPage(arena, path, 1) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gone;
+    };
+    const small = cache.make(arena, original) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else gone;
+    cache.put(arena, id, small);
+    return thumbnailResponse(arena, small);
+}
+
 /// `/doc/ID/thumb`: a small JPEG of the picture, from the cache when it is there, else made now from the original (a
 /// file this server may serve, or a web picture fetched through the relay) and kept. Anything that cannot be shrunk (a
 /// picture format that is not read here, too large, too many at once) sends the browser to the original instead, so a
 /// picture is never missing from the gallery. The thumbnail is cached by the browser too.
 fn thumbnail(arena: Allocator, services: Services, id: dk.document.Id, hit: dk.search.Hit) error{OutOfMemory}!Response {
     const cache = services.thumbs orelse return htmlError(arena, .not_found, "Not found", "Thumbnails are not turned on here.");
-    if (!(if (hit.kind) |k| std.mem.eql(u8, k, "image") else false)) return htmlError(arena, .not_found, "Not found", "No picture here.");
+    if (!(if (hit.kind) |k| std.mem.eql(u8, k, "image") else false)) return coverThumbnail(arena, services, cache, id, hit);
     const hex = std.fmt.bytesToHex(id, .lower);
     const is_file = if (hit.url) |u| std.mem.startsWith(u8, u, "file://") else false;
     const original_route = try std.fmt.allocPrint(arena, "/doc/{s}/{s}", .{ &hex, if (is_file) "file" else "image" });
@@ -3567,6 +3605,10 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         }
         form.gallery_ok = ok;
         form.gallery_thumbs = services.thumbs != null;
+    } else if (services.thumbs != null) {
+        const has = try arena.alloc(bool, shown.hits.len);
+        for (shown.hits, has) |h, *o| o.* = try hasThumbnail(arena, services, h);
+        form.hit_thumbs = has;
     }
     form.semantic_offered = services.embed != null;
     form.semantic_checked = semantic_note != null;
@@ -3730,7 +3772,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
             asking.notes = p.notes;
         };
         asking.attached = attached.items;
-        if (!services.throttled) if (searcher.tags(arena, 40)) |tags| {
+        if (!services.throttled) if (searcher.tags(arena, 60)) |tags| {
             asking.answer_tag = try svc.chooseTag(arena, question, tags);
         } else |_| {};
         if (asking.answer_tag) |tag| notes = try std.fmt.allocPrint(arena, "{s}Narrowed to tag:{s}. ", .{ notes, tag });
