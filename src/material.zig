@@ -29,6 +29,7 @@ pub const known = [_]Known{
     .{ .slug = "theology", .label = "Theologian's work" },
     .{ .slug = "primary", .label = "Primary source" },
     .{ .slug = "commentary", .label = "Commentary" },
+    .{ .slug = "editorial", .label = "Introduction or editor's note" },
     .{ .slug = "reference", .label = "Reference work" },
     .{ .slug = "textbook", .label = "Textbook" },
     .{ .slug = "history", .label = "History" },

@@ -213,6 +213,7 @@ pub const Services = struct {
     live: ?LiveOut = null,
     /// A fuller answer was asked for (`full=1`).
     full: bool = false,
+    draw: bool = false,
 };
 
 /// A count for each minute, shared by all anonymous callers (behind a proxy their addresses are not to be had).
@@ -1075,7 +1076,14 @@ fn retrieveChunks(arena: Allocator, searcher: dk.search.Searcher, services: Serv
         query.writeEncoded(w, a) catch return error.OutOfMemory;
     }
     if (court) |c| w.print("&court={s}", .{c}) catch return error.OutOfMemory;
-    for (services.answer_sources) |s| {
+    var from = services.answer_sources;
+    // With nothing picked, every source but those the administrator left out.
+    if (from.len == 0) if (services.answers) |svc| if (svc.leave_out.len > 0) {
+        var kept: std.ArrayList([]const u8) = .empty;
+        for (try sourceChoices(arena, services)) |c| if (!svc.leftOut(c.name)) try kept.append(arena, c.name);
+        from = kept.items;
+    };
+    for (from) |s| {
         w.writeAll("&source=") catch return error.OutOfMemory;
         query.writeEncoded(w, s) catch return error.OutOfMemory;
     }
@@ -1364,7 +1372,7 @@ fn choosingSources(arena: Allocator, services: Services, params: query.Params) e
 
 /// Whether an answer may draw on this source.
 fn chosen(services: Services, source: []const u8) bool {
-    const only = services.answer_only orelse return true;
+    const only = services.answer_only orelse return if (services.answers) |svc| !svc.leftOut(source) else true;
     for (only) |name| if (std.mem.eql(u8, name, source)) return true;
     return false;
 }
@@ -1517,7 +1525,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         live.status(try std.fmt.allocPrint(arena, "Reading {d} passages and writing…", .{list.items.len}));
         sink = .{ .ctx = &live, .write = LiveWords.take };
     }
-    const text = svc.answerTo(arena, q, list.items, sink, services.full) catch |e| return switch (e) {
+    const text = svc.answerTo(arena, q, list.items, sink, services.full, services.draw) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
         error.ModelUnavailable => .unavailable,
@@ -1580,6 +1588,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     var asking = try choosingSources(arena, services, params);
     if (services.user) |u| if (!u.chat) return apiError(arena, .forbidden, "forbidden", "your account may not use the chat");
     asking.full = params.get("full") != null and mayFuller(services);
+    asking.draw = params.get("draw") != null;
     const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
     switch (outcome) {
         .off => return apiError(arena, .not_found, "answers_off", "answers are not turned on on this server ([answers])"),
@@ -3497,7 +3506,8 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const from = try std.mem.join(arena, "\n", chat.picker.picked);
     chat.may_fuller = mayFuller(services);
     const full = params.get("full") != null and chat.may_fuller;
-    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    const draw = full and params.get("draw") != null;
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
     // An account's limits are checked before the model is asked anything.
     var full_up: ?[]const u8 = null;
     if (services.user) |u| if (store) |st| {
@@ -3516,6 +3526,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         const question = if (asked.len <= 500 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
         var asking = try choosingSources(arena, services, params);
         asking.full = full;
+        asking.draw = draw;
         const why: ?[]const u8 = switch (try answerFor(arena, searcher, asking, question)) {
             .ok => |ok| blk: {
                 const sources = try arena.alloc(dk.answer.Cited, ok.passages.len);
@@ -3524,7 +3535,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);

@@ -2002,7 +2002,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     var answer_service: dk.answer.Service = undefined;
     if (cfg.answers.enabled) {
         ollama_client = dk.ollama.Client.init(gpa, io, if (cfg.ollama) |o| o.url else dk.ollama.default_url) catch return exit_io;
-        answer_service = .{ .client = ollama_client.?, .model = cfg.answers.model, .passages = cfg.answers.passages, .max_chars = cfg.answers.max_chars, .timeout_s = cfg.answers.timeout_s, .max_per_minute = cfg.answers.max_per_minute, .io = io, .translate_to = if (cfg.answers.translate) cfg.answers.translate_language else null };
+        answer_service = .{ .client = ollama_client.?, .model = cfg.answers.model, .passages = cfg.answers.passages, .max_chars = cfg.answers.max_chars, .timeout_s = cfg.answers.timeout_s, .max_per_minute = cfg.answers.max_per_minute, .io = io, .translate_to = if (cfg.answers.translate) cfg.answers.translate_language else null, .leave_out = cfg.answers.leave_out };
     }
     defer if (ollama_client) |c| c.deinit();
     var source_stats = dk.sourcestats.Cache.init(gpa, io);
@@ -2273,6 +2273,16 @@ fn backupCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8, dest_dir:
         };
         out(io, "{s} -> {s}\n", .{ pair[0], pair[1] });
     }
+    // The meaning vectors take days to make again, so they go too when there are any.
+    const vec = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{cfg.data_dir}, 0) catch return exit_io;
+    const vec_to = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{dest_dir}, 0) catch return exit_io;
+    if (Io.Dir.cwd().access(io, vec, .{})) |_| {
+        dk.maintenance.backupFile(vec, vec_to, true) catch |e| {
+            err(io, "backup of {s} failed: {t}. Remove any partial file in {s} before retrying", .{ vec, e, dest_dir });
+            return exit_io;
+        };
+        out(io, "{s} -> {s}\n", .{ vec, vec_to });
+    } else |_| {}
     out(io, "backup complete and verified. index.db is not backed up: `dksearch rebuild` recreates it\n", .{});
     return exit_ok;
 }
@@ -2375,6 +2385,14 @@ fn restoreCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8, backup_d
         const lock = lockWriters(io, cfg.data_dir, "restore") orelse return exit_io;
         defer lock.release(io);
         // content.db first, state.db last: a data directory with a state.db is complete.
+        const vec_from = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{backup_dir}, 0) catch return exit_io;
+        const vec_dest = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{cfg.data_dir}, 0) catch return exit_io;
+        if (Io.Dir.cwd().access(io, vec_from, .{})) |_| {
+            // Vectors already there are kept: they are only ever added to.
+            dk.maintenance.restoreFile(io, vec_from, vec_dest, true) catch |e| if (e != error.DestinationExists) {
+                err(io, "restoring the vectors failed: {t}; the rest of the backup is restored without them", .{e});
+            };
+        } else |_| {}
         const pairs = [_][2][:0]const u8{ .{ from.content, dest.content }, .{ from.state, dest.state } };
         for (pairs) |pair| {
             dk.maintenance.restoreFile(io, pair[0], pair[1], true) catch |e| {

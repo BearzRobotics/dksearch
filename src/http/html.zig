@@ -254,7 +254,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try w.writeAll("</p>");
         }
         try w.writeAll(if (t.full) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
-        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i);
+        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, null);
         if (t.full) try w.writeAll("</div>");
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
         try w.writeAll("</div>");
@@ -281,6 +281,8 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     // Kept ticked for the follow-ups of a fuller answer.
     const full = c.turns.len > 0 and c.turns[c.turns.len - 1].full;
     if (c.may_fuller) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"full\" value=\"1\"{s}> Fuller answer</label>", .{if (full) " checked" else ""});
+    const draw = c.turns.len > 0 and c.turns[c.turns.len - 1].draw;
+    if (c.may_fuller) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.
     if (c.picker.sources.len > 1 or c.picker.collections.len > 0 or c.picker.picked.len > 0) {
         if (c.picker.picked.len == 0) try w.writeAll("<details class=\"answer-sources\"><summary>Answer from: all sources</summary>") else try w.print("<details class=\"answer-sources\"><summary>Answer from: {d} chosen</summary>", .{c.picker.picked.len});
@@ -361,7 +363,19 @@ fn writeCited(w: *Writer, text: []const u8, sources: usize, turn: usize) Writer.
 const max_answer_sources = 50;
 
 /// The answer sentence by sentence, each tinted by the source it names.
-fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
+/// Where a fuller answer's sentences are: in what comes from the documents, or in what the model adds of its own.
+const Part = enum { documents, model };
+
+/// Whether `sentence` is the line that opens one of the two parts of a fuller answer.
+fn partHeading(sentence: []const u8) ?Part {
+    const s = std.mem.trim(u8, sentence, " \t\r\n#*_");
+    if (std.ascii.startsWithIgnoreCase(s, "From your documents")) return .documents;
+    if (std.ascii.startsWithIgnoreCase(s, "From the model's general knowledge")) return .model;
+    return null;
+}
+
+/// `badges` marks each sentence of a fuller answer with what stands behind it.
+fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Writer.Error!void {
     var buf: [64 * 1024]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buf);
     var texts: [max_answer_sources][]const u8 = undefined;
@@ -376,12 +390,22 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
     var at: usize = 0;
     for (list) |c| {
         try writeCited(w, a.answer[at..c.start], a.sources.len, turn);
+        if (badges) |part| if (partHeading(a.answer[c.start..c.end])) |now| {
+            part.* = now;
+            try w.writeAll(if (now == .documents) "<strong class=\"part\">From your documents</strong>" else "<strong class=\"part\">From the model's general knowledge</strong> <span class=\"badge model\">Model knowledge: not from your documents</span>");
+            at = c.end;
+            continue;
+        };
         try w.writeAll("<span class=\"claim");
         if (c.cites.len > 0) try w.print(" c{d}", .{(c.cites[0] - 1) % 6});
         if (!c.supported) try w.writeAll(if (c.cites.len > 0) " weak\" title=\"The passage it cites does not clearly say this: check it" else " weak\" title=\"No source is named for this");
         try w.writeAll("\">");
         try writeCited(w, a.answer[c.start..c.end], a.sources.len, turn);
         try w.writeAll("</span>");
+        // Not for the model's own part, which the badge at its head speaks for, unless it cites something there.
+        if (badges) |part| if (part.* == .documents or c.cites.len > 0) {
+            try w.writeAll(if (c.cites.len == 0) " <span class=\"badge none\">No source</span>" else if (c.supported) " <span class=\"badge ok\" title=\"Its words are in the passage it cites. Read it to be sure.\">&#10003; In source</span>" else " <span class=\"badge check\" title=\"The passage it cites does not clearly say this\">? Check source</span>");
+        };
         if (c.caution) |why| {
             try w.writeAll(" <strong class=\"caution\">&#9888; ");
             try writeEscaped(w, why);
@@ -398,20 +422,23 @@ const max_svg = 64 * 1024;
 /// A fuller answer: its words as `writeClaims` shows them, and what is between lines of three backticks as a diagram.
 fn writeFullAnswer(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
     var rest = a.answer;
+    var part: Part = .documents;
     while (std.mem.indexOf(u8, rest, "```")) |open| {
         var words = a;
         words.answer = rest[0..open];
-        try writeClaims(w, words, turn);
+        try writeClaims(w, words, turn, &part);
         const after = rest[open + 3 ..];
         const line = std.mem.indexOfScalar(u8, after, '\n') orelse after.len;
         const body = after[@min(line + 1, after.len)..];
         const close = std.mem.indexOf(u8, body, "```") orelse body.len;
-        try writeDiagram(w, std.mem.trimEnd(u8, body[0..close], " \r\n"));
+        const block = std.mem.trimEnd(u8, body[0..close], " \r\n");
+        // A picture nobody asked for is left out.
+        if (a.draw or std.mem.indexOf(u8, block, "<svg") == null) try writeDiagram(w, block);
         rest = body[@min(close + 3, body.len)..];
     }
     var words = a;
     words.answer = rest;
-    try writeClaims(w, words, turn);
+    try writeClaims(w, words, turn, &part);
 }
 
 /// SVG is shown only as a picture, where it can neither run script nor load anything; other text in a fixed-width font.
@@ -438,10 +465,20 @@ fn writeDiagram(w: *Writer, text: []const u8) Writer.Error!void {
     try w.writeAll("</pre>");
 }
 
+test "a fuller answer says what stands behind each sentence" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeFullAnswer(&aw.writer, .{ .question = "q", .full = true, .sources = &.{.{ .n = 1, .title = "t", .href = "h", .source = "s", .heading = "", .text = "The ravens of the god are named Huginn and Muninn." }}, .answer = "From your documents.\nThe ravens are named Huginn and Muninn [1]. Nobody can say why.\nFrom the model's general knowledge (not from your documents).\nRavens are clever birds." }, 1);
+    const out = aw.written();
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "badge ok"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "badge none"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "badge model"));
+}
+
 test "a diagram in a fuller answer: SVG as a picture, other text as written, nothing as markup" {
     var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
-    try writeFullAnswer(&aw.writer, .{ .question = "q", .full = true, .answer = "Before.\n```svg\n<svg viewBox=\"0 0 1 1\"><script>x()</script></svg>\n```\n```\n<b> --> c\n```\nAfter." }, 1);
+    try writeFullAnswer(&aw.writer, .{ .question = "q", .full = true, .draw = true, .answer = "Before.\n```svg\n<svg viewBox=\"0 0 1 1\"><script>x()</script></svg>\n```\n```\n<b> --> c\n```\nAfter." }, 1);
     const out = aw.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "src=\"data:image/svg+xml;base64,") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "<script") == null);

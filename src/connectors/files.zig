@@ -19,6 +19,9 @@
 //!   language        optional: language tag stored on every document, e.g. "en"
 
 const std = @import("std");
+const works = @import("../works.zig");
+const catalog = @import("../catalog.zig");
+const material = @import("../material.zig");
 const retrieve = @import("../retrieve.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -70,7 +73,7 @@ fn captionOf(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u
     }
     return out.items;
 }
-const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude" };
+const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude", "split_by_outline", "catalog", "file_names" };
 
 /// Checks a source's options without touching the filesystem.
 pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!void {
@@ -127,7 +130,13 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             return error.WrongType;
         },
     };
-    inline for (.{ "serve_originals", "pdf_text", "media", "office", "html", "code", "images", "markdown_images" }) |bool_key| {
+    inline for (.{ "split_by_outline", "catalog" }) |text_key| {
+        if (source.option(text_key)) |v| if (v != .string) {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}]." ++ text_key, .{source.name}) catch text_key, "expected string", .{});
+            return error.WrongType;
+        };
+    }
+    inline for (.{ "file_names", "serve_originals", "pdf_text", "media", "office", "html", "code", "images", "markdown_images" }) |bool_key| {
         if (source.option(bool_key)) |v| switch (v) {
             .boolean => {},
             else => {
@@ -217,6 +226,14 @@ pub const FilesConnector = struct {
     images: bool,
     /// Names of files and folders to leave out, separated by `;` (`exclude`).
     exclude: []const u8 = "",
+    /// Folders, separated by `;` (`.` for all), whose PDFs are anthologies: each work named in the bookmarks becomes
+    /// a document of its own (`split_by_outline`, works.zig).
+    split: []const u8 = "",
+    /// The owner's own labels for files and folders (`catalog`, catalog.zig), read when the source is opened.
+    catalog_path: []const u8 = "",
+    catalog_text: []const u8 = "",
+    /// Read title, year and author from names such as `Title (1882) Author.pdf`.
+    file_names: bool = false,
     /// Pictures embedded in Markdown files are indexed as pictures of their own.
     markdown_images: bool = true,
     /// Pictures with a shorter side than this (icons, rules, scanning specks) are not.
@@ -240,7 +257,14 @@ pub const FilesConnector = struct {
         const language = if (source.optionString("language")) |l| try gpa.dupe(u8, l) else null;
         errdefer if (language) |l| gpa.free(l);
         const exclude = try gpa.dupe(u8, source.optionString("exclude") orelse "");
+        errdefer gpa.free(exclude);
+        const split_folders = try gpa.dupe(u8, source.optionString("split_by_outline") orelse "");
+        errdefer gpa.free(split_folders);
+        const catalog_path = try gpa.dupe(u8, source.optionString("catalog") orelse "");
         return .{
+            .split = split_folders,
+            .catalog_path = catalog_path,
+            .file_names = source.optionBool("file_names") orelse false,
             .gpa = gpa,
             .io = io,
             .name = name,
@@ -263,6 +287,8 @@ pub const FilesConnector = struct {
     }
 
     pub fn deinit(self: *FilesConnector) void {
+        self.gpa.free(self.split);
+        self.gpa.free(self.catalog_path);
         self.gpa.free(self.name);
         self.gpa.free(self.exclude);
         self.gpa.free(self.root);
@@ -286,6 +312,16 @@ pub const FilesConnector = struct {
         // An empty root is what an unmounted drive looks like: pruning then would remove every document.
         if (emptyDir(self.io, self.root)) return .unknown;
         if (std.mem.indexOf(u8, source_id, picture_separator)) |at| return self.pictureExists(source_id[0..at], source_id[at + picture_separator.len ..]);
+        if (std.mem.lastIndexOf(u8, source_id, work_separator)) |at| if (hasExtension(source_id[0..at], ".pdf")) {
+            if (!self.isSplit(source_id[0..at])) return .gone;
+            const file = std.fmt.allocPrint(self.gpa, "{s}/{s}", .{ self.root, source_id[0..at] }) catch return .unknown;
+            defer self.gpa.free(file);
+            _ = Io.Dir.cwd().statFile(self.io, file, .{ .follow_symlinks = false }) catch |e| return switch (e) {
+                error.FileNotFound, error.NotDir => .gone,
+                else => .unknown,
+            };
+            return .present;
+        };
         const path = std.fmt.allocPrint(self.gpa, "{s}/{s}", .{ self.root, source_id }) catch return .unknown;
         defer self.gpa.free(path);
         const st = Io.Dir.cwd().statFile(self.io, path, .{ .follow_symlinks = false }) catch |e| switch (e) {
@@ -408,6 +444,12 @@ pub const FilesConnector = struct {
         }
 
         const base_abs = Io.Dir.cwd().realPathFileAlloc(io, self.root, arena) catch return error.InvalidSource;
+        self.catalog_text = "";
+        if (self.catalog_path.len > 0) self.catalog_text = Io.Dir.cwd().readFileAlloc(io, self.catalog_path, arena, .limited(4 * 1024 * 1024)) catch {
+            // Importing without the owner's labels would replace them, so nothing is imported.
+            std.debug.print("files source \"{s}\": the catalog file \"{s}\" cannot be read\n", .{ self.name, self.catalog_path });
+            return error.SourceFailed;
+        };
         self.sidecars = .empty;
         var sidecar_paths: std.ArrayList([]const u8) = .empty;
         const paths = collect(arena, io, dir, .{ .pdf = self.pdf_text, .media = self.media, .office = self.office, .html = self.html, .code = self.code, .images = self.images, .exclude = self.exclude }, &sidecar_paths) catch |e| switch (e) {
@@ -442,7 +484,17 @@ pub const FilesConnector = struct {
                 .skip => {},
                 .no_text => control.rejectAt(.no_text, rel),
                 .refused => control.rejectAt(.unreadable, rel),
-                .document => |d| {
+                .works => |list| for (list) |w| {
+                    const d = self.labelled(file_arena, rel, w) catch return error.OutOfMemory;
+                    sink.submit(d) catch |e| switch (e) {
+                        error.Rejected => {},
+                        error.Stopped => return self.stopped(done),
+                        error.OutOfMemory => return error.OutOfMemory,
+                    };
+                    _ = control.submitted.fetchAdd(1, .monotonic);
+                },
+                .document => |plain_document| {
+                    const d = self.labelled(file_arena, rel, plain_document) catch return error.OutOfMemory;
                     sink.submit(d) catch |e| switch (e) {
                         error.Rejected => {}, // the pipeline counts and reports it
                         error.Stopped => return self.stopped(done),
@@ -554,8 +606,60 @@ pub const FilesConnector = struct {
         /// A PDF with no text layer (a scan): counted and reported as "no_text".
         no_text,
         document: doc.Document,
+        /// The works of an anthology.
+        works: []const doc.Document,
         out_of_memory,
     };
+
+    fn isSplit(self: *const FilesConnector, rel: []const u8) bool {
+        var it = std.mem.splitScalar(u8, self.split, ';');
+        while (it.next()) |raw| {
+            const folder = std.mem.trim(u8, raw, " /");
+            if (std.mem.eql(u8, folder, ".")) return true;
+            if (folder.len > 0 and rel.len > folder.len and std.mem.startsWith(u8, rel, folder) and rel[folder.len] == '/') return true;
+        }
+        return false;
+    }
+
+    /// `d` with what the file's name and the owner's catalog say about it. The catalog has the last word.
+    fn labelled(self: *FilesConnector, arena: Allocator, rel: []const u8, d_in: doc.Document) Allocator.Error!doc.Document {
+        var d = d_in;
+        if (self.file_names) if (catalog.fromFileName(rel)) |n| {
+            // Not for a work inside an anthology: the name is the volume's.
+            if (std.mem.eql(u8, d.source_id, rel)) {
+                d.title = n.title;
+                d.author = n.author;
+                d.published_at = yearStart(n.year);
+            }
+        };
+        if (self.catalog_text.len == 0 and !self.file_names) return d;
+        const l = try catalog.lookup(arena, self.catalog_text, d.source_id);
+        if (l.title) |v| d.title = v;
+        if (l.author) |v| d.author = v;
+        if (l.language) |v| d.language = v;
+        if (l.year) |v| d.published_at = yearStart(v);
+        var extras: std.ArrayList(doc.Extra) = .empty;
+        for (d.extra) |e| {
+            const replaced = std.mem.eql(u8, e.key, "tag") and ((l.role != null and std.mem.startsWith(u8, e.value, "role-")) or (l.material != null and std.mem.startsWith(u8, e.value, material.prefix)));
+            if (!replaced) try extras.append(arena, e);
+        }
+        if (l.tradition) |v| try extras.append(arena, .{ .key = "tag", .value = try std.fmt.allocPrint(arena, "tradition-{s}", .{v}) });
+        if (l.role) |v| try extras.append(arena, .{ .key = "tag", .value = try std.fmt.allocPrint(arena, "role-{s}", .{v}) });
+        if (l.material) |v| try extras.append(arena, .{ .key = "tag", .value = try std.fmt.allocPrint(arena, "{s}{s}", .{ material.prefix, v }) });
+        if (l.checked) try extras.append(arena, .{ .key = "tag", .value = "checked" });
+        d.extra = extras.items;
+        // A changed label is a changed document.
+        var h = std.hash.Wyhash.init(0);
+        for ([_]?[]const u8{ d.title, d.author, d.language }) |v| {
+            h.update(v orelse "");
+            h.update("\x00");
+        }
+        for (d.extra) |e| if (std.mem.eql(u8, e.key, "tag")) h.update(e.value);
+        const when: i64 = d.published_at orelse 0;
+        h.update(std.mem.asBytes(&when));
+        d.revision = try std.fmt.allocPrint(arena, "{s}labels-{x}", .{ d.revision orelse "", h.final() });
+        return d;
+    }
 
     fn readOne(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, base_abs: []const u8, rel: []const u8) Read {
         const st = dir.statFile(io, rel, .{ .follow_symlinks = false }) catch return .refused;
@@ -1014,6 +1118,11 @@ fn readPdfImpl(self: *FilesConnector, arena: Allocator, io: Io, st: Io.File.Stat
         stdout = result.stdout;
     }
     defer if (owned_by_page_allocator) std.heap.page_allocator.free(@constCast(stdout));
+    if (self.isSplit(rel)) switch (splitPdf(self, arena, io, st, base_abs, rel, stdout)) {
+        .works => |w| return .{ .works = w },
+        .out_of_memory => return .out_of_memory,
+        else => {}, // no usable bookmarks: the whole book
+    };
     // The text is copied below, so the buffer can be released as soon as this function returns.
     // Page breaks (form feeds) are kept, set off by blank lines, so that a passage can be traced to its page
     // (`/api/v1/retrieve` counts them); anything else that is not text is dropped.
@@ -1058,6 +1167,83 @@ fn readPdfImpl(self: *FilesConnector, arena: Allocator, io: Io, st: Io.File.Stat
         .modified_at = mtime_s,
         .extra = extras.items,
     } };
+}
+
+const work_separator = "#p";
+
+/// The works of an anthology as documents of their own; `.skip` when its bookmarks do not show them.
+fn splitPdf(self: *FilesConnector, arena: Allocator, io: Io, st: Io.File.Stat, base_abs: []const u8, rel: []const u8, stdout: []const u8) FilesConnector.Read {
+    const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ base_abs, rel }) catch return .out_of_memory;
+    const outline = std.process.run(arena, io, .{
+        .argv = &.{ "pdftohtml", "-xml", "-i", "-q", "-f", "1", "-l", "1", "-stdout", path },
+        .stdout_limit = .limited(8 * 1024 * 1024),
+        .stderr_limit = .limited(16 * 1024),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(self.pdf_timeout_s), .clock = .awake } },
+    }) catch |e| return if (e == error.OutOfMemory) .out_of_memory else .skip;
+    // Each page of pdftotext's output ends in a form feed.
+    var starts: std.ArrayList(usize) = .empty;
+    starts.append(arena, 0) catch return .out_of_memory;
+    for (stdout, 0..) |b, i| if (b == 0x0C) starts.append(arena, i + 1) catch return .out_of_memory;
+    const pages: u32 = @intCast(starts.items.len - @intFromBool(starts.items[starts.items.len - 1] == stdout.len));
+    const items = works.parseOutline(arena, outline.stdout) catch return .out_of_memory;
+    const found = (works.split(arena, items, pages) catch return .out_of_memory) orelse return .skip;
+    const volume = volume: {
+        const r = std.process.run(arena, io, .{
+            .argv = &.{ "pdfinfo", "-enc", "UTF-8", path },
+            .stdout_limit = .limited(64 * 1024),
+            .stderr_limit = .limited(16 * 1024),
+            .timeout = .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } },
+        }) catch break :volume titleOf("", rel, false);
+        const info = parsePdfInfo(arena, r.stdout, "") catch break :volume titleOf("", rel, false);
+        break :volume info.title orelse titleOf("", rel, false);
+    };
+    const url = fileUrl(arena, base_abs, rel) catch return .out_of_memory;
+    const mtime_s: i64 = @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s));
+    var out: std.ArrayList(doc.Document) = .empty;
+    for (found) |w| {
+        const from = starts.items[w.first - 1];
+        const to = if (w.last < starts.items.len) starts.items[w.last] else stdout.len;
+        var text: std.ArrayList(u8) = .empty;
+        // The pages before it are kept as empty pages, so that a passage keeps the page number of the PDF.
+        for (1..w.first) |_| text.appendSlice(arena, "\n\x0c") catch return .out_of_memory;
+        var words = false;
+        for (stdout[from..to]) |b| switch (b) {
+            0x0C => text.appendSlice(arena, "\n\n\x0c\n\n") catch return .out_of_memory,
+            0 => {},
+            else => {
+                words = words or !std.ascii.isWhitespace(b);
+                text.append(arena, b) catch return .out_of_memory;
+            },
+        };
+        const body = std.mem.trimEnd(u8, text.items, " \t\r\n\x0c");
+        if (!words or !std.unicode.utf8ValidateSlice(body)) continue;
+        var extras: std.ArrayList(doc.Extra) = .empty;
+        extras.append(arena, .{ .key = "volume", .value = volume }) catch return .out_of_memory;
+        extras.append(arena, .{ .key = "tag", .value = if (w.editorial) "role-secondary" else "role-primary" }) catch return .out_of_memory;
+        // An editor's introduction is not to be taken for what it introduces.
+        if (w.editorial) extras.append(arena, .{ .key = "tag", .value = material.prefix ++ "editorial" }) catch return .out_of_memory;
+        out.append(arena, .{
+            .connector = self.name,
+            .source_id = std.fmt.allocPrint(arena, "{s}{s}{d}", .{ rel, work_separator, w.first }) catch return .out_of_memory,
+            .canonical_url = std.fmt.allocPrint(arena, "{s}#page={d}", .{ url, w.first }) catch return .out_of_memory,
+            .title = std.fmt.allocPrint(arena, "{s} ({s})", .{ w.title, volume }) catch return .out_of_memory,
+            .text = body,
+            .language = self.language,
+            .content_type = "application/pdf",
+            .author = w.author,
+            .modified_at = mtime_s,
+            .extra = extras.items,
+        }) catch return .out_of_memory;
+    }
+    return if (out.items.len > 0) .{ .works = out.items } else .skip;
+}
+
+fn yearStart(year: u16) i64 {
+    var days: i64 = 0;
+    var y: i64 = 1970;
+    while (y < year) : (y += 1) days += std.time.epoch.getDaysInYear(@intCast(y));
+    while (y > year) : (y -= 1) days -= std.time.epoch.getDaysInYear(@intCast(y - 1));
+    return days * std.time.s_per_day;
 }
 
 /// What `pdfinfo` prints (`Title:          Harbour Report`, one field a line) as document properties. Empty values and

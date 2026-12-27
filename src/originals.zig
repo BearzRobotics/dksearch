@@ -167,7 +167,7 @@ pub const Service = struct {
     pub fn pdfPath(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Allocator.Error!?[]const u8 {
         const root = self.rootFor(connector) orelse return null;
         if (!std.mem.startsWith(u8, url, "file://")) return null;
-        const bare = url[0 .. std.mem.indexOf(u8, url, picture_mark) orelse url.len];
+        const bare = url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
         const path = try decodePath(arena, bare["file://".len..]);
         if (path.len == 0 or path[0] != '/') return null;
         const dir = Io.Dir.cwd();
@@ -239,7 +239,8 @@ pub const Service = struct {
     fn open(self: *const Service, arena: Allocator, connector: []const u8, url: []const u8) Error!Found {
         const root = self.rootFor(connector) orelse return error.NotServed;
         if (!std.mem.startsWith(u8, url, "file://")) return error.NotServed;
-        const path = try decodePath(arena, url["file://".len..]);
+        // `#page=N` names a work inside a file.
+        const path = try decodePath(arena, url["file://".len .. std.mem.indexOfScalar(u8, url, '#') orelse url.len]);
         if (path.len == 0 or path[0] != '/') return error.NotServed;
 
         const dir = Io.Dir.cwd();

@@ -369,6 +369,14 @@ dksearch.toml (any name, passed with **--config**)
 *data_dir*/content.db
 : The retained text of imported documents, compressed, with a checksum for each. Also source-of-truth data. Created by **import**. Upgraded the same way as `state.db`.
 
+**Anthologies, and your own labels** (kind `files`). Three options, all off unless set:
+
+- `split_by_outline = "folder; folder"` (`.` for every folder): a PDF under these folders whose bookmarks name its works is indexed as one document per work, with the page numbers of the PDF. A work starts at a bookmark of the first level, at one with its own "Title Page", or under an author's name in capitals. Introductions, prefaces and notes become documents of their own, labelled as an editor's and `role:secondary`; the rest is `role:primary`. A PDF without such bookmarks stays whole. Needs `pdf_text` and the `pdftohtml` program. It does not apply to Markdown made from a PDF.
+- `catalog = "FILE"`: your own labels, one rule a line, `folder or file | key=value; key=value`, with paths as inside the source. Keys: `title`, `author`, `year`, `language`, `tradition`, `role` (`primary` or `secondary`), `material`, and the word `checked`. All matching rules apply and the longer path wins. The next import applies changes. If the file cannot be read, nothing is imported.
+- `file_names = true`: a file named `Title (1882) Author.pdf` gets that title, year and author. The catalog overrides it.
+
+Search with `tradition:catholic`, `role:primary` or `material:council`, and `-role:secondary` to leave editors' matter out.
+
 # CONFIGURATION
 
 Search paths and precedence
@@ -405,7 +413,7 @@ Configuration keys
 | admin.session_idle_minutes | Integer | 30 | A sign-in session ends after this much inactivity, 1-1440. |
 | admin.session_max_hours | Integer | 8 | A sign-in session ends this long after it began, however active, 1-168. |
 | admin.actions | Boolean | false | Let the administration interface start and cancel imports of configured sources, run the maintenance operations check, backup and remove-source (never rebuild or restore, which replace files the server is using), and add, edit, enable, disable and delete sources by rewriting the `[[source]]` tables of the configuration file (the server must have been started with `--config`; the file is validated as a whole first, the previous version is kept as `FILE.bak`, and the change takes effect at once without a restart). Off: the interface is strictly read-only. |
-| admin.backup_dir | String | none | A folder you control where the administration interface may write backups (a new `dksearch-DATE` subfolder per backup, holding `state.db` and `content.db`). Unset: backups from the interface are off (the `backup` command works regardless). The interface never writes anywhere else, and there is no way to give it another path. |
+| admin.backup_dir | String | none | A folder you control where the administration interface may write backups (a new `dksearch-DATE` subfolder per backup, holding `state.db`, `content.db` and, when there are meaning vectors, `vectors.db`). Unset: backups from the interface are off (the `backup` command works regardless). The interface never writes anywhere else, and there is no way to give it another path. |
 | admin.zim_dir | String | none | A folder you control where the administration interface may download ZIM files from the Kiwix library (ZIM files page: search, confirm, download; verified against the library's SHA-256 before it gets its name; interrupted downloads continue). Unset: downloads are off. Needs `admin.actions`. Add the file afterwards as a source of kind `zim`. Before a download the page shows the free space in the folder, and a file that does not fit (its size, less what is already fetched, plus 256 MiB to spare) is refused with the numbers. When the file is verified and the server has a configuration file it can edit, the file is added as a `zim` source named after it (`wikipedia_en_all_maxi_2026-01.zim` becomes `wikipedia-en-all-maxi`, numbered if taken) and applies at once; importing it is still a separate step you start. |
 
 
@@ -491,6 +499,10 @@ Downloads run beside imports and other work. The dashboard's **Background import
 
 An account may be refused the chat or fuller answers, and may be let into the administration pages: for everything (an administrator), for imports and downloads, for safe search, or for the accounts of ordinary users. It signs in there with its name and password; the owner leaves the name empty. Sources, settings, models, access and maintenance are for administrators alone.
 
+Diagrams are drawn only when **With diagrams** is ticked (`draw=1` in the API).
+
+In a fuller answer each sentence from the documents carries a mark: **In source** (its words are in the passage it cites), **Check source** (the passage cited does not clearly say it) or **No source**; the model's own part is marked **Model knowledge**. The marks compare words. They do not judge whether a claim is true, and cannot tell that a source contradicts it.
+
 The administration interface has a **Chat test** page, which shows an answer with the passages the model was given and how long it took, and an **Open the search page** button.
 
 **Fuller answer.** An answer is normally short and says only what the retrieved passages say. Tick **Fuller answer** (or add `full=1` to `/api/v1/answer`) for a longer one: up to 14 passages, at most three from one document, compared and drawn together with their numbers, followed by a part headed *From the model's general knowledge*, which is not from your documents and has nothing to check it against. It takes several times as long. The second part may hold a diagram, as text or as SVG; SVG is shown as a picture, which can run no script. How good a diagram is depends on the model.
@@ -500,6 +512,8 @@ The **ZIM files** page lists each title once with its editions under it (full, t
 An unsaved conversation is held in memory, its last 30 exchanges, until the server restarts. With JavaScript each answer is added to the page where you are, without reloading it.
 
 **Accounts.** To let others use the server, add them on the **Users** page of the administration interface (needs `actions = true` under `[admin]`). For each you choose the sources they may see, how many chats they may save, how many questions one chat may have, and whether safe search applies. They log in with their name at `/login`; their chats are listed beside the conversation, apart from yours and from each other's. On the same page you set the shortest password, and whether people may register themselves at `/register` (with your approval of each, or without) and what a new account may see. Press **Require a login** there, or set `[access] anonymous_collections`, or visitors who are not logged in still see every source. Whoever runs the server can read the saved chats. Over a network, serve the pages over HTTPS.
+
+**Sources the chat leaves alone.** A library may hold things that are good to search and poor to answer from. `leave_out` under `[answers]` (or **Sources to leave out of answers** on the Settings page) names sources, separated by `;`, a `*` at the end matching the rest: `leave_out = "anime-*; xkcd-*"`. Answers draw on them only when the person picks them under **Answer from**. Search is not affected.
 
 **Saved chats.** With `save_chats = true` under `[answers]` (or **Keep my chats** on the Settings page), the signed-in owner's conversations are kept in `chats/` in the data directory and listed under **Past chats**, where each can be renamed or deleted. It keeps up to 200 conversations. Visitors' questions are never saved. The files hold questions, answers and cited passages; **backup** does not copy them.
 

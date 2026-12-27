@@ -792,11 +792,19 @@ test "catechism, Denzinger, church orders and the old canonical collections are 
         try std.testing.expect(try referenceAt(a, text) == null);
 }
 
+fn labelAt(text: []const u8) ?[]const u8 {
+    for ([_][]const u8{ "material", "tradition", "role" }) |name| {
+        if (text.len > name.len and std.mem.startsWith(u8, text, name) and text[name.len] == ':') return name;
+    }
+    return null;
+}
+
 test "material: asks for a kind of writing" {
     var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
     try std.testing.expectEqualStrings("grace tag:material-council -tag:material-papal", try quoteStatutes(a, "grace material:council -material:papal"));
+    try std.testing.expectEqualStrings("grace tag:tradition-catholic tag:role-primary", try quoteStatutes(a, "grace tradition:catholic role:primary"));
 }
 
 test "a rule with a letter is not the rule without it" {
@@ -1344,13 +1352,15 @@ fn quoteStatutes(arena: Allocator, whole: []const u8) Allocator.Error![]const u8
     var in_quotes = false;
     while (i < text.len) : (i += 1) {
         if (text[i] == '"') in_quotes = !in_quotes;
-        if (in_quotes or (i > 0 and text[i - 1] != ' ' and !(text[i - 1] == '-' and std.mem.startsWith(u8, text[i..], "material:")))) continue;
+        if (in_quotes or (i > 0 and text[i - 1] != ' ' and !(text[i - 1] == '-' and labelAt(text[i..]) != null))) continue;
         var len: usize = 0;
-        // `material:council` is the tag that says so.
-        if (std.mem.startsWith(u8, text[i..], "material:")) {
+        // `material:council` is the tag that says so, and `tradition:` and `role:` likewise.
+        if (labelAt(text[i..])) |label| {
             try out.appendSlice(arena, text[copied..i]);
-            try out.appendSlice(arena, "tag:material-");
-            copied = i + "material:".len;
+            try out.appendSlice(arena, "tag:");
+            try out.appendSlice(arena, label);
+            try out.append(arena, '-');
+            copied = i + label.len + 1;
             i = copied - 1;
             continue;
         }

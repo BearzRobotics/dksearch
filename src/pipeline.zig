@@ -122,7 +122,11 @@ pub const Pipeline = struct {
         defer std.heap.page_allocator.free(labelled);
         var tag_buf: [48]u8 = undefined;
         var revision_buf: [256]u8 = undefined;
-        if (material.byFolder(self.options.material_by_folder, d.source_id) orelse self.options.material) |slug| {
+        // An introduction split out of an anthology keeps that label, whatever its folder holds.
+        const editorial = for (d.extra) |e| {
+            if (std.mem.eql(u8, e.key, "tag") and std.mem.eql(u8, e.value, material.prefix ++ "editorial")) break true;
+        } else false;
+        if (if (editorial) null else material.byFolder(self.options.material_by_folder, d.source_id) orelse self.options.material) |slug| {
             const tag = std.fmt.bufPrint(&tag_buf, material.prefix ++ "{s}", .{slug}) catch return error.Rejected;
             labelled = std.heap.page_allocator.alloc(doc.Extra, d.extra.len + 1) catch return error.OutOfMemory;
             labelled[0] = .{ .key = "tag", .value = tag };

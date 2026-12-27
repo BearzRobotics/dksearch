@@ -98,6 +98,13 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
         },
     },
     .{
+        .title = "What the chat reads",
+        .note = "Applies at the next start. Search still covers everything.",
+        .fields = &.{
+            .{ .table = "answers", .key = "leave_out", .label = "Sources to leave out of answers", .type = .text, .placeholder = "anime-*; xkcd-*", .default = "", .help = "Source names separated by ; (a * at the end matches the rest). A person can still pick one of them under Answer from." },
+        },
+    },
+    .{
         .title = "Translation on this server",
         .note = "Translates a document on its page with the answer model, so nothing leaves this machine. Needs answers to be turned on (AI models page). Applies at the next start.",
         .fields = &.{

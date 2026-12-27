@@ -1035,9 +1035,18 @@ pub const Manager = struct {
             self.fail(out, "backing up content.db failed; remove the partial directory before retrying");
             return;
         };
+        if (std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{self.opts.data_dir}, 0)) |vec| {
+            if (Io.Dir.cwd().access(self.io, vec, .{})) |_| {
+                const to = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{dir_path}, 0) catch return self.fail(out, "out of memory");
+                maintenance.backupFile(vec, to, !self.opts.sync_off) catch {
+                    self.fail(out, "backing up vectors.db failed; state.db and content.db are copied");
+                    return;
+                };
+            } else |_| {}
+        } else |_| return self.fail(out, "out of memory");
         control.setProgress(2, 2);
         out.state = .completed;
-        self.summaryPrint(out, "Verified copies of state.db and content.db are in {s}. The index is not copied; `dksearch restore` recreates it.", .{dir_path});
+        self.summaryPrint(out, "Verified copies of state.db, content.db and any meaning vectors are in {s}. The index is not copied; `dksearch restore` recreates it.", .{dir_path});
     }
 
     /// Deletes the ZIM file `file` from the ZIM folder and takes the sources that read it out of the configuration.

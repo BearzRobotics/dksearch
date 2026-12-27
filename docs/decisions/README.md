@@ -118,3 +118,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0099 | A fuller answer, asked for per question |
 | 0100 | Accounts for other people, with their own chats |
 | 0101 | Downloads beside imports, and imports that give way |
+| 0102 | The works inside an anthology, and the owner's own labels |
