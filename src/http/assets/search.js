@@ -256,8 +256,8 @@
   var area = document.querySelector(".ask textarea[name=q]");
   if (!area) return;
   area.addEventListener("input", function () {
-    area.style.height = "auto";
-    area.style.height = area.scrollHeight + 2 + "px"; // the style sheet caps it
+    area.style.height = "";
+    if (area.scrollHeight > area.clientHeight) area.style.height = area.scrollHeight + "px"; // the style sheet caps it
   });
   area.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && area.form.requestSubmit) {
@@ -275,4 +275,84 @@
   var typed = sessionStorage.getItem("dk-typed");
   if (typed) { area.value = typed; sessionStorage.removeItem("dk-typed"); }
   form.addEventListener("submit", function () { sessionStorage.setItem("dk-typed", area.value); });
+  area.dispatchEvent(new Event("input")); // what was brought back may need a taller box
+  // Choosing a file is enough: there is no second button to press.
+  var pick = document.querySelector('.ask input[type="file"]');
+  if (pick && form.requestSubmit) pick.addEventListener("change", function () { if (pick.files.length) form.requestSubmit(); });
+})();
+
+// Speaking a question: record, make it the 16 kHz WAV the model takes, and put the words in the box to be looked over.
+// Browsers give the microphone only to pages from this machine or over HTTPS.
+"use strict";
+(function () {
+  var mic = document.querySelector(".ask .mic"), area = document.querySelector(".ask textarea[name=q]");
+  var Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!mic || !area || !window.MediaRecorder || !Ctx || !window.OfflineAudioContext || !navigator.mediaDevices) return;
+  mic.hidden = false;
+  var recorder = null, timer = 0, usual = area.placeholder;
+  function say(text) { area.placeholder = text || usual; }
+  function wav(samples, rate) {
+    var view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    function text(at, s) { for (var i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i)); }
+    text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVE");
+    text(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, "data"); view.setUint32(40, samples.length * 2, true);
+    for (var i = 0; i < samples.length; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+    return view.buffer;
+  }
+  function send(blob) {
+    say("Writing down what you said\u2026");
+    mic.disabled = true;
+    var ctx = new Ctx();
+    blob.arrayBuffer()
+      .then(function (bytes) { return ctx.decodeAudioData(bytes); })
+      .then(function (sound) {
+        var rate = 16000, off = new OfflineAudioContext(1, Math.ceil(Math.min(sound.duration, 30) * rate), rate);
+        var from = off.createBufferSource();
+        from.buffer = sound;
+        from.connect(off.destination);
+        from.start();
+        return off.startRendering();
+      })
+      .then(function (done) {
+        return fetch("/chat/dictate", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "audio/wav" }, body: wav(done.getChannelData(0), 16000) });
+      })
+      .then(function (r) {
+        return r.text().then(function (words) {
+          if (!r.ok) throw new Error(words);
+          area.value = (area.value ? area.value + " " : "") + words;
+          say();
+          area.dispatchEvent(new Event("input"));
+          area.focus();
+        });
+      })
+      .catch(function (e) { say("Not taken down: " + (e.message || "try again").trim()); })
+      .then(function () { mic.disabled = false; ctx.close(); });
+  }
+  mic.addEventListener("click", function () {
+    if (recorder) { recorder.stop(); return; }
+    mic.disabled = true;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      var parts = [];
+      recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = function (e) { parts.push(e.data); };
+      recorder.onstop = function () {
+        clearTimeout(timer);
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        var blob = new Blob(parts, { type: recorder.mimeType });
+        recorder = null;
+        mic.setAttribute("aria-pressed", "false");
+        send(blob);
+      };
+      recorder.start();
+      timer = setTimeout(function () { if (recorder) recorder.stop(); }, 30000);
+      mic.disabled = false;
+      mic.setAttribute("aria-pressed", "true");
+      say("Listening\u2026 press the microphone again when you are done");
+    }, function () {
+      mic.disabled = false;
+      say("The browser did not allow the microphone.");
+    });
+  });
 })();

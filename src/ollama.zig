@@ -66,7 +66,7 @@ pub const Client = struct {
         self.gpa.destroy(self);
     }
 
-    const Call = struct { method: ?std.http.Method = null, body: ?[]const u8 = null, timeout_s: u32 = 5, max_bytes: usize = 4 * 1024 * 1024 };
+    const Call = struct { method: ?std.http.Method = null, body: ?[]const u8 = null, content_type: []const u8 = "application/json", timeout_s: u32 = 5, max_bytes: usize = 4 * 1024 * 1024 };
 
     fn call(self: *Client, arena: Allocator, path: []const u8, c: Call) Error![]const u8 {
         if (!have_http) return error.NotAvailable;
@@ -77,6 +77,7 @@ pub const Client = struct {
             .accept = "application/json",
             .max_body_bytes = c.max_bytes,
             .body = c.body,
+            .content_type = c.content_type,
             .method = c.method,
         }, .fromSeconds(c.timeout_s)) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
@@ -85,6 +86,16 @@ pub const Client = struct {
         };
         if (resp.status != 200) return error.Refused;
         return resp.body;
+    }
+
+    /// The words spoken in `wav`, for a model that takes sound.
+    pub fn transcribe(self: *Client, arena: Allocator, model: []const u8, wav: []const u8, timeout_s: u32) Error![]const u8 {
+        if (!validModelName(model)) return error.Refused;
+        const boundary = "dksearch-sound-7f3a9c1e5b2d";
+        const body = try std.fmt.allocPrint(arena, "--{0s}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{1s}\r\n--{0s}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"said.wav\"\r\nContent-Type: audio/wav\r\n\r\n{2s}\r\n--{0s}--\r\n", .{ boundary, model, wav });
+        const answer = try self.call(arena, "/v1/audio/transcriptions", .{ .body = body, .content_type = "multipart/form-data; boundary=" ++ boundary, .timeout_s = timeout_s, .max_bytes = 1024 * 1024 });
+        const said = std.json.parseFromSliceLeaky(struct { text: []const u8 }, arena, answer, .{ .ignore_unknown_fields = true }) catch return error.BadAnswer;
+        return std.mem.trim(u8, said.text, " \t\r\n");
     }
 
     /// The server's version, or null if nothing answers at the address.
@@ -336,6 +347,7 @@ test "the client lists models, pulls and removes one, and says when nothing answ
         .{ .path = "/api/pull", .content_type = "application/json", .body = "{\"status\":\"success\"}" },
         .{ .path = "/api/delete", .content_type = "application/json", .body = "" },
         .{ .path = "/api/chat", .content_type = "application/json", .body = "{\"message\":{\"content\":\"The ravens.\"}}" },
+        .{ .path = "/v1/audio/transcriptions", .content_type = "application/json", .body = "{\"text\":\" Who flew? \"}" },
     });
     defer srv.stop();
     var ub: [64]u8 = undefined;
@@ -352,6 +364,7 @@ test "the client lists models, pulls and removes one, and says when nothing answ
     try c.pull(a, "nomic-embed-text", &ctl); // with the cancel watcher
     try c.remove(a, "nomic-embed-text");
     try testing.expectEqualStrings("The ravens.", try c.chat(a, "m1", "be brief", "who flew?", 5));
+    try testing.expectEqualStrings("Who flew?", try c.transcribe(a, "m1", "RIFF....WAVE", 5));
     try testing.expectError(error.Refused, c.pull(a, "bad name; rm", null));
     const gone = try Client.init(testing.allocator, testing.io, "http://127.0.0.1:1");
     defer gone.deinit();

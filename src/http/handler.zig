@@ -71,7 +71,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, settings_page, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -82,6 +82,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
     if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
     if (std.mem.eql(u8, path, "/chat/file")) return .chat_file;
+    if (std.mem.eql(u8, path, "/chat/dictate")) return .chat_dictate;
     if (std.mem.eql(u8, path, "/settings")) return .settings_page;
     if (std.mem.eql(u8, path, "/cite")) return .cite;
     if (std.mem.eql(u8, path, "/citations")) return .citations_page;
@@ -550,7 +551,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .chat_attach or r == .chat_keep or r == .settings_page) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -658,6 +659,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .chat_attach => try chatAttach(arena, services, method, caller),
         .chat_keep => try chatKeep(arena, services, method, caller),
         .chat_file => try chatFile(arena, services, t.params),
+        .chat_dictate => try chatDictate(arena, services, method, caller),
         .settings_page => try settingsPage(arena, services, method, t.params, caller),
         .cite => try followCitation(arena, searcher, services, t.params),
         .sources_page => try sourcesPage(arena, searcher, services),
@@ -3554,6 +3556,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const draw = full and if (prefs) |p| p.diagrams else params.get("draw") != null;
     const files_dir = try filesDir(arena, services);
     chat.may_upload = files_dir != null;
+    chat.may_dictate = mayDictate(services);
     chat.may_keep = chat.may_upload and mayKeep(services);
     const files_list = params.get("files") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].files else "";
     var names: std.ArrayList(html.Attached) = .empty;
@@ -3751,6 +3754,30 @@ fn filesDir(arena: Allocator, services: Services) error{OutOfMemory}!?[]const u8
 fn mayKeep(services: Services) bool {
     if (services.library_folder.len == 0) return false;
     return if (services.user) |u| u.admin else services.is_owner;
+}
+
+/// Speaking a question costs the model's time and more bytes than a question does: for those signed in only.
+fn mayDictate(services: Services) bool {
+    return services.user != null or services.is_owner;
+}
+
+/// Half a minute of 16 kHz, 16-bit mono sound and its header.
+const max_recording_bytes = 30 * 16000 * 2 + 1024;
+
+/// `/chat/dictate`: the words spoken in a WAV recording (POST, the file as the body). The recording is not kept.
+fn chatDictate(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
+    if (method != .POST) return plain(.method_not_allowed, "use POST\n");
+    if (try chatRefused(arena, services)) |r| return r;
+    if (!mayDictate(services)) return plain(.forbidden, "log in to dictate\n");
+    const wav = caller.body;
+    if (wav.len < 44 or !std.mem.startsWith(u8, wav, "RIFF") or !std.mem.eql(u8, wav[8..12], "WAVE")) return plain(.bad_request, "not a WAV recording\n");
+    if (wav.len > max_recording_bytes) return plain(.payload_too_large, "the recording is too long\n");
+    const words = services.answers.?.transcribe(arena, wav) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Busy => plain(.service_unavailable, "the model is busy; try again in a minute\n"),
+        else => plain(.service_unavailable, "the model could not take down the recording\n"),
+    };
+    return .{ .status = .ok, .content_type = "text/plain; charset=utf-8", .body = words, .headers = headersWith(arena, &.{no_store}) };
 }
 
 /// Back to the chat `talk` with these files.
@@ -6723,4 +6750,9 @@ test "settings, answer modes and attached files are each account's own, within w
     try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/chat/attach", null, upload).status);
     const keep = try std.fmt.allocPrint(a, "id={s}", .{ref});
     try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .POST, "/chat/keep", null, .{ .cookie = cookies[0], .body = keep }).status);
+
+    // Dictating is for those signed in, and only a recording is taken.
+    try testing.expect(std.mem.indexOf(u8, chat, "class=\"mic\"") != null);
+    try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .cookie = cookies[0], .body = "hello" }).status);
+    try testing.expect(handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .body = "RIFF" }).status != .ok);
 }

@@ -815,6 +815,15 @@ pub const Service = struct {
         return reply;
     }
 
+    /// What was said in a recording. Counts against the same per-minute limit as a question.
+    pub fn transcribe(self: *Service, arena: Allocator, wav: []const u8) Error![]const u8 {
+        if (!self.allow()) return error.Busy;
+        return self.client.transcribe(arena, self.model, wav, self.timeout_s) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.ModelUnavailable,
+        };
+    }
+
     fn allow(self: *Service) bool {
         const now_s = Io.Clock.real.now(self.io).toSeconds();
         const window = @divFloor(now_s, 60);

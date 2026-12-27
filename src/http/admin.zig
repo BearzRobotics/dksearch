@@ -1959,20 +1959,21 @@ pub const App = struct {
             break;
         };
         try w.writeAll("<details class=\"picker\"><summary>");
-        if (u.allSources()) try w.writeAll("Every source") else if (picked == 0) try w.writeAll("No sources: choose") else try w.print("{d} of {d} sources", .{ picked, configured.len });
-        try w.print("</summary><div class=\"picker-list\"><label><input type=\"radio\" name=\"all\" value=\"1\"{s}> Every source, also ones added later</label><label><input type=\"radio\" name=\"all\" value=\"0\"{s}> Only those ticked below</label><hr>", .{ if (u.allSources()) " checked" else "", if (u.allSources()) "" else " checked" });
+        if (u.allSources()) try w.writeAll("All sources") else if (picked == 0) try w.writeAll("No sources: choose") else try w.print("{d} of {d} sources", .{ picked, configured.len });
+        // All of them, or a choice: the list to choose from shows only for the second.
+        try w.print("</summary><div class=\"picker-list\"><label><span>All sources, also ones added later</span><input type=\"radio\" name=\"all\" value=\"1\"{s}></label><label><span>Select sources</span><input type=\"radio\" name=\"all\" value=\"0\"{s}></label><div class=\"picker-some\">", .{ if (u.allSources()) " checked" else "", if (u.allSources()) "" else " checked" });
         for (configured) |s| {
             var has = false;
             for (u.sources) |name| if (std.mem.eql(u8, name, s.name)) {
                 has = true;
             };
-            try w.writeAll("<label><input type=\"checkbox\" name=\"source\" value=\"");
+            try w.writeAll("<label><span>");
             try html.writeEscaped(w, s.name);
-            try w.print("\"{s}> ", .{if (has) " checked" else ""});
+            try w.writeAll("</span><input type=\"checkbox\" name=\"source\" value=\"");
             try html.writeEscaped(w, s.name);
-            try w.writeAll("</label>");
+            try w.print("\"{s}></label>", .{if (has) " checked" else ""});
         }
-        try w.writeAll("</div></details>");
+        try w.writeAll("</div></div></details>");
     }
 
     /// Whether the form chose every source.

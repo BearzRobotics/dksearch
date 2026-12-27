@@ -219,6 +219,8 @@ pub const Attached = struct { ref: []const u8, name: []const u8 };
 
 pub const Chat = struct {
     may_upload: bool = false,
+    /// May speak a question instead of typing it.
+    may_dictate: bool = false,
     /// Which answer modes may be chosen, in the order of `dk.answer.Depth`, and the one chosen.
     modes: [4]bool = .{ true, true, true, false },
     mode: dk.answer.Depth = .strict,
@@ -299,14 +301,21 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         try writeEscaped(w, talk);
         try w.writeAll("\">");
     }
-    try w.writeAll("<textarea name=\"q\" rows=\"3\" required minlength=\"3\" maxlength=\"1000\" placeholder=\"Ask a question (Enter sends, Shift+Enter starts a new line)\" aria-label=\"Ask a question\" enterkeyhint=\"send\"></textarea><button type=\"submit\">Send</button>");
-    // These belong to the upload form above, not to the question.
-    if (c.may_upload) try w.writeAll("<span class=\"attach-pick\"><input type=\"file\" name=\"file\" form=\"attach\" accept=\".txt,.md,.svg,.png,.jpg,.jpeg\" required aria-label=\"File to attach\"> <button type=\"submit\" form=\"attach\">Attach</button></span>");
-    try w.writeAll("<label class=\"full-choice\">Answer <select name=\"mode\">");
-    for ([_][2][]const u8{ .{ "strict", "Strict: what the passages say" }, .{ "balanced", "Balanced: compared and connected, sources only" }, .{ "full", "Fuller: sources, then the model's own knowledge" }, .{ "general", "General chat: helped by your sources when they apply" } }, 0..) |m, n| {
-        if (c.modes[n]) try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ m[0], if (@backingInt(c.mode) == n) " selected" else "", m[1] });
+    // The question bar: a file to attach, the question, how to answer it, and send.
+    try w.writeAll("<div class=\"askbar\">");
+    // The file box belongs to the upload form above, not to the question.
+    if (c.may_upload) try w.writeAll("<label class=\"attach-pick\" title=\"Attach a text, Markdown, SVG, PNG or JPEG file\"><span aria-hidden=\"true\">+</span><input type=\"file\" name=\"file\" form=\"attach\" accept=\".txt,.md,.svg,.png,.jpg,.jpeg\" aria-label=\"Attach a file\"></label>");
+    try w.writeAll("<textarea name=\"q\" rows=\"1\" required minlength=\"3\" maxlength=\"1000\" placeholder=\"Ask a question\" title=\"Enter sends, Shift+Enter starts a new line\" aria-label=\"Ask a question\" enterkeyhint=\"send\"></textarea>");
+    try w.writeAll("<select name=\"mode\" aria-label=\"How to answer\">");
+    for ([_][3][]const u8{ .{ "strict", "Strict", "What the passages say" }, .{ "balanced", "Balanced", "Compared and connected, sources only" }, .{ "full", "Fuller", "Sources, then the model's own knowledge" }, .{ "general", "General chat", "Helped by your sources when they apply" } }, 0..) |m, n| {
+        if (c.modes[n]) try w.print("<option value=\"{s}\"{s} title=\"{s}\">{s}</option>", .{ m[0], if (@backingInt(c.mode) == n) " selected" else "", m[2], m[1] });
     }
-    try w.writeAll("</select></label>");
+    try w.writeAll("</select>");
+    // Hidden until the script finds that this browser can record.
+    if (c.may_dictate) try w.writeAll("<button type=\"button\" class=\"mic\" hidden aria-pressed=\"false\" aria-label=\"Speak your question\" title=\"Speak your question (30 seconds at most)\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"12\" rx=\"3\"/><path d=\"M5 11a7 7 0 0 0 14 0M12 18v3\"/></svg></button>");
+    try w.writeAll("<button type=\"submit\" class=\"send\" aria-label=\"Send\" title=\"Send\">&#8593;</button></div>");
+    // Without the script, choosing a file does not send it by itself.
+    if (c.may_upload) try w.writeAll("<noscript><button type=\"submit\" form=\"attach\">Attach the chosen file</button></noscript>");
     const draw = c.turns.len > 0 and c.turns[c.turns.len - 1].draw;
     if (c.modes[2] and !c.has_settings) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.

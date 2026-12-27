@@ -24,3 +24,7 @@ kinds of answer each account may have, and to let the assistant keep a person's 
 - A file attached and never asked about stays until the account is removed.
 - The model does not learn by itself in the background.
 - A larger request body is accepted on the public listener at `/chat/attach` alone, and only with a cookie.
+
+## Added later: the question bar and dictation
+
+The question bar is one rounded line (attach, question, mode, microphone, send) that grows as it fills and then scrolls. Dictation goes to the local model's transcription endpoint rather than the browser's speech recognition, which in several browsers sends the sound to an outside service.

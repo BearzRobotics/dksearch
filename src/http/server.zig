@@ -44,7 +44,7 @@ pub const Limits = struct {
     /// every body without reading it; the admin interface allows a few KiB
     /// for its login form. Chunked bodies are never accepted.
     max_body_bytes: u32 = 0,
-    /// Largest body of the chat's file upload, taken only with a cookie; the handler decides whose it is. Zero: none.
+    /// Largest body of the chat's file upload or recording, taken only with a cookie; the handler decides whose it is. Zero: none.
     upload_max_bytes: u32 = 0,
     /// On a graceful stop, how long requests already being handled may take.
     shutdown_grace_ms: u32 = 5_000,
@@ -390,7 +390,7 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
         // listener allows are refused unread; the public listener allows none.
         const clen = req.head.content_length orelse 0;
         var most = lim.max_body_bytes;
-        if (lim.upload_max_bytes > most and req.head.method == .POST and std.mem.eql(u8, req.head.target, "/chat/attach")) {
+        if (lim.upload_max_bytes > most and req.head.method == .POST and (std.mem.eql(u8, req.head.target, "/chat/attach") or std.mem.eql(u8, req.head.target, "/chat/dictate"))) {
             var sent = req.iterateHeaders();
             while (sent.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
                 most = lim.upload_max_bytes;
