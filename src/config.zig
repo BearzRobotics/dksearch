@@ -384,6 +384,8 @@ pub const Answers = struct {
     save_chats: bool = false,
     /// Sources answers leave alone unless picked.
     leave_out: []const u8 = "",
+    /// Have the model weed out passages that are not about the question.
+    check_passages: bool = false,
 };
 
 /// Domain lists (`[filters]`): domains never shown and domains ranked lower, from the entries and the files named.
@@ -767,7 +769,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
         cfg.ollama = .{ .url = try baseAddress(a, src, "ollama.url", try reqStr(src, "ollama", t, "url", diag), diag) };
     }
     if (try subTable(src, root, "answers", diag)) |t| {
-        try checkKeys(src, "answers", t, &[_][]const u8{ "enabled", "model", "passages", "max_chars", "timeout_seconds", "max_per_minute", "translate", "translate_language", "save_chats", "leave_out" }, diag);
+        try checkKeys(src, "answers", t, &[_][]const u8{ "enabled", "model", "passages", "max_chars", "timeout_seconds", "max_per_minute", "translate", "translate_language", "save_chats", "leave_out", "check_passages" }, diag);
         if (try optBool(src, "answers", t, "enabled", diag)) |b| cfg.answers.enabled = b;
         if (try str(src, "answers", t, "model", diag)) |m| {
             if (!ollama_mod.validModelName(m)) {
@@ -778,6 +780,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
         }
         if (try optBool(src, "answers", t, "translate", diag)) |b| cfg.answers.translate = b;
         if (try optBool(src, "answers", t, "save_chats", diag)) |b| cfg.answers.save_chats = b;
+        if (try optBool(src, "answers", t, "check_passages", diag)) |b| cfg.answers.check_passages = b;
         if (try str(src, "answers", t, "leave_out", diag)) |v| cfg.answers.leave_out = try a.dupe(u8, v);
         if (try str(src, "answers", t, "translate_language", diag)) |v| {
             // It goes into the model's instructions: a language's name and nothing else.

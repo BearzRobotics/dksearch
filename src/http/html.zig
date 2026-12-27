@@ -253,9 +253,11 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try writeEscaped(w, t.question);
             try w.writeAll("</p>");
         }
-        try w.writeAll(if (t.full) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
-        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, null);
-        if (t.full) try w.writeAll("</div>");
+        const deep = t.full or t.balanced;
+        try w.writeAll(if (deep) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
+        var part: Part = .documents;
+        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced) &part else null);
+        if (deep) try w.writeAll("</div>");
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
         try w.writeAll("</div>");
         try writeFacts(w, t, i, last);
@@ -280,7 +282,10 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     try w.writeAll("<input type=\"text\" name=\"q\" required minlength=\"3\" maxlength=\"500\" autocomplete=\"off\" placeholder=\"Ask a question\" aria-label=\"Ask a question\"><button type=\"submit\">Send</button>");
     // Kept ticked for the follow-ups of a fuller answer.
     const full = c.turns.len > 0 and c.turns[c.turns.len - 1].full;
-    if (c.may_fuller) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"full\" value=\"1\"{s}> Fuller answer</label>", .{if (full) " checked" else ""});
+    const balanced = c.turns.len > 0 and c.turns[c.turns.len - 1].balanced;
+    try w.print("<label class=\"full-choice\">Answer <select name=\"mode\"><option value=\"strict\">Strict: what the passages say</option><option value=\"balanced\"{s}>Balanced: compared and connected, sources only</option>", .{if (balanced) " selected" else ""});
+    if (c.may_fuller) try w.print("<option value=\"full\"{s}>Fuller: sources, then the model's own knowledge</option>", .{if (full) " selected" else ""});
+    try w.writeAll("</select></label>");
     const draw = c.turns.len > 0 and c.turns[c.turns.len - 1].draw;
     if (c.may_fuller) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.
