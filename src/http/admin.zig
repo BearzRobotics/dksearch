@@ -142,6 +142,9 @@ fn mayUse(u: dk.accounts.User, area: Area) bool {
 /// one thread from start to end.
 threadlocal var page_user: ?dk.accounts.User = null;
 
+/// The account the Users page shows (`?user=NAME`, or the one just saved); empty for the form that adds one.
+threadlocal var users_shown: []const u8 = "";
+
 const Auth = union(enum) {
     none,
     token,
@@ -355,6 +358,7 @@ pub const App = struct {
             else => null,
         };
         page_user = null;
+        users_shown = "";
         if (auth == .session and auth.session.user_len > 0) {
             // Read again for every request, so that taking a right away works at once.
             const u = (try self.sessionUser(arena, auth.session)) orelse return redirect(arena, "/login", null);
@@ -383,7 +387,10 @@ pub const App = struct {
             .action_blocklists => self.blocklistsAction(arena, req, auth),
             .action_restart => self.restartAction(arena, req, auth),
             .action_owner_password => self.ownerPasswordAction(arena, req, auth),
-            .users_page => self.pageUsers(arena, csrf, null, .ok),
+            .users_page => users: {
+                users_shown = t.params.get("user") orelse "";
+                break :users self.pageUsers(arena, csrf, null, .ok);
+            },
             .action_user_save => self.userSaveAction(arena, req, auth),
             .action_user_remove => self.userRemoveAction(arena, req, auth),
             .action_user_login => self.userLoginAction(arena, req, auth),
@@ -1852,6 +1859,39 @@ pub const App = struct {
         const token = if (self.opts.jobs != null) csrf else null;
         if (token == null) try w.writeAll("<p class=\"muted\">Sign in with the password, with <code>actions = true</code> under <code>[admin]</code>, to change accounts here.</p>");
 
+        const configured = self.sources();
+        const full = if (page_user) |u| u.admin else true;
+        const shown: ?dk.accounts.User = data.find(users_shown);
+        try w.writeAll("<section class=\"card\"><h2>Users</h2><nav class=\"userlist\" aria-label=\"Users\">");
+        for (data.users) |u| {
+            try w.writeAll("<a href=\"/users?user=");
+            try html.writeEscaped(w, u.name);
+            try w.writeAll(if (shown != null and std.mem.eql(u8, shown.?.name, u.name)) "\" aria-current=\"page\">" else "\">");
+            try html.writeEscaped(w, u.name);
+            if (u.pending) try w.writeAll(" <small>waiting</small>") else if (!u.enabled) try w.writeAll(" <small>disabled</small>");
+            try w.writeAll("</a>");
+        }
+        if (token != null) try w.print("<a class=\"add\" href=\"/users\"{s}>+ Add a user</a>", .{if (shown == null) " aria-current=\"page\"" else ""});
+        try w.writeAll("</nav>");
+        if (shown) |u| {
+            try w.writeAll("<h3>");
+            try html.writeEscaped(w, u.name);
+            try w.writeAll("</h3>");
+            if (u.pending) try w.writeAll("<p class=\"notice\">Waiting for your approval: tick May log in and Save.</p>");
+        }
+        if (token) |t| {
+            if (shown) |u| {
+                if (full or !u.manages()) {
+                    try userFields(w, t, configured, u, false, data.settings.min_password);
+                    try userForm(w, "/actions/user-remove", t, "inline");
+                    try w.writeAll("<input type=\"hidden\" name=\"name\" value=\"");
+                    try html.writeEscaped(w, u.name);
+                    try w.writeAll("\"><label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete this account and its saved chats</label> <button type=\"submit\" class=\"btn secondary\">Delete</button></form>");
+                } else try w.writeAll("<p class=\"muted\">Only an administrator can change this account.</p>");
+            } else try userFields(w, t, configured, .{ .name = "", .hash = "" }, true, data.settings.min_password);
+        }
+        try w.writeAll("</section>");
+
         try w.writeAll("<section class=\"card\"><h2>Visitors</h2><p>");
         try w.writeAll(if (data.require_login) "Nothing can be seen without logging in." else "Visitors who are not logged in can see what <code>[access]</code> allows them (by default, every source). The source choices below limit only people who are logged in.");
         try w.writeAll("</p>");
@@ -1861,9 +1901,7 @@ pub const App = struct {
         };
         try w.writeAll("</section>");
 
-        const configured = self.sources();
         const set = data.settings;
-        const full = if (page_user) |u| u.admin else true;
         if (token) |t| if (full) {
             try w.writeAll("<section class=\"card\"><h2>Passwords and registration</h2>");
             try userForm(w, "/actions/user-settings", t, "stack");
@@ -1874,26 +1912,6 @@ pub const App = struct {
             try sourceBoxes(w, configured, .{ .name = "", .hash = "", .sources = set.new_sources });
             try w.print("</fieldset><label>Its saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one of its chats at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label><button type=\"submit\" class=\"btn\">Save these settings</button></form></section>", .{ set.new_max_chats, set.new_max_turns });
         };
-        for (data.users) |u| {
-            try w.writeAll("<section class=\"card\"><h2>");
-            try html.writeEscaped(w, u.name);
-            if (u.pending) try w.writeAll(" <span class=\"muted\">(waiting for your approval: tick May log in and Save)</span>") else if (!u.enabled) try w.writeAll(" <span class=\"muted\">(disabled)</span>");
-            try w.writeAll("</h2>");
-            if (token) |t| if (full or !u.manages()) {
-                try userFields(w, t, configured, u, false, set.min_password);
-                try userForm(w, "/actions/user-remove", t, "inline");
-                try w.writeAll("<input type=\"hidden\" name=\"name\" value=\"");
-                try html.writeEscaped(w, u.name);
-                try w.writeAll("\"><label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete this account and its saved chats</label> <button type=\"submit\" class=\"btn secondary\">Delete</button></form>");
-            };
-            if (!full and u.manages()) try w.writeAll("<p class=\"muted\">Only an administrator can change this account.</p>");
-            try w.writeAll("</section>");
-        }
-        if (token) |t| {
-            try w.writeAll("<section class=\"card\"><h2>Add a user</h2>");
-            try userFields(w, t, configured, .{ .name = "", .hash = "" }, true, set.min_password);
-            try w.writeAll("</section>");
-        }
     }
 
     fn userForm(w: *Io.Writer, action: []const u8, csrf: []const u8, class: []const u8) !void {
@@ -1924,8 +1942,16 @@ pub const App = struct {
         try w.print("<label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Safe search does not apply</label><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ if (u.adult) " checked" else "", if (u.enabled) " checked" else "", if (new) "Add" else "Save" });
     }
 
+    /// The sources as one line that opens: every source, or those ticked.
     fn sourceBoxes(w: *Io.Writer, configured: []const dk.config.Source, u: dk.accounts.User) !void {
-        try w.print("<label><input type=\"checkbox\" name=\"all\" value=\"1\"{s}> Every source, also ones added later</label>", .{if (u.allSources()) " checked" else ""});
+        var picked: usize = 0;
+        for (configured) |s| for (u.sources) |name| if (std.mem.eql(u8, name, s.name)) {
+            picked += 1;
+            break;
+        };
+        try w.writeAll("<details class=\"picker\"><summary>");
+        if (u.allSources()) try w.writeAll("Every source") else if (picked == 0) try w.writeAll("No sources: choose") else try w.print("{d} of {d} sources", .{ picked, configured.len });
+        try w.print("</summary><div class=\"picker-list\"><label><input type=\"radio\" name=\"all\" value=\"1\"{s}> Every source, also ones added later</label><label><input type=\"radio\" name=\"all\" value=\"0\"{s}> Only those ticked below</label><hr>", .{ if (u.allSources()) " checked" else "", if (u.allSources()) "" else " checked" });
         for (configured) |s| {
             var has = false;
             for (u.sources) |name| if (std.mem.eql(u8, name, s.name)) {
@@ -1937,6 +1963,12 @@ pub const App = struct {
             try html.writeEscaped(w, s.name);
             try w.writeAll("</label>");
         }
+        try w.writeAll("</div></details>");
+    }
+
+    /// Whether the form chose every source.
+    fn wantsAll(params: query.Params) bool {
+        return std.mem.eql(u8, params.get("all") orelse "", "1");
     }
 
     fn userSaveAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
@@ -1964,7 +1996,7 @@ pub const App = struct {
         const giver: ?dk.accounts.User = if (page_user) |u| (if (u.admin) null else u) else null;
         if (giver) |me| {
             if ((try store.load(arena)).find(name)) |old| if (old.manages()) return self.pageUsers(arena, csrf, "Only an administrator can change that account.", .forbidden);
-            var within = (params.get("all") == null or me.allSources()) and (params.get("adult") == null or me.adult);
+            var within = (!wantsAll(params) or me.allSources()) and (params.get("adult") == null or me.adult);
             if (!me.allSources()) for (wanted) |want| {
                 for (me.sources) |mine| {
                     if (std.mem.eql(u8, mine, want)) break;
@@ -1982,7 +2014,7 @@ pub const App = struct {
             .name = name,
             .hash = "",
             .enabled = params.get("enabled") != null,
-            .sources = if (params.get("all") != null) &.{dk.accounts.all_sources} else wanted,
+            .sources = if (wantsAll(params)) &.{dk.accounts.all_sources} else wanted,
             .adult = params.get("adult") != null,
             .max_chats = max_chats,
             .max_turns = max_turns,
@@ -1993,6 +2025,7 @@ pub const App = struct {
             error.TooMany => self.pageUsers(arena, csrf, "There are as many accounts as there may be.", .conflict),
             error.Io, error.NoSuchUser, error.Taken, error.Closed, error.Throttled => self.pageUsers(arena, csrf, "The accounts file could not be written.", .internal_server_error),
         };
+        users_shown = name;
         return self.pageUsers(arena, csrf, "Saved. It applies at once.", .ok);
     }
 
@@ -2034,7 +2067,7 @@ pub const App = struct {
         store.setSettings(arena, .{
             .min_password = least,
             .registration = registration,
-            .new_sources = if (params.get("all") != null) &.{dk.accounts.all_sources} else wanted,
+            .new_sources = if (wantsAll(params)) &.{dk.accounts.all_sources} else wanted,
             .new_max_chats = max_chats,
             .new_max_turns = max_turns,
         }) catch |e| return switch (e) {

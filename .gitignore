@@ -7,3 +7,6 @@ zig-out/
 
 # Personal seed lists live outside the repository (seeds are never committed)
 /curated_crawl_links/
+
+# The owner's scratch notes
+/djok

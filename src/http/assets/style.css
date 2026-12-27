@@ -539,3 +539,12 @@ img.diagram { display: block; max-width: 100%; margin: 0.6rem 0; background: #ff
 .badge.check { color: #8a5a00; border-color: currentColor; }
 @media (prefers-color-scheme: dark) { .badge.ok { color: #7bd88f; } .badge.check { color: #e8b84b; } }
 .badge.model { border-style: dashed; }
+
+/* The Users page: pick a person, then one form for them; long lists of sources fold away. */
+.userlist { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }
+.userlist a { padding: 0.3rem 0.8rem; border: 1px solid var(--border); border-radius: 1rem; text-decoration: none; }
+.userlist a[aria-current] { border-color: currentColor; font-weight: 600; }
+.userlist small { color: var(--muted); }
+details.picker > summary { cursor: pointer; padding: 0.4rem 0.7rem; border: 1px solid var(--border); border-radius: 0.4rem; max-width: 28rem; }
+.picker-list { max-height: 16rem; overflow: auto; max-width: 28rem; padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 0.4rem; margin-top: 0.3rem; }
+.picker-list label { display: block; margin: 0.15rem 0; }
