@@ -750,6 +750,47 @@ test "the Indigo Book's edition notes are not searched for" {
     try std.testing.expectEqualStrings("\"mcl 750 1\" (penalty)", try quoteStatutes(a, "MCL 750.1 (penalty)"));
 }
 
+test "Michigan's constitution and an Act cited with its codification" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "Const 1963, art 1, \u{a7} 14", "Mich. Const. art. I, \u{a7} 14", "Michigan Constitution article 1 section 14", "Mich Const art I sec 14" }) |text|
+        try std.testing.expectEqualStrings("\"mcl article i 14\"", (try referenceAt(a, text)).?.names);
+    try std.testing.expect(try referenceAt(a, "U.S. Const. art. I, \u{a7} 8") == null);
+    try std.testing.expectEqualStrings("\"17 u s c 1201\"", try quoteStatutes(a, "Digital Millennium Copyright Act of 1998 \u{a7} 103, 17 U.S.C.A. \u{a7} 1201 (West)"));
+    try std.testing.expect(std.mem.startsWith(u8, try quoteStatutes(a, "the Act \u{a7} 5, and more"), "the Act "));
+}
+
+test "federal regulations are found however they are cited" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "29 C.F.R. \u{a7} 1910.134", "29 CFR 1910.134", "29 C.F.R. 1910.134(c)(1) (2020)" }) |text|
+        try std.testing.expectEqualStrings("\"29 c f r 1910 134\"", try quoteStatutes(a, text));
+}
+
+test "session laws are found by public law number or page" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const u8{ "Pub. L. 104-191", "Pub. L. No. 104-191", "Public Law 104\u{2013}191", "P.L. 104-191" }) |text|
+        try std.testing.expectEqualStrings("\"pub l 104 191\"", try quoteStatutes(a, text));
+    try std.testing.expectEqualStrings("\"110 stat 1936\"", try quoteStatutes(a, "110 Stat. 1936"));
+}
+
+test "catechism, Denzinger, church orders and the old canonical collections are read" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][2][]const u8{ .{ "CCC 2267", "\"ccc 2267\"" }, .{ "DH 3074", "\"dh 3074\"" }, .{ "BCO 24-1", "\"bco 24 1\"" }, .{ "WCF 25.2", "\"wcf 25 2\"" }, .{ "C. 23 q. 4", "\"c 23 q 4\"" }, .{ "X 1.2.3", "\"x 1 2 3\"" } }) |case| {
+        const r = (try referenceAt(a, case[0])) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(std.mem.indexOf(u8, r.names, case[1]) != null);
+        try std.testing.expectEqual(case[0].len, r.len);
+    }
+    for ([_][]const u8{ "ds 3 games", "C. 23 Smith", "X 1.2", "catechism class" }) |text|
+        try std.testing.expect(try referenceAt(a, text) == null);
+}
+
 test "a rule with a letter is not the rule without it" {
     var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer ar.deinit();
@@ -772,7 +813,7 @@ test "a statute is found with an en dash, and the chunk query names no title col
 
 /// Whether a phrase is one that `quoteStatutes` writes.
 fn isStatutePhrase(text: []const u8) bool {
-    return std.mem.startsWith(u8, text, "mcl ") or std.mem.startsWith(u8, text, "mcr ") or std.mem.indexOf(u8, text, " u s c ") != null;
+    return std.mem.startsWith(u8, text, "mcl ") or std.mem.startsWith(u8, text, "mcr ") or std.mem.startsWith(u8, text, "pub l ") or std.mem.indexOf(u8, text, " stat ") != null or std.mem.indexOf(u8, text, " c f r ") != null or std.mem.indexOf(u8, text, " u s c ") != null;
 }
 
 /// A citation of a statute found at the start of `s`: the phrase that finds it, and how much of `s` it takes.
@@ -840,9 +881,36 @@ pub fn statuteAt(arena: Allocator, s: []const u8) Allocator.Error!?struct { []co
         c.parts();
         return .{ try std.fmt.allocPrint(arena, "\"mcl {s} {s}\"", .{ chapter, sec }), c.i };
     }
+    // Session laws: `Pub. L. No. 104-191`, `Public Law 104\u{2013}191`.
+    for ([_][]const u8{ "Public Law No. ", "Public Law ", "Pub. L. No. ", "Pub. L. ", "Pub.L. ", "P.L. " }) |word| {
+        if (!c.lit(word)) continue;
+        const congress = c.run(Scan.number);
+        if (congress.len == 0 or !(c.lit("-") or c.lit("\u{2013}"))) return null;
+        const number = c.run(Scan.number);
+        if (number.len == 0) return null;
+        return .{ try std.fmt.allocPrint(arena, "\"pub l {s} {s}\"", .{ congress, number }), c.i };
+    }
     const title = c.run(Scan.number);
-    if (title.len == 0 or title.len > 2) return null;
+    if (title.len == 0) return null;
     c.spaces();
+    // A page of the Statutes at Large: `110 Stat. 1936`.
+    if (title.len <= 3 and c.lit("Stat. ")) {
+        c.spaces();
+        const page = c.run(Scan.number);
+        if (page.len == 0) return null;
+        return .{ try std.fmt.allocPrint(arena, "\"{s} stat {s}\"", .{ title, page }), c.i };
+    }
+    if (title.len > 2) return null;
+    // Federal regulations: `29 C.F.R. § 1910.134`.
+    if (c.lit("C.F.R.") or c.lit("CFR ")) {
+        c.sign();
+        const part = c.run(Scan.number);
+        if (part.len == 0 or !c.lit(".")) return null;
+        const sec = std.mem.trimEnd(u8, c.sectionNumber(), "-");
+        if (sec.len == 0 or !std.ascii.isDigit(sec[0])) return null;
+        c.parts();
+        return .{ try std.fmt.allocPrint(arena, "\"{s} c f r {s} {s}\"", .{ title, part, sec }), c.i };
+    }
     // The annotated editions print the same sections under the same numbers. Longer spellings come first.
     const codes = [_][]const u8{ "U.S. Code Annotated", "U.S. Code Service", "U.S. Code", "US Code", "U.S.C.A.", "U.S.C.S.", "U.S.C.", "U.S.C", "USCA ", "USCS ", "USC" };
     for (codes) |word| {
@@ -900,6 +968,7 @@ const rule_sets = [_]Rules{
     .{ .written = &.{ "Federal Rules of Criminal Procedure ", "Federal Rule of Criminal Procedure ", "Fed. R. Crim. P. ", "FRCrP " }, .names = &.{ "fed r crim p ", "frcrp ", "federal rule of criminal procedure " } },
     .{ .written = &.{ "Federal Rules of Appellate Procedure ", "Federal Rule of Appellate Procedure ", "Fed. R. App. P. ", "FRAP " }, .names = &.{ "fed r app p ", "frap ", "federal rule of appellate procedure " } },
     .{ .written = &.{ "Federal Rules of Evidence ", "Federal Rule of Evidence ", "Fed. R. Evid. ", "F.R.E. ", "FRE " }, .names = &.{ "fed r evid ", "fre ", "federal rule of evidence " } },
+    .{ .written = &.{ "Federal Rules of Bankruptcy Procedure ", "Federal Rule of Bankruptcy Procedure ", "Fed. R. Bankr. P. ", "FRBP " }, .names = &.{ "fed r bankr p ", "frbp " } },
 };
 
 /// A court rule (`MCR 2.116(C)(10)`, `Fed. R. Civ. P. 12`) at the start of `s`.
@@ -985,6 +1054,98 @@ fn canonAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
     return .{ .names = try std.fmt.allocPrint(arena, "\"can {s}\" OR \"canon {s}\"", .{ number, number }), .bare = null, .len = i };
 }
 
+/// A section of Michigan's constitution: `Const 1963, art 1, \u{a7} 14`, `Mich. Const. art. I, \u{a7} 14`, `Michigan
+/// Constitution article 1 section 14`. Its sections are titled `MCL Article I \u{a7} 14`.
+fn constitutionAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    var i: usize = for ([_][]const u8{ "Michigan Constitution of 1963", "Michigan Constitution", "Mich. Const.", "Mich Const", "Const. 1963", "Const 1963" }) |word| {
+        if (std.ascii.startsWithIgnoreCase(s, word)) break word.len;
+    } else return null;
+    const skip = struct {
+        fn over(text: []const u8, at: *usize, words: []const []const u8) bool {
+            while (at.* < text.len and (text[at.*] == ' ' or text[at.*] == ',')) at.* += 1;
+            for (words) |w| if (std.ascii.startsWithIgnoreCase(text[at.*..], w)) {
+                at.* += w.len;
+                while (at.* < text.len and text[at.*] == ' ') at.* += 1;
+                return true;
+            };
+            return false;
+        }
+    };
+    if (!skip.over(s, &i, &.{ "article ", "art. ", "art " })) return null;
+    const roman = [_][]const u8{ "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii" };
+    const start = i;
+    while (i < s.len and std.ascii.isAlphanumeric(s[i])) i += 1;
+    const written = s[start..i];
+    const article = for (roman, 1..) |r, n| {
+        if (std.ascii.eqlIgnoreCase(written, r)) break r;
+        if ((std.fmt.parseInt(usize, written, 10) catch 0) == n) break r;
+    } else return null;
+    if (!skip.over(s, &i, &.{ "section ", "sec. ", "sec ", "\u{a7}" })) return null;
+    const from = i;
+    while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
+    if (i == from) return null;
+    return .{ .names = try std.fmt.allocPrint(arena, "\"mcl article {s} {s}\"", .{ article, s[from..i] }), .bare = null, .len = i };
+}
+
+/// The other ways church texts are cited by number. Abbreviations are matched with their capitals, `ds` and `dh` being
+/// words otherwise. The Catechism of the Catholic Church has 2865 paragraphs, so `CCC 1933` is read as one of them too.
+fn churchAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    const Set = struct { written: []const []const u8, names: []const []const u8 };
+    const sets = [_]Set{
+        .{ .written = &.{ "CCC ", "Catechism of the Catholic Church ", "Catechism " }, .names = &.{ "ccc ", "catechism " } },
+        .{ .written = &.{ "DS ", "DH ", "Denzinger " }, .names = &.{ "ds ", "dh ", "denzinger " } },
+        .{ .written = &.{ "BCO ", "Book of Church Order " }, .names = &.{ "bco ", "book of church order " } },
+        .{ .written = &.{ "WCF ", "Westminster Confession " }, .names = &.{ "wcf ", "westminster confession " } },
+    };
+    for (sets) |set| {
+        var i: usize = for (set.written) |word| {
+            if (std.mem.startsWith(u8, s, word)) break word.len;
+        } else continue;
+        const start = i;
+        while (i < s.len and (std.ascii.isDigit(s[i]) or ((s[i] == '.' or s[i] == '-') and i > start and i + 1 < s.len and std.ascii.isDigit(s[i + 1])))) i += 1;
+        if (i == start or (i < s.len and std.ascii.isAlphabetic(s[i]))) return null;
+        const number = try arena.dupe(u8, s[start..i]);
+        for (number) |*ch| if (ch.* == '.' or ch.* == '-') {
+            ch.* = ' ';
+        };
+        var names: std.ArrayList(u8) = .empty;
+        for (set.names, 0..) |name, n| try names.print(arena, "{s}\"{s}{s}\"", .{ if (n > 0) " OR " else "", name, number });
+        return .{ .names = names.items, .bare = null, .len = i };
+    }
+    return decretalsAt(arena, s);
+}
+
+/// Gratian's Decretum (`C. 23 q. 4`) and the Decretals of Gregory IX (`X 1.2.3`).
+fn decretalsAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
+    const read = struct {
+        fn number(text: []const u8, at: *usize) ?[]const u8 {
+            const start = at.*;
+            while (at.* < text.len and std.ascii.isDigit(text[at.*])) at.* += 1;
+            return if (at.* == start) null else text[start..at.*];
+        }
+    };
+    var i: usize = 0;
+    if (std.mem.startsWith(u8, s, "C. ")) {
+        i = 3;
+        const cause = read.number(s, &i) orelse return null;
+        if (!std.ascii.startsWithIgnoreCase(s[i..], " q. ")) return null;
+        i += 4;
+        const question = read.number(s, &i) orelse return null;
+        return .{ .names = try std.fmt.allocPrint(arena, "\"c {s} q {s}\"", .{ cause, question }), .bare = null, .len = i };
+    }
+    if (!std.mem.startsWith(u8, s, "X ")) return null;
+    i = 2;
+    var parts: [3][]const u8 = undefined;
+    for (&parts, 0..) |*part, n| {
+        if (n > 0) {
+            if (i >= s.len or s[i] != '.') return null;
+            i += 1;
+        }
+        part.* = read.number(s, &i) orelse return null;
+    }
+    return .{ .names = try std.fmt.allocPrint(arena, "\"x {s} {s} {s}\"", .{ parts[0], parts[1], parts[2] }), .bare = null, .len = i };
+}
+
 /// The amendments by their place: the word, the figure and the Roman numeral.
 const amendments = [_][3][]const u8{
     .{ "first", "1st", "i" },                   .{ "second", "2nd", "ii" },               .{ "third", "3rd", "iii" },
@@ -1037,6 +1198,8 @@ fn amendmentAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
 pub fn referenceAt(arena: Allocator, s: []const u8) Allocator.Error!?Reference {
     if (try ruleAt(arena, s)) |r| return r;
     if (try canonAt(arena, s)) |r| return r;
+    if (try churchAt(arena, s)) |r| return r;
+    if (try constitutionAt(arena, s)) |r| return r;
     if (try amendmentAt(arena, s)) |r| return r;
     for (families) |family| {
         var i: usize = for (family.written) |word| {
@@ -1142,7 +1305,23 @@ fn moreSections(arena: Allocator, s: []const u8, first: []const u8) Allocator.Er
     return if (found == 0) null else .{ out.items, i };
 }
 
-fn quoteStatutes(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+/// The Indigo Book's parallel form, `Digital Millennium Copyright Act \u{a7} 103, 17 U.S.C. \u{a7} 1201`: the Act's name
+/// and its own section number are not in the codified section, so only the codified citation is looked for.
+fn afterActName(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    const act = std.mem.indexOf(u8, text, " Act ") orelse return text;
+    if (text.len == 0 or !std.ascii.isUpper(text[0])) return text;
+    const sign = std.mem.indexOfPos(u8, text, act, "\u{a7} ") orelse return text;
+    // Only `Act \u{a7}` or `Act of 1998 \u{a7}`.
+    const between = text[act + " Act ".len .. sign];
+    if (between.len != 0 and !(between.len == 8 and std.mem.startsWith(u8, between, "of "))) return text;
+    const comma = std.mem.indexOfPos(u8, text, sign, ", ") orelse return text;
+    if (comma - sign > 16) return text;
+    const rest = text[comma + 2 ..];
+    return if (try statuteAt(arena, rest) != null) rest else text;
+}
+
+fn quoteStatutes(arena: Allocator, whole: []const u8) Allocator.Error![]const u8 {
+    const text = try afterActName(arena, whole);
     var out: std.ArrayList(u8) = .empty;
     var copied: usize = 0;
     var i: usize = 0;

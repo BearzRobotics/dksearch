@@ -17,11 +17,18 @@ pub const Citation = struct {
 
 /// The citation `text` begins with.
 pub fn at(arena: Allocator, text: []const u8) Allocator.Error!?Citation {
-    if (try queryparse.statuteAt(arena, text)) |s| return .{ .phrase = std.mem.trim(u8, s[0], "\""), .len = s[1], .statute = true };
+    if (try queryparse.statuteAt(arena, text)) |s| return .{ .phrase = std.mem.trim(u8, s[0], "\""), .len = s[1], .statute = std.mem.indexOf(u8, s[0], " stat ") == null };
     // A Michigan court rule: the first of the ways it is written finds it.
-    if (std.mem.startsWith(u8, text, "MCR ")) if (try queryparse.referenceAt(arena, text)) |r| {
+    if (std.mem.startsWith(u8, text, "MCR ") or std.mem.startsWith(u8, text, "Fed. R. ")) if (try queryparse.referenceAt(arena, text)) |r| {
         const close = std.mem.indexOfScalarPos(u8, r.names, 1, '"') orelse return null;
         return .{ .phrase = r.names[1..close], .len = r.len, .statute = true };
+    };
+    // A canon is a link only beside its code's name: `canon 5` alone could be of anything.
+    if (std.mem.startsWith(u8, text, "can") or std.mem.startsWith(u8, text, "Can") or std.mem.startsWith(u8, text, "c. ") or std.mem.startsWith(u8, text, "CIC") or std.mem.startsWith(u8, text, "CCEO")) if (try queryparse.referenceAt(arena, text)) |r| {
+        const cited = text[0..r.len];
+        if (std.mem.indexOf(u8, cited, "CIC") == null and std.mem.indexOf(u8, cited, "CCEO") == null) return null;
+        const close = std.mem.indexOfScalarPos(u8, r.names, 1, '"') orelse return null;
+        return .{ .phrase = r.names[1..close], .len = r.len, .statute = false };
     };
     if (text.len == 0 or !std.ascii.isDigit(text[0])) return null;
     var end = @min(text.len, 48);
@@ -62,7 +69,8 @@ pub fn names(title: []const u8, c: Citation) bool {
     const want = std.mem.tokenizeAny(u8, c.phrase, " .");
     var start: usize = 0;
     while (start < title.len) {
-        var have = std.mem.tokenizeAny(u8, title[start..], " .,()\u{a7}");
+        // A public law's number is two words in what is looked for: `104-191`.
+        var have = std.mem.tokenizeAny(u8, title[start..], if (std.mem.startsWith(u8, c.phrase, "pub l ")) " .,()-" else " .,()\u{a7}");
         var rest = want;
         const matched = while (rest.next()) |w| {
             const h = have.next() orelse break false;
@@ -143,6 +151,8 @@ fn write(arena: Allocator, w: *std.Io.Writer, html: []const u8, within: Within) 
     var i: usize = 0;
     var copied: usize = 0;
     var boundary = true;
+    // The code of the last statute cited in full, for a short form such as `\u{a7} 106`.
+    var last: Within = .{};
     while (i < html.len) {
         const c = html[i];
         if (c == '<') {
@@ -157,13 +167,25 @@ fn write(arena: Allocator, w: *std.Io.Writer, html: []const u8, within: Within) 
             boundary = true;
             continue;
         }
-        if (skip == 0 and boundary and (std.ascii.isDigit(c) or c == 'M')) {
+        if (skip == 0 and boundary and (std.ascii.isDigit(c) or c == 'M' or c == 'F' or c == 'P' or c == 'C' or c == 'c')) {
             // Only to the next tag: a citation does not run from one element into another.
             const stop = std.mem.indexOfScalarPos(u8, html, i, '<') orelse html.len;
             if (try at(arena, html[i..stop])) |found| {
                 const shown = html[i .. i + found.len];
                 try w.writeAll(html[copied..i]);
                 try anchor(w, shown, shown);
+                if (found.statute) last = lastCode(found.phrase);
+                i += found.len;
+                copied = i;
+                boundary = false;
+                continue;
+            }
+        }
+        if (skip == 0 and boundary and std.mem.startsWith(u8, html[i..], "\u{a7}")) {
+            const stop = std.mem.indexOfScalarPos(u8, html, i, '<') orelse html.len;
+            if (try short(arena, html[i..stop], last)) |found| {
+                try w.writeAll(html[copied..i]);
+                try anchor(w, found.cite, html[i .. i + found.len]);
                 i += found.len;
                 copied = i;
                 boundary = false;
@@ -186,6 +208,29 @@ fn write(arena: Allocator, w: *std.Io.Writer, html: []const u8, within: Within) 
         i += 1;
     }
     try w.writeAll(html[copied..]);
+}
+
+/// The code a full citation belongs to, from what is looked for: `17 u s c 107` or `mcl 750 1`.
+fn lastCode(phrase: []const u8) Within {
+    if (std.mem.startsWith(u8, phrase, "mcl ")) return .{ .michigan = true };
+    const at_code = std.mem.indexOf(u8, phrase, " u s c ") orelse return .{};
+    return .{ .usc_title = phrase[0..at_code] };
+}
+
+/// `\u{a7} 106` after a full citation is a section of the same code. `\u{a7} 5 of the Act` is some other numbering.
+fn short(arena: Allocator, text: []const u8, last: Within) Allocator.Error!?struct { len: usize, cite: []const u8 } {
+    var skip: usize = "\u{a7}".len;
+    while (skip < text.len and text[skip] == ' ') skip += 1;
+    const rest = text[skip..];
+    const number = sectionNumber(rest, last.michigan) orelse return null;
+    if (std.mem.startsWith(u8, rest[number..], " of ")) return null;
+    const cite = if (last.michigan)
+        try std.fmt.allocPrint(arena, "MCL {s}", .{rest[0..number]})
+    else if (last.usc_title) |title|
+        try std.fmt.allocPrint(arena, "{s} U.S.C. {s}", .{ title, rest[0..number] })
+    else
+        return null;
+    return .{ .len = skip + number, .cite = cite };
 }
 
 fn anchor(w: *std.Io.Writer, cite: []const u8, shown: []const u8) !void {
@@ -244,4 +289,33 @@ test "a Michigan court rule is a link to that rule" {
     try std.testing.expectEqualStrings("MCR 2.116(C)(10)", "MCR 2.116(C)(10) and more"[0..found.len]);
     try std.testing.expect(names("MCR 2.116. Summary Disposition", found));
     try std.testing.expect(!names("MCR 2.119. Motion Practice", found));
+}
+
+test "a section sign after a full citation is a section of the same code" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try link(a, "<p>\u{a7} 1 alone. 17 U.S.C. \u{a7} 107. See \u{a7} 106, but \u{a7} 5 of the Act.</p>", .{});
+    try std.testing.expect(std.mem.indexOf(u8, got, "/cite?q=17%20U.S.C.%20106\">\u{a7} 106</a>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "<p>\u{a7} 1 alone") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "but \u{a7} 5 of the Act") != null);
+}
+
+test "session laws are links, by number or by page" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const title = "Pub. L. 104-191 (110 Stat. 1936). To amend";
+    for ([_][]const u8{ "Pub. L. 104-191", "110 Stat. 1936" }) |text|
+        try std.testing.expect(names(title, (try at(a, text)).?));
+}
+
+test "a canon named with its code is a link" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try link(a, "<p>See can. 915 CIC and CCEO c. 780, not canon 5 or c. 1900.</p>", .{});
+    try std.testing.expect(std.mem.indexOf(u8, got, ">can. 915 CIC</a>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, ">CCEO c. 780</a>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "not canon 5 or c. 1900.") != null);
 }

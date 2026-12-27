@@ -1272,7 +1272,7 @@ fn citedStatutes(arena: Allocator, question: []const u8) error{OutOfMemory}!?str
             continue;
         };
         // A Michigan court rule has its own document too.
-        if (i == 0 or question[i - 1] == ' ') if (try dk.queryparse.referenceAt(arena, question[i..])) |ref| if (std.mem.startsWith(u8, ref.names, "\"mcr ")) {
+        if (i == 0 or question[i - 1] == ' ') if (try dk.queryparse.referenceAt(arena, question[i..])) |ref| if ((std.mem.startsWith(u8, ref.names, "\"mcr ") or std.mem.startsWith(u8, ref.names, "\"fed r ") or std.mem.startsWith(u8, ref.names, "\"mcl article ") or std.mem.startsWith(u8, ref.names, "\"can ") or std.mem.startsWith(u8, ref.names, "\"ccc "))) {
             const phrase = ref.names[0 .. std.mem.indexOfScalarPos(u8, ref.names, 1, '"').? + 1];
             if (found_count < 3) {
                 if (found_count > 0) try find.appendSlice(arena, " OR ");
@@ -1958,7 +1958,8 @@ fn apiSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexse
             semantic = r.note;
             break :blk r.page;
         }
-        break :blk searcher.search(arena, q) catch |e| return searchFailure(arena, e, true);
+        const found = searcher.search(arena, q) catch |e| return searchFailure(arena, e, true);
+        break :blk try citedFirst(arena, searcher, q, found);
     };
 
     const local = try arena.alloc(dk.search.Hit, page.hits.len);
@@ -3164,7 +3165,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         else => return searchFailure(arena, e, false),
     };
 
-    var shown = page;
+    var shown = if (semantic_note == null) try citedFirst(arena, searcher, q, page) else page;
     // The same text in several sources is one result, naming the others (`group=0` shows them all).
     // (Not in the gallery: the pictures of one page carry the page's text, and would be folded into one.)
     if (!gallery and !(if (params.get("group")) |g| std.mem.eql(u8, g, "0") else false)) {
@@ -3227,6 +3228,47 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     return htmlResponse(arena, .ok, aw.written());
 }
 
+/// The document a citation names, among those `base` may see. A title only has to hold the words, so `names` picks;
+/// a session law is looked for among the session laws, many code sections mentioning it in their titles.
+fn citedDocument(arena: Allocator, searcher: dk.search.Searcher, base: dk.search.Query, cited: dk.citelink.Citation) !?dk.search.Hit {
+    const law = std.mem.startsWith(u8, cited.phrase, "pub l ") or std.mem.indexOf(u8, cited.phrase, " stat ") != null;
+    var q = base;
+    q.text = try std.fmt.allocPrint(arena, "title:\"{s}\"{s}", .{ cited.phrase, if (law) " tag:statutes-at-large" else "" });
+    q.limit = 100;
+    q.offset = 0;
+    q.after = null;
+    const page = try searcher.search(arena, q);
+    for (page.hits) |hit| {
+        if (hit.node == null and dk.citelink.names(hit.title orelse continue, cited)) return hit;
+    }
+    return null;
+}
+
+/// When the search is a citation, the document it names goes first, however long it is (an Act is ranked below the
+/// short sections that mention it). Only on the first page of a search by relevance.
+fn citedFirst(arena: Allocator, searcher: dk.search.Searcher, q: dk.search.Query, page: anytype) error{OutOfMemory}!@TypeOf(page) {
+    if (q.offset != 0 or q.after != null or q.sort != .relevance) return page;
+    const typed = std.mem.trim(u8, q.text, " \t\r\n");
+    if (typed.len > 200) return page;
+    const cited = (try dk.citelink.at(arena, typed)) orelse return page;
+    // The citation is the whole search, but for what a citation ends with.
+    const rest = typed[cited.len..];
+    if (rest.len > 0 and !std.mem.startsWith(u8, rest, ",") and !std.mem.startsWith(u8, rest, " (")) return page;
+    const found = (citedDocument(arena, searcher, q, cited) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return page;
+    }) orelse return page;
+    var hits: std.ArrayList(dk.search.Hit) = .empty;
+    try hits.append(arena, found);
+    for (page.hits) |hit| {
+        if (hits.items.len >= q.limit) break;
+        if (!std.mem.eql(u8, &hit.id, &found.id)) try hits.append(arena, hit);
+    }
+    var out = page;
+    out.hits = hits.items;
+    return out;
+}
+
 /// `/cite?q=`: goes to the document a citation names, or to the search for it when none here is that document.
 fn followCitation(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
@@ -3236,14 +3278,10 @@ fn followCitation(arena: Allocator, searcher: dk.search.Searcher, services: Serv
     query.writeEncoded(&target.writer, asked) catch return error.OutOfMemory;
     var to: []const u8 = target.written();
     if (!services.scope.none()) if (try dk.citelink.at(arena, asked)) |cited| {
-        var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\"", .{cited.phrase}), .limit = 20 };
+        var q: dk.search.Query = .{ .text = "" };
         try limitQuery(arena, &q, services);
-        const page = searcher.search(arena, q) catch |e| return searchFailure(arena, e, false);
-        for (page.hits) |hit| {
-            if (hit.node != null or !dk.citelink.names(hit.title orelse continue, cited)) continue;
-            to = try std.fmt.allocPrint(arena, "/doc/{s}", .{&std.fmt.bytesToHex(hit.id, .lower)});
-            break;
-        }
+        const found = citedDocument(arena, searcher, q, cited) catch |e| return searchFailure(arena, e, false);
+        if (found) |hit| to = try std.fmt.allocPrint(arena, "/doc/{s}", .{&std.fmt.bytesToHex(hit.id, .lower)});
     };
     return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = to }, no_store }) };
 }
