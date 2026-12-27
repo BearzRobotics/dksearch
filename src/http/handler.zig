@@ -9,6 +9,7 @@ const http = std.http;
 const dk = @import("dksearch");
 const brand = @import("brand.zig");
 const query = @import("query.zig");
+const multipart = @import("multipart.zig");
 const html = @import("html.zig");
 const citations = @import("citations.zig");
 const reader = @import("reader.zig");
@@ -70,7 +71,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, settings_page, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -78,6 +79,10 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/chat")) return .chat_page;
     if (std.mem.eql(u8, path, "/chat/live")) return .chat_live;
     if (std.mem.eql(u8, path, "/chats")) return .chats_action;
+    if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
+    if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
+    if (std.mem.eql(u8, path, "/chat/file")) return .chat_file;
+    if (std.mem.eql(u8, path, "/settings")) return .settings_page;
     if (std.mem.eql(u8, path, "/cite")) return .cite;
     if (std.mem.eql(u8, path, "/citations")) return .citations_page;
     if (std.mem.eql(u8, path, "/sources")) return .sources_page;
@@ -126,6 +131,13 @@ pub const Services = struct {
     regex: ?*dk.regexsearch.Service = null,
     /// Stored document texts, for the document viewer.
     content: ?dk.storage.ContentStore = null,
+    /// Where an administrator keeps attached files (`[answers] library_folder`).
+    library_folder: []const u8 = "",
+    /// The files of the chat being answered, as passages (set for one question).
+    attached: []const dk.answer.Passage = &.{},
+    /// General chat, and the person's notes (set for one question).
+    general: bool = false,
+    notes: []const []const u8 = &.{},
     /// Original files of the sources that allow them to be opened (`serve_originals`).
     originals: ?*const dk.originals.Service = null,
     /// ZIM files whose articles can be shown from the file itself.
@@ -422,6 +434,7 @@ pub const Caller = struct {
     host: ?[]const u8 = null,
     /// The request's Accept-Language header: pages in other languages rank lower.
     accept_language: ?[]const u8 = null,
+    content_type: ?[]const u8 = null,
     signed: ?dk.identity.Signed = null,
     /// A `dk-nonce` without a signature: the caller only wants the answer signed.
     nonce_only: ?[]const u8 = null,
@@ -537,7 +550,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .chat_attach or r == .chat_keep or r == .settings_page) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -642,6 +655,10 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .chat_page => try chatPage(arena, searcher, services, t.params),
         .chat_live => try chatLive(arena, searcher, services, t.params),
         .chats_action => try chatsAction(arena, services, method, caller),
+        .chat_attach => try chatAttach(arena, services, method, caller),
+        .chat_keep => try chatKeep(arena, services, method, caller),
+        .chat_file => try chatFile(arena, services, t.params),
+        .settings_page => try settingsPage(arena, services, method, t.params, caller),
         .cite => try followCitation(arena, searcher, services, t.params),
         .sources_page => try sourcesPage(arena, searcher, services),
         .document => try documentPage(arena, searcher, services, t.path, t.params),
@@ -1427,7 +1444,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     var chunks: []const std.json.Value = &.{};
     var timed_out = false;
     // A fuller answer reads more passages, from more documents.
-    const deep = services.full or services.balanced;
+    const deep = services.full or services.balanced or services.general;
     const room: u32 = if (deep) @max(svc.passages, dk.answer.full_passages) else svc.passages;
     // More are fetched when the model is to weed them, so that enough remain.
     const wanted: u32 = if (svc.check) room + room / 2 else room;
@@ -1517,8 +1534,9 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
             .string => |u| try orig.pdfPath(arena, src, u) != null,
             else => false,
         } else false;
+        if (title) |t| if (dk.answer.isListPage(t)) continue;
         // Where the source says what kind of writing this is, the answer and the reader are told.
-        const shown_source = if (o.get("material")) |m| (if (m == .string) try std.fmt.allocPrint(arena, "{s}; {s}", .{ src, m.string }) else src) else src;
+        const shown_source = if (dk.answer.isForum(src)) try std.fmt.allocPrint(arena, "{s}; forum posts", .{src}) else if (o.get("material")) |m| (if (m == .string) try std.fmt.allocPrint(arena, "{s}; {s}", .{ src, m.string }) else src) else src;
         try list.append(arena, .{ .title = title, .source = shown_source, .text = text, .view_url = view, .page = page, .heading = heading.items, .has_pdf = has_pdf, .year = yearOfSource(arena, title, o.get("url")) });
     }
     if (list.items.len > 0 and svc.check) {
@@ -1531,7 +1549,9 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         list = fit;
     }
     list.shrinkRetainingCapacity(@min(list.items.len, room));
-    if (list.items.len == 0) return if (timed_out) .timed_out else .no_passages;
+    // The person's own files come first, and are never weeded out.
+    try list.insertSlice(arena, 0, services.attached);
+    if (list.items.len == 0 and !services.general) return if (timed_out) .timed_out else .no_passages;
     var live: LiveWords = undefined;
     var sink: ?dk.ollama.Sink = null;
     if (services.live) |out| {
@@ -1539,7 +1559,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         live.status(try std.fmt.allocPrint(arena, "Reading {d} passages and writing…", .{list.items.len}));
         sink = .{ .ctx = &live, .write = LiveWords.take };
     }
-    const text = svc.answerTo(arena, q, list.items, sink, if (services.full) .full else if (services.balanced) .balanced else .strict, services.draw) catch |e| return switch (e) {
+    const text = svc.answerTo(arena, q, list.items, sink, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, services.draw, services.notes) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
         error.ModelUnavailable => .unavailable,
@@ -1601,8 +1621,10 @@ fn documentPdf(arena: Allocator, svc: *const dk.originals.Service, hit: dk.searc
 fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     var asking = try choosingSources(arena, services, params);
     if (services.user) |u| if (!u.chat) return apiError(arena, .forbidden, "forbidden", "your account may not use the chat");
-    asking.full = wantsFull(params) and mayFuller(services);
-    asking.balanced = std.mem.eql(u8, params.get("mode") orelse "", "balanced");
+    const mode = pickMode(services, &.{ paramMode(params), if (services.user) |u| u.default_mode else "" });
+    asking.full = mode == .full;
+    asking.balanced = mode == .balanced;
+    asking.general = mode == .general;
     asking.draw = params.get("draw") != null;
     const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
     switch (outcome) {
@@ -3519,11 +3541,39 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
     // A reload, or going back, shows what was already answered without asking again.
     const from = try std.mem.join(arena, "\n", chat.picker.picked);
-    chat.may_fuller = mayFuller(services);
-    const full = wantsFull(params) and chat.may_fuller;
-    const balanced = !full and std.mem.eql(u8, params.get("mode") orelse "", "balanced");
-    const draw = full and params.get("draw") != null;
-    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    const prefs = try loadProfile(arena, services);
+    const last: []const u8 = if (chat.turns.len == 0) "" else modeOf(chat.turns[chat.turns.len - 1]);
+    const mode = pickMode(services, &.{ paramMode(params), last, if (prefs) |p| p.mode else "", if (services.user) |u| u.default_mode else "" });
+    for (&chat.modes, 0..) |*m, i| m.* = allowsMode(services, @fromBackingInt(@intCast(i)));
+    chat.mode = mode;
+    chat.has_settings = prefs != null;
+    const full = mode == .full;
+    const balanced = mode == .balanced;
+    const general = mode == .general;
+    // Someone with a settings page chooses diagrams there; others, beside the question.
+    const draw = full and if (prefs) |p| p.diagrams else params.get("draw") != null;
+    const files_dir = try filesDir(arena, services);
+    chat.may_upload = files_dir != null;
+    chat.may_keep = chat.may_upload and mayKeep(services);
+    const files_list = params.get("files") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].files else "";
+    var names: std.ArrayList(html.Attached) = .empty;
+    var attached: std.ArrayList(dk.answer.Passage) = .empty;
+    var refs_kept: std.ArrayList([]const u8) = .empty;
+    if (files_dir) |dir| for (try dk.attachments.refs(arena, files_list)) |ref| {
+        const file = try dk.attachments.load(store.?.io, arena, dir, ref) orelse continue;
+        try refs_kept.append(arena, ref);
+        try names.append(arena, .{ .ref = ref, .name = file.name });
+        var p: dk.answer.Passage = .{ .title = file.name, .source = "file attached to this chat", .view_url = try std.fmt.allocPrint(arena, "/chat/file?id={s}", .{ref}), .text = "" };
+        if (dk.attachments.isPicture(file.kind)) {
+            const b64 = std.base64.standard.Encoder;
+            p.image = b64.encode(try arena.alloc(u8, b64.calcSize(file.data.len)), file.data);
+            p.text = "(A picture the user attached; it is sent with this message. Say what you see in it.)";
+        } else p.text = try dk.attachments.excerpt(arena, file.data, asked);
+        try attached.append(arena, p);
+    };
+    chat.files = names.items;
+    const files = try std.mem.join(arena, ",", refs_kept.items);
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
     // An account's limits are checked before the model is asked anything.
     var full_up: ?[]const u8 = null;
     if (services.user) |u| if (store) |st| {
@@ -3544,6 +3594,11 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         asking.full = full;
         asking.draw = draw;
         asking.balanced = balanced;
+        asking.general = general;
+        if (prefs) |p| if (p.enabled) {
+            asking.notes = p.notes;
+        };
+        asking.attached = attached.items;
         const why: ?[]const u8 = switch (try answerFor(arena, searcher, asking, question)) {
             .ok => |ok| blk: {
                 const sources = try arena.alloc(dk.answer.Cited, ok.passages.len);
@@ -3552,7 +3607,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .files = files };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);
@@ -3602,6 +3657,168 @@ fn mayFuller(services: Services) bool {
     return if (services.user) |u| u.fuller else true;
 }
 
+/// An account has the modes its administrator ticked. Without one, general chat is the owner's alone: it would
+/// otherwise make the server an open assistant for anyone.
+fn allowsMode(services: Services, mode: dk.answer.Depth) bool {
+    if (services.user) |u| return switch (mode) {
+        .strict => u.strict,
+        .balanced => u.balanced,
+        .full => u.fuller,
+        .general => u.general,
+    };
+    return mode != .general or services.is_owner;
+}
+
+/// The first of `wanted` that is allowed, else the first allowed mode.
+fn pickMode(services: Services, wanted: []const []const u8) dk.answer.Depth {
+    for (wanted) |name| if (std.meta.stringToEnum(dk.answer.Depth, name)) |mode| if (allowsMode(services, mode)) return mode;
+    for ([_]dk.answer.Depth{ .strict, .balanced, .full, .general }) |mode| if (allowsMode(services, mode)) return mode;
+    return .strict;
+}
+
+fn paramMode(params: query.Params) []const u8 {
+    return if (params.get("full") != null) "full" else params.get("mode") orelse "";
+}
+
+fn modeOf(turn: dk.answer.Turn) []const u8 {
+    return if (turn.general) "general" else if (turn.full) "full" else if (turn.balanced) "balanced" else "strict";
+}
+
+fn profilePath(arena: Allocator, store: *const dk.chats.Store) error{OutOfMemory}![]const u8 {
+    return std.fmt.allocPrint(arena, "{s}.profile.toml", .{store.dir});
+}
+
+/// The signed-in person's preferences; null when there is nobody to keep them for.
+fn loadProfile(arena: Allocator, services: Services) error{OutOfMemory}!?dk.profile.Profile {
+    const store = try chatStore(arena, services) orelse return null;
+    return try dk.profile.load(arena, store.io, arena, try profilePath(arena, store));
+}
+
+/// `/settings`: the person's preferences and profile. A POST saves them, or (`action=suggest`) proposes notes from
+/// their recent questions, shown for them to save or not.
+fn settingsPage(arena: Allocator, services: Services, method: http.Method, params: query.Params, caller: Caller) error{OutOfMemory}!Response {
+    const store = try chatStore(arena, services) orelse return redirectTo(arena, "/login");
+    const path = try profilePath(arena, store);
+    var prefs = try dk.profile.load(arena, store.io, arena, path);
+    if (params.get("toml") != null) return .{ .status = .ok, .content_type = "text/plain; charset=utf-8", .body = try dk.profile.format(arena, prefs), .headers = headersWith(arena, &.{ .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
+    var view: html.Settings = .{ .user = if (services.user) |u| u.name else "", .may_chat = services.answers != null };
+    if (method == .POST) {
+        const t = query.parseTarget(arena, try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")})) catch return plain(.bad_request, "the form could not be read\n");
+        prefs.enabled = t.params.get("enabled") != null;
+        prefs.diagrams = t.params.get("diagrams") != null;
+        const mode = t.params.get("mode") orelse "";
+        prefs.mode = if (std.meta.stringToEnum(dk.answer.Depth, mode) != null) mode else "";
+        prefs.notes = try dk.profile.notesFrom(arena, t.params.get("notes") orelse "");
+        if (std.mem.eql(u8, t.params.get("action") orelse "", "suggest")) {
+            var asked: std.ArrayList([]const u8) = .empty;
+            for (try store.list(arena)) |listed| {
+                if (asked.items.len >= 30) break;
+                const saved = try store.load(arena, &listed.id) orelse continue;
+                for (saved.turns) |turn| if (asked.items.len < 30) try asked.append(arena, if (turn.asked.len > 0) turn.asked else turn.question);
+            }
+            if (asked.items.len == 0 or services.answers == null) {
+                view.note = "There are no saved questions to learn from yet.";
+            } else if (services.answers.?.suggestNotes(arena, asked.items)) |lines| {
+                prefs.notes = try dk.profile.notesFrom(arena, try std.fmt.allocPrint(arena, "{s}\n{s}", .{ t.params.get("notes") orelse "", lines }));
+                view.note = "Suggested lines were added below. Nothing is kept until you press Save.";
+            } else |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => view.note = "The model could not be asked just now.",
+            }
+        } else {
+            dk.profile.save(store.io, arena, path, prefs) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Io => return plain(.service_unavailable, "the settings could not be saved\n"),
+            };
+            view.note = "Saved.";
+        }
+    }
+    view.profile = prefs;
+    for (&view.modes, 0..) |*m, i| m.* = allowsMode(services, @fromBackingInt(@intCast(i)));
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    html.writeSettings(&aw.writer, view) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
+}
+
+/// Where the files of this visitor's chats are kept; null for those who may not attach any.
+fn filesDir(arena: Allocator, services: Services) error{OutOfMemory}!?[]const u8 {
+    if (services.user) |u| if (!u.upload) return null;
+    const store = try chatStore(arena, services) orelse return null;
+    return try std.fmt.allocPrint(arena, "{s}.files", .{store.dir});
+}
+
+/// Only an administrator puts a file into the library, and only where a folder for that is set.
+fn mayKeep(services: Services) bool {
+    if (services.library_folder.len == 0) return false;
+    return if (services.user) |u| u.admin else services.is_owner;
+}
+
+/// Back to the chat `talk` with these files.
+fn chatWithFiles(arena: Allocator, talk: []const u8, files: []const []const u8, extra: []const u8) error{OutOfMemory}!Response {
+    const id = if (dk.chats.Store.validId(talk)) talk else "";
+    return redirectTo(arena, try std.fmt.allocPrint(arena, "/chat?talk={s}&files={s}{s}", .{ id, try std.mem.join(arena, ",", files), extra }));
+}
+
+/// `/chat/attach`: keeps the uploaded file with this visitor's chats (POST, multipart `file`, `talk`, `files`).
+fn chatAttach(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
+    if (method != .POST) return plain(.method_not_allowed, "use POST\n");
+    if (try chatRefused(arena, services)) |r| return r;
+    const dir = try filesDir(arena, services) orelse return htmlError(arena, .forbidden, "Forbidden", "Log in with an account that may attach files.");
+    const store = (try chatStore(arena, services)).?;
+    const boundary = multipart.boundaryOf(caller.content_type orelse "") orelse return plain(.bad_request, "the form could not be read\n");
+    const parts = try multipart.parts(arena, caller.body, boundary) orelse return plain(.bad_request, "the form could not be read\n");
+    var files: std.ArrayList([]const u8) = .empty;
+    try files.appendSlice(arena, try dk.attachments.refs(arena, multipart.field(parts, "files") orelse ""));
+    for (parts) |part| {
+        if (!std.mem.eql(u8, part.name, "file")) continue;
+        const name = part.filename orelse continue;
+        if (name.len == 0) continue;
+        if (files.items.len >= dk.attachments.max_per_chat) return htmlError(arena, .bad_request, "Too many files", "A chat takes five files at a time; remove one first.");
+        const limits: dk.attachments.Limits = if (services.user) |u| .{ .files = u.max_files, .bytes = @as(u64, u.max_mb) * 1024 * 1024 } else .{};
+        const ref = dk.attachments.add(store.io, arena, dir, name, part.data, limits) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Unsupported => htmlError(arena, .bad_request, "Not attached", "Attach a text, Markdown, SVG, PNG or JPEG file."),
+            error.TooLarge => htmlError(arena, .payload_too_large, "Not attached", "That file is larger than 10 MB."),
+            error.TooMany => htmlError(arena, .bad_request, "Not attached", "You have as many attached files as you may; delete old chats to free some."),
+            error.Full => htmlError(arena, .payload_too_large, "Not attached", "Your attached files would take more space than your account allows. Delete old chats to free some."),
+            error.Io => htmlError(arena, .service_unavailable, "Not attached", "The file could not be saved."),
+        };
+        try files.append(arena, ref);
+    }
+    return chatWithFiles(arena, multipart.field(parts, "talk") orelse "", files.items, "");
+}
+
+/// `/chat/keep`: an administrator copies an attached file into the library folder (POST `id`, `talk`, `files`).
+fn chatKeep(arena: Allocator, services: Services, method: http.Method, caller: Caller) error{OutOfMemory}!Response {
+    if (method != .POST) return plain(.method_not_allowed, "use POST\n");
+    const dir = try filesDir(arena, services) orelse return plain(.forbidden, "log in first\n");
+    if (!mayKeep(services)) return plain(.forbidden, "only an administrator adds files to the library\n");
+    const store = (try chatStore(arena, services)).?;
+    const t = query.parseTarget(arena, try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")})) catch return plain(.bad_request, "the form could not be read\n");
+    const file = try dk.attachments.load(store.io, arena, dir, t.params.get("id") orelse "") orelse return htmlError(arena, .not_found, "Not found", "That file is no longer there.");
+    _ = dk.attachments.keep(store.io, arena, services.library_folder, file) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => blk: {
+            std.log.warn("cannot copy an attached file into {f}: {t}", .{ std.zig.fmtString(services.library_folder), e });
+            break :blk htmlError(arena, .service_unavailable, "Not added", "The file could not be copied into the library folder.");
+        },
+    };
+    return chatWithFiles(arena, t.params.get("talk") orelse "", try dk.attachments.refs(arena, t.params.get("files") orelse ""), "&kept=1");
+}
+
+/// `/chat/file?id=`: one of this visitor's own attached files. Text of any kind is sent as plain text, never as a page.
+fn chatFile(arena: Allocator, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    const dir = try filesDir(arena, services) orelse return htmlError(arena, .not_found, "Not found", "No such file.");
+    const store = (try chatStore(arena, services)).?;
+    const file = try dk.attachments.load(store.io, arena, dir, params.get("id") orelse "") orelse return htmlError(arena, .not_found, "Not found", "No such file.");
+    const kind: []const u8 = switch (file.kind) {
+        .png => "image/png",
+        .jpg => "image/jpeg",
+        .txt, .md, .svg => "text/plain; charset=utf-8",
+    };
+    return .{ .status = .ok, .content_type = kind, .body = file.data, .headers = headersWith(arena, &.{ .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
+}
+
 fn chatRefused(arena: Allocator, services: Services) error{OutOfMemory}!?Response {
     if (services.answers == null) return try htmlError(arena, .not_found, "Not found", "This server does not write answers.");
     if (services.user) |u| if (!u.chat) return try htmlError(arena, .forbidden, "Forbidden", "Your account may search, but not use the chat.");
@@ -3620,6 +3837,7 @@ fn redirectTo(arena: Allocator, location: []const u8) error{OutOfMemory}!Respons
 fn chatPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     if (try chatRefused(arena, services)) |r| return r;
     var chat = try chatAsk(arena, searcher, services, services.answers.?, params);
+    if (params.get("kept") != null) chat.note = "Added to your library folder. It can be searched after that folder's source is next imported.";
     if (try chatStore(arena, services)) |st| {
         const listed = try st.list(arena);
         const past = try arena.alloc(html.Past, listed.len);
@@ -3698,6 +3916,10 @@ fn chatsAction(arena: Allocator, services: Services, method: http.Method, caller
     const t = query.parseTarget(arena, form_target) catch return plain(.bad_request, "the form could not be read\n");
     const id = t.params.get("id") orelse "";
     const action = t.params.get("action") orelse "";
+    const held = if (std.mem.eql(u8, action, "delete")) try store.load(arena, id) else null;
+    if (held) |chat| for (chat.turns) |turn| for (try dk.attachments.refs(arena, turn.files)) |ref| {
+        try dk.attachments.remove(store.io, arena, try std.fmt.allocPrint(arena, "{s}.files", .{store.dir}), ref);
+    };
     const done = if (std.mem.eql(u8, action, "delete"))
         try store.delete(arena, id)
     else if (std.mem.eql(u8, action, "rename"))
@@ -6448,4 +6670,57 @@ test "an answer draws only on the ticked sources" {
     try testing.expectEqual(@as(usize, 2), two.answer_sources.len);
     const one = try choosingSources(a, services, (try query.parseTarget(a, "/chat?q=x&source=fija")).params);
     try testing.expect(chosen(one, "fija") and !chosen(one, "books"));
+}
+
+test "settings, answer modes and attached files are each account's own, within what it was given" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var accounts: dk.accounts.Store = .{ .io = testing.io, .data_dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
+    try accounts.put(testing.allocator, a, .{ .name = "tyler", .hash = "", .sources = &.{"*"}, .balanced = false, .general = true, .default_mode = "general", .max_files = 1 }, "long enough");
+    try accounts.put(testing.allocator, a, .{ .name = "guest", .hash = "", .sources = &.{"*"} }, "long enough");
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var ub = try dk.ollama.Client.init(testing.allocator, testing.io, "http://127.0.0.1:9");
+    defer ub.deinit();
+    var svc: dk.answer.Service = .{ .client = ub, .model = "m", .passages = 4, .max_chars = 4000, .timeout_s = 5, .max_per_minute = 50, .io = testing.io };
+    const services: Services = .{ .accounts = &accounts, .answers = &svc, .library_folder = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/library", .{tmp.sub_path}) };
+
+    var cookies: [2][]const u8 = undefined;
+    for (&cookies, [_][]const u8{ "tyler", "guest" }) |*c, name| {
+        const in = handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = try std.fmt.allocPrint(a, "name={s}&credential=long+enough", .{name}) });
+        const set = headerValue(in, "set-cookie").?;
+        c.* = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+    }
+    const tyler: Caller = .{ .cookie = cookies[0] };
+
+    // Only the ticked modes are offered, and one that is not is not had by asking.
+    const chat = handleSigned(a, fake.searcher(), services, .GET, "/chat?mode=balanced", null, tyler).body;
+    try testing.expect(std.mem.indexOf(u8, chat, "value=\"general\" selected") != null);
+    try testing.expect(std.mem.indexOf(u8, chat, "value=\"balanced\"") == null);
+    try testing.expect(std.mem.indexOf(u8, chat, "href=\"/settings\"") != null);
+    const guest = handleSigned(a, fake.searcher(), services, .GET, "/chat?mode=general", null, .{ .cookie = cookies[1] }).body;
+    try testing.expect(std.mem.indexOf(u8, guest, "value=\"general\"") == null);
+
+    // The profile is off until ticked, kept as TOML, and no one else's.
+    _ = handleSigned(a, fake.searcher(), services, .POST, "/settings", null, .{ .cookie = cookies[0], .body = "enabled=1&notes=Studies+canon+law&mode=strict&action=save" });
+    const toml = handleSigned(a, fake.searcher(), services, .GET, "/settings?toml=1", null, tyler).body;
+    try testing.expect(std.mem.indexOf(u8, toml, "enabled = true") != null and std.mem.indexOf(u8, toml, "Studies canon law") != null);
+    try testing.expect(std.mem.indexOf(u8, handleSigned(a, fake.searcher(), services, .GET, "/settings?toml=1", null, .{ .cookie = cookies[1] }).body, "canon") == null);
+    try testing.expectEqual(http.Status.see_other, handleSigned(a, fake.searcher(), services, .GET, "/settings", null, .{}).status);
+
+    // An attached file: one only for this account, read by nobody else, and only an administrator keeps it.
+    const form = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"n.svg\"\r\n\r\n<svg><script>x()</script></svg>\r\n--b--\r\n";
+    const upload: Caller = .{ .cookie = cookies[0], .body = form, .content_type = "multipart/form-data; boundary=b" };
+    const added = handleSigned(a, fake.searcher(), services, .POST, "/chat/attach", null, upload);
+    const location = headerValue(added, "location").?;
+    const ref = location[std.mem.indexOf(u8, location, "files=").? + "files=".len ..];
+    const view = try std.fmt.allocPrint(a, "/chat/file?id={s}", .{ref});
+    const shown = handleSigned(a, fake.searcher(), services, .GET, view, null, tyler);
+    try testing.expectEqualStrings("text/plain; charset=utf-8", shown.content_type);
+    try testing.expectEqual(http.Status.not_found, handleSigned(a, fake.searcher(), services, .GET, view, null, .{ .cookie = cookies[1] }).status);
+    try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/chat/attach", null, upload).status);
+    const keep = try std.fmt.allocPrint(a, "id={s}", .{ref});
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .POST, "/chat/keep", null, .{ .cookie = cookies[0], .body = keep }).status);
 }

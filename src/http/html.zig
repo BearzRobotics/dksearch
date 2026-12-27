@@ -214,7 +214,19 @@ pub const AnswerSource = dk.answer.Cited;
 /// The conversation screen (`/chat`): every exchange with its own sources, and the box for the next question.
 pub const Past = struct { id: []const u8, title: []const u8, updated: i64 };
 
+/// A file attached to the chat.
+pub const Attached = struct { ref: []const u8, name: []const u8 };
+
 pub const Chat = struct {
+    may_upload: bool = false,
+    /// Which answer modes may be chosen, in the order of `dk.answer.Depth`, and the one chosen.
+    modes: [4]bool = .{ true, true, true, false },
+    mode: dk.answer.Depth = .strict,
+    /// There is a settings page for this visitor.
+    has_settings: bool = false,
+    /// May copy an attached file into the library.
+    may_keep: bool = false,
+    files: []const Attached = &.{},
     /// The owner's saved conversations, when they are saved.
     past: []const Past = &.{},
     saving: bool = false,
@@ -227,7 +239,6 @@ pub const Chat = struct {
     /// The conversation the next question continues.
     talk: ?[]const u8 = null,
     login: LoginNote = .none,
-    may_fuller: bool = true,
     /// The source list under the question box: `sources`, `collections` and `picked` are used.
     picker: Form = .{},
 };
@@ -235,11 +246,14 @@ pub const Chat = struct {
 pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     try writeHead(w, brand.current.name);
     try w.writeAll("<body class=\"chat\">");
-    try writeLoginButton(w, c.login);
+    // Someone with a settings page logs out there.
+    if (!(c.has_settings and c.saving and c.login == .signed_in)) try writeLoginButton(w, c.login);
     if (c.saving) try writeChatSide(w, c);
     try w.writeAll("<main><header class=\"chat-head\">");
     try writeBrandHeading(w);
-    try w.writeAll("<a href=\"/chat\">New chat</a></header>\n");
+    // The side panel has its own.
+    if (!c.saving) try w.writeAll("<a href=\"/chat\">New chat</a>");
+    try w.writeAll("</header>\n");
     if (c.turns.len == 0 and c.asked == null) try w.writeAll("<p class=\"muted\">Ask a question about your documents. Every answer comes with its sources, to check.</p>\n");
     for (c.turns, 1..) |t, i| {
         const last = i == c.turns.len;
@@ -253,10 +267,10 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try writeEscaped(w, t.question);
             try w.writeAll("</p>");
         }
-        const deep = t.full or t.balanced;
+        const deep = t.full or t.balanced or t.general;
         try w.writeAll(if (deep) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
         var part: Part = .documents;
-        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced) &part else null);
+        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced or t.general) &part else null);
         if (deep) try w.writeAll("</div>");
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
         try w.writeAll("</div>");
@@ -273,21 +287,28 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         try writeEscaped(w, n);
         try w.writeAll("</p>\n");
     }
+    if (c.may_upload) try writeAttached(w, c);
     try w.writeAll("<form class=\"ask\" action=\"/chat#latest\" method=\"get\">");
+    if (c.may_upload) {
+        try w.writeAll("<input type=\"hidden\" name=\"files\" value=\"");
+        try writeFileList(w, c.files, null);
+        try w.writeAll("\">");
+    }
     if (c.talk) |talk| {
         try w.writeAll("<input type=\"hidden\" name=\"talk\" value=\"");
         try writeEscaped(w, talk);
         try w.writeAll("\">");
     }
     try w.writeAll("<textarea name=\"q\" rows=\"3\" required minlength=\"3\" maxlength=\"1000\" placeholder=\"Ask a question (Enter sends, Shift+Enter starts a new line)\" aria-label=\"Ask a question\" enterkeyhint=\"send\"></textarea><button type=\"submit\">Send</button>");
-    // Kept ticked for the follow-ups of a fuller answer.
-    const full = c.turns.len > 0 and c.turns[c.turns.len - 1].full;
-    const balanced = c.turns.len > 0 and c.turns[c.turns.len - 1].balanced;
-    try w.print("<label class=\"full-choice\">Answer <select name=\"mode\"><option value=\"strict\">Strict: what the passages say</option><option value=\"balanced\"{s}>Balanced: compared and connected, sources only</option>", .{if (balanced) " selected" else ""});
-    if (c.may_fuller) try w.print("<option value=\"full\"{s}>Fuller: sources, then the model's own knowledge</option>", .{if (full) " selected" else ""});
+    // These belong to the upload form above, not to the question.
+    if (c.may_upload) try w.writeAll("<span class=\"attach-pick\"><input type=\"file\" name=\"file\" form=\"attach\" accept=\".txt,.md,.svg,.png,.jpg,.jpeg\" required aria-label=\"File to attach\"> <button type=\"submit\" form=\"attach\">Attach</button></span>");
+    try w.writeAll("<label class=\"full-choice\">Answer <select name=\"mode\">");
+    for ([_][2][]const u8{ .{ "strict", "Strict: what the passages say" }, .{ "balanced", "Balanced: compared and connected, sources only" }, .{ "full", "Fuller: sources, then the model's own knowledge" }, .{ "general", "General chat: helped by your sources when they apply" } }, 0..) |m, n| {
+        if (c.modes[n]) try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ m[0], if (@backingInt(c.mode) == n) " selected" else "", m[1] });
+    }
     try w.writeAll("</select></label>");
     const draw = c.turns.len > 0 and c.turns[c.turns.len - 1].draw;
-    if (c.may_fuller) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
+    if (c.modes[2] and !c.has_settings) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.
     if (c.picker.sources.len > 1 or c.picker.collections.len > 0 or c.picker.picked.len > 0) {
         if (c.picker.picked.len == 0) try w.writeAll("<details class=\"answer-sources\"><summary>Answer from: all sources</summary>") else try w.print("<details class=\"answer-sources\"><summary>Answer from: {d} chosen</summary>", .{c.picker.picked.len});
@@ -299,6 +320,92 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     if (c.turns.len > 0 and !c.saving) try w.writeAll("<p class=\"muted small\">This chat is not saved: it is gone if the server restarts. Log in to keep your chats.</p>\n");
     try writeFooter(w);
     try w.writeAll("</main>" ++ search_script ++ "</body></html>\n");
+}
+
+/// The refs of `files`, comma-separated, leaving `without` out.
+fn writeFileList(w: *Writer, files: []const Attached, without: ?usize) Writer.Error!void {
+    var first = true;
+    for (files, 0..) |f, i| {
+        if (without == i) continue;
+        if (!first) try w.writeByte(',');
+        first = false;
+        try writeEscaped(w, f.ref);
+    }
+}
+
+/// The files attached to this chat, and the form the file box of the question bar belongs to.
+fn writeAttached(w: *Writer, c: Chat) Writer.Error!void {
+    const talk = c.talk orelse "";
+    try w.writeAll("<form id=\"attach\" action=\"/chat/attach\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"talk\" value=\"");
+    try writeEscaped(w, talk);
+    try w.writeAll("\"><input type=\"hidden\" name=\"files\" value=\"");
+    try writeFileList(w, c.files, null);
+    try w.writeAll("\"></form>");
+    if (c.files.len == 0) return;
+    try w.writeAll("<ul class=\"attached\" aria-label=\"Attached files\">");
+    for (c.files, 0..) |f, i| {
+        try w.writeAll("<li><a href=\"/chat/file?id=");
+        try writeEscaped(w, f.ref);
+        try w.writeAll("\">");
+        try writeEscaped(w, f.name);
+        try w.writeAll("</a> <a href=\"/chat?talk=");
+        try writeEscaped(w, talk);
+        try w.writeAll("&amp;files=");
+        try writeFileList(w, c.files, i);
+        try w.writeAll("\">remove</a>");
+        if (c.may_keep) {
+            try w.writeAll("<form action=\"/chat/keep\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"");
+            try writeEscaped(w, f.ref);
+            try w.writeAll("\"><input type=\"hidden\" name=\"talk\" value=\"");
+            try writeEscaped(w, talk);
+            try w.writeAll("\"><input type=\"hidden\" name=\"files\" value=\"");
+            try writeFileList(w, c.files, null);
+            try w.writeAll("\"><button type=\"submit\">Add to my library</button></form>");
+        }
+        try w.writeAll("</li>");
+    }
+    try w.writeAll("</ul>\n");
+}
+
+pub const Settings = struct {
+    user: []const u8 = "",
+    may_chat: bool = true,
+    modes: [4]bool = .{ true, true, true, false },
+    profile: dk.profile.Profile = .{},
+    note: ?[]const u8 = null,
+};
+
+pub fn writeSettings(w: *Writer, s: Settings) Writer.Error!void {
+    try writeHead(w, "Settings");
+    try w.writeAll("<body class=\"chat\"><main><header class=\"chat-head\">");
+    try writeBrandHeading(w);
+    try w.writeAll("<a href=\"/chat\">Back to the chat</a></header><h2>Settings</h2>");
+    if (s.user.len > 0) {
+        try w.writeAll("<p class=\"muted small\">Logged in as ");
+        try writeEscaped(w, s.user);
+        try w.writeAll("</p>");
+    }
+    if (s.note) |n| {
+        try w.writeAll("<p class=\"notice\" role=\"status\">");
+        try writeEscaped(w, n);
+        try w.writeAll("</p>");
+    }
+    try w.writeAll("<form class=\"settings\" action=\"/settings\" method=\"post\"><fieldset><legend>Chat</legend><label>A new chat starts in <select name=\"mode\"><option value=\"\">The usual for my account</option>");
+    for ([_][2][]const u8{ .{ "strict", "Strict" }, .{ "balanced", "Balanced" }, .{ "full", "Fuller" }, .{ "general", "General chat" } }, 0..) |m, n| {
+        if (s.modes[n]) try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ m[0], if (std.mem.eql(u8, s.profile.mode, m[0])) " selected" else "", m[1] });
+    }
+    try w.print("</select></label><label><input type=\"checkbox\" name=\"diagrams\" value=\"1\"{s}> Draw diagrams in fuller answers</label></fieldset>", .{if (s.profile.diagrams) " checked" else ""});
+    try w.print("<fieldset><legend>Your profile</legend><p class=\"muted small\">What the assistant should keep in mind about you: what you study, how you like things explained. One thing a line. It shapes how answers are put and is never used as a source.</p><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> Use my profile when answering</label><textarea name=\"notes\" rows=\"10\" aria-label=\"Profile, one thing a line\">", .{if (s.profile.enabled) " checked" else ""});
+    for (s.profile.notes) |n| {
+        try writeEscaped(w, n);
+        try w.writeByte('\n');
+    }
+    try w.writeAll("</textarea><p><a href=\"/settings?toml=1\">See the saved file (TOML)</a></p></fieldset><p><button type=\"submit\" name=\"action\" value=\"save\">Save</button> ");
+    if (s.may_chat) try w.writeAll("<button type=\"submit\" name=\"action\" value=\"suggest\">Suggest from my recent chats</button>");
+    try w.writeAll("</p></form>");
+    if (s.user.len > 0) try w.writeAll("<form action=\"/logout\" method=\"post\"><button type=\"submit\">Log out</button></form>");
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
 }
 
 /// The panel on the left: the saved conversations, latest first. Each opens, and can be renamed or deleted.
@@ -327,7 +434,9 @@ fn writeChatSide(w: *Writer, c: Chat) Writer.Error!void {
         try writeEscaped(w, p.title);
         try w.writeAll("\"><button type=\"submit\" name=\"action\" value=\"rename\">Rename</button><button type=\"submit\" name=\"action\" value=\"delete\">Delete</button></form></details></li>");
     }
-    try w.writeAll("</ul></details></nav>\n");
+    try w.writeAll("</ul></details>");
+    if (c.has_settings) try w.writeAll("<a class=\"settings-link\" href=\"/settings\"><span aria-hidden=\"true\">&#9881;</span> Settings</a>");
+    try w.writeAll("</nav>\n");
 }
 
 /// The answer's text, escaped, with each `[2]` (or `[1, 3]`) that names a source turned into a link to it.
@@ -409,7 +518,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         try w.writeAll("</span>");
         // Not for the model's own part, which the badge at its head speaks for, unless it cites something there.
         if (badges) |part| if (part.* == .documents or c.cites.len > 0) {
-            try w.writeAll(if (c.cites.len == 0) " <span class=\"badge none\">No source</span>" else if (c.supported) " <span class=\"badge ok\" title=\"Its words are in the passage it cites. Read it to be sure.\">&#10003; In source</span>" else " <span class=\"badge check\" title=\"The passage it cites does not clearly say this\">? Check source</span>");
+            try w.writeAll(if (c.cites.len == 0 and a.general) " <span class=\"badge model\">Model: not from your documents</span>" else if (c.cites.len == 0) " <span class=\"badge none\">No source</span>" else if (c.supported) " <span class=\"badge ok\" title=\"Its words are in the passage it cites. Read it to be sure.\">&#10003; In source</span>" else " <span class=\"badge check\" title=\"The passage it cites does not clearly say this\">? Check source</span>");
         };
         if (c.caution) |why| {
             try w.writeAll(" <strong class=\"caution\">&#9888; ");

@@ -552,3 +552,12 @@ details.picker > summary { cursor: pointer; padding: 0.4rem 0.7rem; border: 1px 
 .userform .checks { display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; margin: 0.6rem 0; }
 .userform .checks label { display: inline-flex; flex-direction: row; align-items: center; gap: 0.4rem; margin: 0; width: auto; }
 .picker-list label { display: flex; flex-direction: row; align-items: center; gap: 0.4rem; }
+.attach-pick { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
+.attached { list-style: none; padding: 0; margin: 0.5rem 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.attached li { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.8rem; border: 1px solid var(--border); border-radius: 1rem; }
+.attached form { display: inline; margin: 0; }
+.chat-side { display: flex; flex-direction: column; }
+.chat-side .settings-link { margin-top: auto; padding: 0.7rem 0; text-decoration: none; border-top: 1px solid var(--border); }
+.settings fieldset { margin: 0 0 1rem; border: 1px solid var(--border); border-radius: 6px; }
+.settings label { display: block; margin: 0.4rem 0; }
+.settings textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 0.6rem; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }

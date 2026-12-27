@@ -38,6 +38,16 @@ pub const User = struct {
     /// May ask the chat questions, and may ask for fuller answers.
     chat: bool = true,
     fuller: bool = true,
+    /// May attach files to a chat.
+    upload: bool = true,
+    /// Most attached files kept, and the megabytes they may take together.
+    max_files: u32 = 200,
+    max_mb: u32 = 100,
+    /// The answer modes this account may use besides fuller (above), and the one a new chat starts in (empty: strict).
+    strict: bool = true,
+    balanced: bool = true,
+    general: bool = false,
+    default_mode: []const u8 = "",
     /// Parts of the administration interface: everything; imports and downloads; safe search; ordinary accounts.
     admin: bool = false,
     library: bool = false,
@@ -242,6 +252,8 @@ pub const Store = struct {
         if (!validName(name)) return;
         const dir = self.chatDir(arena, name) catch return;
         Io.Dir.cwd().deleteTree(self.io, dir) catch {};
+        Io.Dir.cwd().deleteTree(self.io, std.fmt.allocPrint(arena, "{s}.files", .{dir}) catch return) catch {};
+        Io.Dir.cwd().deleteFile(self.io, std.fmt.allocPrint(arena, "{s}.profile.toml", .{dir}) catch return) catch {};
     }
 
     /// Where the chats of `user` are kept.

@@ -155,21 +155,31 @@ pub const Client = struct {
 
     /// One answer from `model` to the `system` and `user` messages, without streaming.
     pub fn chat(self: *Client, arena: Allocator, model: []const u8, system: []const u8, user: []const u8, timeout_s: u32) Error![]const u8 {
+        return self.chatWith(arena, model, system, user, &.{}, timeout_s);
+    }
+
+    /// `chat` with pictures (base64) the model is to look at.
+    pub fn chatWith(self: *Client, arena: Allocator, model: []const u8, system: []const u8, user: []const u8, images: []const []const u8, timeout_s: u32) Error![]const u8 {
         if (!validModelName(model)) return error.Refused;
-        const Msg = struct { role: []const u8, content: []const u8 };
-        const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user } };
-        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = false, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{})});
+        const Msg = struct { role: []const u8, content: []const u8, images: ?[]const []const u8 = null };
+        const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user, .images = if (images.len > 0) images else null } };
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = false, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{ .emit_null_optional_fields = false })});
         const answer = try self.call(arena, "/api/chat", .{ .body = body, .timeout_s = timeout_s, .max_bytes = 4 * 1024 * 1024 });
         return parseChat(arena, answer);
     }
 
     /// Like `chat`, but the words are given to `sink` as they come. `timeout_s` is for the whole answer.
     pub fn chatStream(self: *Client, arena: Allocator, model: []const u8, system: []const u8, user: []const u8, timeout_s: u32, sink: Sink) Error![]const u8 {
+        return self.chatStreamWith(arena, model, system, user, &.{}, timeout_s, sink);
+    }
+
+    /// `chatStream` with pictures (base64) the model is to look at.
+    pub fn chatStreamWith(self: *Client, arena: Allocator, model: []const u8, system: []const u8, user: []const u8, images: []const []const u8, timeout_s: u32, sink: Sink) Error![]const u8 {
         if (!have_http) return error.NotAvailable;
         if (!validModelName(model)) return error.Refused;
-        const Msg = struct { role: []const u8, content: []const u8 };
-        const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user } };
-        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = true, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{})});
+        const Msg = struct { role: []const u8, content: []const u8, images: ?[]const []const u8 = null };
+        const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user, .images = if (images.len > 0) images else null } };
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = true, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{ .emit_null_optional_fields = false })});
         var buffer: [2]StreamTask = undefined;
         var select: Io.Select(StreamTask) = .init(self.io, &buffer);
         select.concurrent(.done, streamCall, .{ self, arena, body, sink }) catch return error.Unreachable;

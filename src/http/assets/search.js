@@ -266,3 +266,13 @@
     }
   });
 })();
+
+// Attaching a file reloads the page: what was typed is kept across it.
+"use strict";
+(function () {
+  var area = document.querySelector(".ask textarea[name=q]"), form = document.getElementById("attach");
+  if (!area || !form || !window.sessionStorage) return;
+  var typed = sessionStorage.getItem("dk-typed");
+  if (typed) { area.value = typed; sessionStorage.removeItem("dk-typed"); }
+  form.addEventListener("submit", function () { sessionStorage.setItem("dk-typed", area.value); });
+})();

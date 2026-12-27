@@ -102,6 +102,7 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
         .note = "Applies at the next start. Search still covers everything.",
         .fields = &.{
             .{ .table = "answers", .key = "check_passages", .label = "Check passages before answering", .type = .flag, .default = "false", .help = "The model first drops passages that only share a word with the question. Better answers, one more wait." },
+            .{ .table = "answers", .key = "library_folder", .label = "Folder for attached files you keep", .type = .text, .help = "An administrator's Add to my library copies an attached file here. Give a files source this folder, so that it is indexed." },
             .{ .table = "answers", .key = "leave_out", .label = "Sources to leave out of answers", .type = .text, .placeholder = "anime-*; xkcd-*", .default = "", .help = "Source names separated by ; (a * at the end matches the rest). A person can still pick one of them under Answer from." },
         },
     },

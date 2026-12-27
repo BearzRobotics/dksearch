@@ -1944,8 +1944,11 @@ pub const App = struct {
         }
         try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label></div></fieldset><fieldset><legend>What they may use</legend>", .{if (u.enabled) " checked" else ""});
         try sourceBoxes(w, configured, u);
-        try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> The chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> Fuller answers</label><label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Without safe search</label></div></fieldset>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "", if (u.adult) " checked" else "" });
-        try w.print("<fieldset><legend>Limits</legend><label>Saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one chat at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label></fieldset><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ u.max_chats, u.max_turns, if (new) "Add this user" else "Save" });
+        try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"chat\" value=\"1\"{s}> The chat</label><label><input type=\"checkbox\" name=\"fuller\" value=\"1\"{s}> Fuller answers</label><label><input type=\"checkbox\" name=\"upload\" value=\"1\"{s}> Attach files to chats</label><label><input type=\"checkbox\" name=\"adult\" value=\"1\"{s}> Without safe search</label></div></fieldset>", .{ if (u.chat) " checked" else "", if (u.fuller) " checked" else "", if (u.upload) " checked" else "", if (u.adult) " checked" else "" });
+        try w.print("<fieldset><legend>Chat modes</legend><div class=\"checks\"><label><input type=\"checkbox\" name=\"strict\" value=\"1\"{s}> Strict</label><label><input type=\"checkbox\" name=\"balanced\" value=\"1\"{s}> Balanced</label><label><input type=\"checkbox\" name=\"general\" value=\"1\"{s}> General chat</label></div><p class=\"muted small\">Fuller answers are ticked above.</p><label>A new chat starts in<select name=\"default_mode\">", .{ if (u.strict) " checked" else "", if (u.balanced) " checked" else "", if (u.general) " checked" else "" });
+        for ([_][2][]const u8{ .{ "strict", "Strict" }, .{ "balanced", "Balanced" }, .{ "full", "Fuller" }, .{ "general", "General chat" } }) |m| try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ m[0], if (std.mem.eql(u8, u.default_mode, m[0])) " selected" else "", m[1] });
+        try w.writeAll("</select></label></fieldset>");
+        try w.print("<fieldset><legend>Limits</legend><label>Attached files at most<input type=\"number\" name=\"max_files\" min=\"0\" max=\"10000\" value=\"{d}\"></label><label>Space for attached files, in MB<input type=\"number\" name=\"max_mb\" min=\"0\" max=\"100000\" value=\"{d}\"></label><label>Saved chats at most<input type=\"number\" name=\"max_chats\" min=\"1\" max=\"1000\" value=\"{d}\"></label><label>Questions in one chat at most<input type=\"number\" name=\"max_turns\" min=\"1\" max=\"100\" value=\"{d}\"></label></fieldset><button type=\"submit\" class=\"btn\">{s}</button></form>", .{ u.max_files, u.max_mb, u.max_chats, u.max_turns, if (new) "Add this user" else "Save" });
     }
 
     /// The sources as one line that opens: every source, or those ticked.
@@ -1997,12 +2000,16 @@ pub const App = struct {
         const max_chats = std.fmt.parseInt(u32, params.get("max_chats") orelse "", 10) catch 0;
         const max_turns = std.fmt.parseInt(u32, params.get("max_turns") orelse "", 10) catch 0;
         if (max_chats < 1 or max_chats > 1000 or max_turns < 1 or max_turns > dk.chats.max_turns) return self.pageUsers(arena, csrf, "Give 1 to 1000 saved chats and 1 to 100 questions in a chat.", .bad_request);
+        const max_files = std.fmt.parseInt(u32, params.get("max_files") orelse "200", 10) catch std.math.maxInt(u32);
+        const max_mb = std.fmt.parseInt(u32, params.get("max_mb") orelse "100", 10) catch std.math.maxInt(u32);
+        if (max_files > 10000 or max_mb > 100000) return self.pageUsers(arena, csrf, "Give at most 10000 attached files and 100000 MB.", .bad_request);
+        const default_mode = params.get("default_mode") orelse "";
         // Someone who looks after accounts, without being an administrator, gives no more than they have, and leaves
         // alone those who can sign in here.
         const giver: ?dk.accounts.User = if (page_user) |u| (if (u.admin) null else u) else null;
         if (giver) |me| {
             if ((try store.load(arena)).find(name)) |old| if (old.manages()) return self.pageUsers(arena, csrf, "Only an administrator can change that account.", .forbidden);
-            var within = (!wantsAll(params) or me.allSources()) and (params.get("adult") == null or me.adult);
+            var within = (!wantsAll(params) or me.allSources()) and (params.get("adult") == null or me.adult) and (params.get("general") == null or me.general);
             if (!me.allSources()) for (wanted) |want| {
                 for (me.sources) |mine| {
                     if (std.mem.eql(u8, mine, want)) break;
@@ -2015,6 +2022,13 @@ pub const App = struct {
         store.put(self.gpa, arena, .{
             .chat = params.get("chat") != null,
             .fuller = params.get("fuller") != null,
+            .upload = params.get("upload") != null,
+            .strict = params.get("strict") != null,
+            .balanced = params.get("balanced") != null,
+            .general = params.get("general") != null,
+            .default_mode = if (std.meta.stringToEnum(dk.answer.Depth, default_mode) != null) default_mode else "",
+            .max_files = max_files,
+            .max_mb = max_mb,
             .admin = giver == null and (std.mem.eql(u8, kind, "admin") or (parts and params.get("admin") != null)),
             .library = parts and params.get("library") != null,
             .safety = parts and params.get("safety") != null,

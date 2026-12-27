@@ -94,6 +94,8 @@ Not yet placed in the order: GovInfo and CourtListener, US and other countries' 
 - **Public instance:** the guide for a small hosted server and the three ways to reach the home server (WireGuard, dynamic DNS, a static address) are written (`docs/deploy/`); putting `dksearch.org` online is the owner's step.
 - **Import `/stuff/Pics`** when the owner asks (the safe-search PIN is set).
 
+- **Research projects and relation charts**, once chat answers are good: saved sources in groups, how they relate, SVG/PNG charts ([design](design/research-projects.md)).
+
 ## Later, optional
 
 - **A public network:** discovery, reputation and abuse handling for nodes that do not know each other. Needs the signed node identity (ADR 0040) to have been used first.

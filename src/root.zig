@@ -36,6 +36,8 @@ pub const identity = @import("identity.zig");
 pub const fallback = @import("fallback.zig");
 pub const ollama = @import("ollama.zig");
 pub const answer = @import("answer.zig");
+pub const attachments = @import("attachments.zig");
+pub const profile = @import("profile.zig");
 pub const catalog = @import("catalog.zig");
 pub const works = @import("works.zig");
 pub const accounts = @import("accounts.zig");
@@ -169,6 +171,8 @@ test {
     if (connectors.have_crawler) _ = connectors.archive;
     if (connectors.have_crawler) _ = connectors.peer;
     _ = @import("sqlite.zig");
+    _ = @import("attachments.zig");
+    _ = @import("profile.zig");
 }
 
 test "the vendored xml-zig library is available" {

@@ -44,6 +44,8 @@ pub const Limits = struct {
     /// every body without reading it; the admin interface allows a few KiB
     /// for its login form. Chunked bodies are never accepted.
     max_body_bytes: u32 = 0,
+    /// Largest body of the chat's file upload, taken only with a cookie; the handler decides whose it is. Zero: none.
+    upload_max_bytes: u32 = 0,
     /// On a graceful stop, how long requests already being handled may take.
     shutdown_grace_ms: u32 = 5_000,
 };
@@ -122,7 +124,7 @@ const PublicApp = struct {
 
     fn handle(ptr: *anyopaque, arena: Allocator, req: Request) handler.Response {
         const self: *PublicApp = @ptrCast(@alignCast(ptr));
-        return handler.handleSigned(arena, self.searcher, self.services, req.method, req.target, req.authorization, .{ .cookie = req.cookie, .body = req.body, .host = req.host, .accept_language = req.accept_language, .signed = req.signed, .nonce_only = req.nonce_only });
+        return handler.handleSigned(arena, self.searcher, self.services, req.method, req.target, req.authorization, .{ .cookie = req.cookie, .body = req.body, .content_type = req.content_type, .host = req.host, .accept_language = req.accept_language, .signed = req.signed, .nonce_only = req.nonce_only });
     }
 
     var dummy_for_tests: PublicApp = .{ .searcher = FixedSearch.searcher() };
@@ -387,7 +389,14 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
         // Chunked bodies, `Expect: 100-continue`, and bodies larger than this
         // listener allows are refused unread; the public listener allows none.
         const clen = req.head.content_length orelse 0;
-        const too_big = clen > lim.max_body_bytes or req.head.transfer_encoding != .none or req.head.expect != null;
+        var most = lim.max_body_bytes;
+        if (lim.upload_max_bytes > most and req.head.method == .POST and std.mem.eql(u8, req.head.target, "/chat/attach")) {
+            var sent = req.iterateHeaders();
+            while (sent.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
+                most = lim.upload_max_bytes;
+            };
+        }
+        const too_big = clen > most or req.head.transfer_encoding != .none or req.head.expect != null;
         if (too_big) {
             req.respond("request body not accepted\n", .{
                 .status = if (lim.max_body_bytes == 0) .bad_request else .payload_too_large,
