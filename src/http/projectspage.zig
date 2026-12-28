@@ -57,7 +57,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
     }
     try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
     try esc(w, id);
-    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
 }
 
 pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
@@ -68,7 +68,7 @@ fn editForm(w: *Writer, id: []const u8, n: u32, action: []const u8, button: []co
 }
 
 /// One file: the picture, what it says, and the authorities it names, to add as sources.
-pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit) Writer.Error!void {
+pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8) Writer.Error!void {
     try begin(w, f.name);
     try w.print("<p><a href=\"/projects?id={s}\">", .{id});
     try esc(w, p.title);
@@ -82,13 +82,17 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
         if (e.out) {
             try w.writeAll("<p>A copy is out as <code>");
             try esc(w, e.copy);
-            try w.writeAll("</code> in the editor's <code>/dksearch</code> folder. <a href=\"");
-            try esc(w, e.url);
-            try w.writeAll("\" target=\"_blank\" rel=\"noopener\">Open the editor</a>, save there under the same name, then bring it back. Your original stays as it is.</p>");
+            try w.writeAll("</code> in the shared folder.");
+            if (e.url.len > 0) {
+                try w.writeAll(" <a href=\"");
+                try esc(w, e.url);
+                try w.writeAll("\" target=\"_blank\" rel=\"noopener\">Open the browser editor</a> (the folder is <code>/dksearch</code> there), or edit it from your own computer.");
+            }
+            try w.writeAll(" Save under the same name, then bring it back. Your original stays as it is.</p>");
             try editForm(w, id, f.id, "edit-back", "Bring it back");
             try editForm(w, id, f.id, "edit-drop", "Discard the copy");
         } else {
-            try editForm(w, id, f.id, "edit-out", "Edit a copy in the editor");
+            try editForm(w, id, f.id, "edit-out", "Edit a copy");
         }
         try w.writeAll("</fieldset>");
     }
@@ -129,7 +133,9 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
         }
         try w.writeAll("</ul><button type=\"submit\" class=\"btn\">Add the ticked ones as sources</button></form>\n");
     }
-    if (words.len > 0) {
+    if (paras.len > 0) {
+        try writeMarked(w, id, f, paras);
+    } else if (words.len > 0) {
         try w.writeAll("<details><summary>Its text</summary><pre style=\"white-space:pre-wrap\">");
         try esc(w, words);
         try w.writeAll("</pre></details>");
@@ -137,6 +143,57 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
     try formStart(w, id, "remove-file");
     try w.print("<input type=\"hidden\" name=\"file\" value=\"{d}\"><button type=\"submit\" class=\"btn\">Remove this file from the project</button></form>\n", .{f.id});
     try end(w);
+}
+
+/// A paragraph with the marked words highlighted: the whole of it when a mark names none.
+fn writeParagraph(w: *Writer, f: dk.projects.File, n: u32, para: []const u8) Writer.Error!void {
+    var whole = false;
+    for (f.marks) |m| if (m.para == n and (m.words.len == 0 or std.mem.indexOf(u8, para, m.words) == null)) {
+        whole = true;
+    };
+    try w.print("<p id=\"p{d}\" style=\"white-space:pre-wrap\">", .{n});
+    if (whole) try w.writeAll("<mark>");
+    var at: usize = 0;
+    while (at < para.len) {
+        // The earliest marked words from here, the longest of those that start together.
+        var from: usize = para.len;
+        var len: usize = 0;
+        for (f.marks) |m| {
+            if (m.para != n or m.words.len == 0 or whole) continue;
+            const found = std.mem.indexOfPos(u8, para, at, m.words) orelse continue;
+            if (found < from or (found == from and m.words.len > len)) {
+                from = found;
+                len = m.words.len;
+            }
+        }
+        try esc(w, para[at..from]);
+        if (from == para.len) break;
+        try w.writeAll("<mark>");
+        try esc(w, para[from..][0..len]);
+        try w.writeAll("</mark>");
+        at = from + len;
+    }
+    if (whole) try w.writeAll("</mark>");
+    try w.writeAll("</p>");
+}
+
+/// A text file as paragraphs that can be highlighted and noted on.
+fn writeMarked(w: *Writer, id: []const u8, f: dk.projects.File, paras: []const []const u8) Writer.Error!void {
+    try w.writeAll("<h3>Your copy</h3><p class=\"muted small\">Open ¶ beside a paragraph to highlight words of it, or all of it, and to leave a note. The text itself is not changed.</p>");
+    for (paras, 1..) |para, i| {
+        const n: u32 = @intCast(i);
+        try writeParagraph(w, f, n, para);
+        for (f.marks, 0..) |m, at| {
+            if (m.para != n) continue;
+            try w.writeAll("<blockquote class=\"small\">");
+            try esc(w, if (m.note.len > 0) m.note else "Highlighted");
+            try formStart(w, id, "unmark");
+            try w.print("<input type=\"hidden\" name=\"n\" value=\"{d}\"><input type=\"hidden\" name=\"at\" value=\"{d}\"><button type=\"submit\" class=\"btn small\">Remove mark</button></form></blockquote>", .{ f.id, at });
+        }
+        try w.print("<details class=\"small\"><summary>¶{d}</summary>", .{n});
+        try formStart(w, id, "mark");
+        try w.print("<input type=\"hidden\" name=\"n\" value=\"{d}\"><input type=\"hidden\" name=\"para\" value=\"{d}\"><label>Words to highlight (empty: all of it) <input type=\"text\" name=\"words\" maxlength=\"1000\"></label><label>Note <textarea name=\"note\" rows=\"2\"></textarea></label><button type=\"submit\" class=\"btn small\">Mark</button></form></details>", .{ f.id, n });
+    }
 }
 
 fn sourceName(w: *Writer, p: Project, id: u32) Writer.Error!void {
@@ -297,6 +354,10 @@ fn writeSource(w: *Writer, id: []const u8, p: Project, s: dk.projects.Source) Wr
     try w.writeAll("</textarea></label><label>Note<textarea name=\"note\" rows=\"3\">");
     try esc(w, s.note);
     try w.writeAll("</textarea></label><button type=\"submit\" class=\"btn\">Save</button></form>");
+    if (std.mem.startsWith(u8, s.href, "/doc/")) {
+        try formStart(w, id, "keep-copy");
+        try w.print("<input type=\"hidden\" name=\"source\" value=\"{d}\"><button type=\"submit\" class=\"btn small\">Keep my own copy to mark up</button></form>", .{s.id});
+    }
     try formStart(w, id, "remove-source");
     try w.print("<input type=\"hidden\" name=\"source\" value=\"{d}\"><button type=\"submit\" class=\"btn danger small\">Remove from the project</button></form></details></li>", .{s.id});
 }
@@ -322,7 +383,9 @@ fn writeGroup(w: *Writer, id: []const u8, p: Project, group: u32, depth: usize) 
     }
 }
 
-pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8) Writer.Error!void {
+pub const Found = struct { name: []const u8, href: []const u8, snippet: []const u8 };
+
+pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8, find: []const u8, found: []const Found) Writer.Error!void {
     try begin(w, p.title);
     try w.writeAll("<p><a href=\"/projects\">&larr; Projects</a></p><h2 class=\"doctitle\">");
     try esc(w, p.title);
@@ -332,8 +395,27 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8)
         try esc(w, n);
         try w.writeAll("</p>");
     }
+    try w.print("<form action=\"/projects\" method=\"get\" role=\"search\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"search\" name=\"find\" maxlength=\"200\" aria-label=\"Search this project\" placeholder=\"Search this project\" value=\"", .{id});
+    try esc(w, find);
+    try w.writeAll("\"> <button type=\"submit\" class=\"btn\">Search</button></form>");
+    if (find.len > 0) {
+        if (found.len == 0) try w.writeAll("<p class=\"muted\">Nothing in this project holds all those words.</p>") else {
+            try w.writeAll("<ul>");
+            for (found) |f| {
+                try w.writeAll("<li><a href=\"");
+                try esc(w, f.href);
+                try w.writeAll("\">");
+                try esc(w, f.name);
+                try w.writeAll("</a> <span class=\"muted small\">");
+                try esc(w, f.snippet);
+                try w.writeAll("</span></li>");
+            }
+            try w.writeAll("</ul>");
+        }
+    }
     try writeGroup(w, id, p, 0, 0);
     try writeFiles(w, id, p);
+    try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
     try w.writeAll("<p>Start writing (Word files):");
     for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
     try w.writeAll("</p>");

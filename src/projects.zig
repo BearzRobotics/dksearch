@@ -45,6 +45,82 @@ pub const Source = struct {
 
 pub const max_relations = 4000;
 
+/// Puts `add` on the file numbered `file`, or takes away its mark number `drop`.
+fn remark(arena: Allocator, p: *Project, file: u32, add: ?Mark, drop: ?usize) error{ OutOfMemory, NotFound, TooMany }!void {
+    const files = try arena.dupe(File, p.files);
+    for (files) |*f| {
+        if (f.id != file) continue;
+        var marks: std.ArrayList(Mark) = .empty;
+        for (f.marks, 0..) |m, i| if (drop == null or i != drop.?) try marks.append(arena, m);
+        if (drop != null and marks.items.len == f.marks.len) return error.NotFound;
+        if (add) |m| {
+            if (m.para == 0) return error.NotFound;
+            if (marks.items.len >= max_marks) return error.TooMany;
+            try marks.append(arena, .{ .para = m.para, .words = cut(m.words, 1000), .note = cut(m.note, 4000) });
+        }
+        f.marks = marks.items;
+        p.files = files;
+        return;
+    }
+    return error.NotFound;
+}
+
+/// The paragraphs of a text: what stands between blank lines. Marks count these.
+pub fn paragraphs(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitSequence(u8, text, "\n\n");
+    while (it.next()) |raw| {
+        const para = std.mem.trim(u8, raw, " \t\r\n");
+        if (para.len > 0) try out.append(arena, para);
+    }
+    return out.items;
+}
+
+/// Whether `word` is in `text`, whatever its case.
+fn has(text: []const u8, word: []const u8) bool {
+    return std.ascii.findIgnoreCase(text, word) != null;
+}
+
+/// The words of `question` worth looking for: four letters or more.
+pub fn questionWords(arena: Allocator, question: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var words = std.mem.tokenizeAny(u8, question, " \t\r\n.,;:?!\"'()[]");
+    while (words.next()) |w| {
+        if (w.len >= 4 and out.items.len < 24) try out.append(arena, w);
+    }
+    return out.items;
+}
+
+/// How many of `words` `text` holds.
+pub fn matching(text: []const u8, words: []const []const u8) u32 {
+    var n: u32 = 0;
+    for (words) |w| {
+        if (has(text, w)) n += 1;
+    }
+    return n;
+}
+
+/// The sources of `p` to read for `question`, `max` at most: those sharing most of its words, or, when none shares any
+/// ("what have I gathered?"), the first.
+pub fn relevant(arena: Allocator, p: Project, question: []const u8, max: usize) Allocator.Error![]const Source {
+    const words = try questionWords(arena, question);
+    const Scored = struct { source: Source, score: u32 };
+    var scored: std.ArrayList(Scored) = .empty;
+    for (p.sources) |s| {
+        const score = 3 * (matching(s.title, words) + matching(s.cite, words)) + matching(s.passage, words) + matching(s.note, words);
+        if (score > 0) try scored.append(arena, .{ .source = s, .score = score });
+    }
+    std.mem.sort(Scored, scored.items, {}, struct {
+        fn more(_: void, a: Scored, b: Scored) bool {
+            return a.score > b.score;
+        }
+    }.more);
+    if (scored.items.len == 0) return p.sources[0..@min(p.sources.len, max)];
+    const out = try arena.alloc(Source, @min(scored.items.len, max));
+    for (out, scored.items[0..out.len]) |*o, s| o.* = s.source;
+    return out;
+}
+
 /// An arrow of the chart: `from` relies on, or is otherwise tied to, `to`.
 pub const Relation = struct { from: u32, to: u32, label: []const u8 = "" };
 
@@ -57,7 +133,14 @@ pub const File = struct {
     name: []const u8,
     size: u64,
     added: i64 = 0,
+    /// What the person marked in it (text files): the file itself is not written.
+    marks: []const Mark = &.{},
 };
+
+pub const max_marks = 1000;
+
+/// A highlight or a note on one paragraph, counted from 1. Without `words` the whole paragraph is marked.
+pub const Mark = struct { para: u32, words: []const u8 = "", note: []const u8 = "" };
 
 pub const FileKind = enum {
     svg,
@@ -66,6 +149,11 @@ pub const FileKind = enum {
     pdf,
     md,
     txt,
+    /// GIMP, Krita, Blender and FreeCAD: kept and edited, never read or shown.
+    xcf,
+    kra,
+    blend,
+    fcstd,
 
     pub fn contentType(self: FileKind) []const u8 {
         return switch (self) {
@@ -74,6 +162,7 @@ pub const FileKind = enum {
             .jpg => "image/jpeg",
             .pdf => "application/pdf",
             .md, .txt => "text/plain; charset=utf-8",
+            .xcf, .kra, .blend, .fcstd => "application/octet-stream",
         };
     }
 
@@ -98,6 +187,11 @@ fn fits(kind: FileKind, data: []const u8) bool {
         .pdf => std.mem.startsWith(u8, data, "%PDF-"),
         .svg => std.mem.indexOf(u8, data[0..@min(data.len, 64 * 1024)], "<svg") != null and std.unicode.utf8ValidateSlice(data),
         .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
+        .xcf => std.mem.startsWith(u8, data, "gimp xcf"),
+        // Both are zip files.
+        .kra, .fcstd => std.mem.startsWith(u8, data, "PK\x03\x04"),
+        // Plain, or compressed with zstd or gzip as Blender saves it.
+        .blend => std.mem.startsWith(u8, data, "BLENDER") or std.mem.startsWith(u8, data, "\x28\xb5\x2f\xfd") or std.mem.startsWith(u8, data, "\x1f\x8b"),
     };
 }
 
@@ -138,7 +232,11 @@ pub const Change = union(enum) {
     add_source: Source,
     edit_source: struct { id: u32, group: u32, cite: []const u8, passage: []const u8, note: []const u8 },
     remove_source: u32,
+    add_mark: struct { file: u32, mark: Mark },
+    remove_mark: struct { file: u32, at: usize },
     add_relation: Relation,
+    /// A chart from elsewhere: its boxes as sources of a new group, placed as they stood, and its arrows.
+    import: struct { name: []const u8, boxes: []const Source, arrows: []const Relation },
     remove_relation: struct { from: u32, to: u32 },
     /// Boxes put somewhere on the chart, or all let go of again.
     place: []const @import("chart.zig").Place,
@@ -249,6 +347,34 @@ pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
             var kept: std.ArrayList(Relation) = .empty;
             for (p.relations) |r| if (r.from != id and r.to != id) try kept.append(arena, r);
             p.relations = kept.items;
+        },
+        .add_mark => |new| try remark(arena, &p, new.file, new.mark, null),
+        .remove_mark => |gone| try remark(arena, &p, gone.file, null, gone.at),
+        .import => |in| {
+            if (in.boxes.len == 0) return error.Empty;
+            if (groups.items.len >= max_groups or sources.items.len + in.boxes.len > max_sources or p.relations.len + in.arrows.len > max_relations) return error.TooMany;
+            p.last += 1;
+            const group = p.last;
+            const name = cut(in.name, max_name_bytes);
+            try groups.append(arena, .{ .id = group, .name = if (name.len > 0) name else "Imported chart", .parent = 0 });
+            const ids = try arena.alloc(u32, in.boxes.len);
+            for (in.boxes, ids) |box, *id| {
+                var new = tidy(box);
+                if (new.title.len == 0) new.title = "(untitled)";
+                new.group = group;
+                p.last += 1;
+                new.id = p.last;
+                id.* = new.id;
+                try sources.append(arena, new);
+            }
+            // An arrow names its boxes by their places in the list.
+            var relations: std.ArrayList(Relation) = .empty;
+            try relations.appendSlice(arena, p.relations);
+            for (in.arrows) |a| {
+                if (a.from >= ids.len or a.to >= ids.len or a.from == a.to) continue;
+                try relations.append(arena, .{ .from = ids[a.from], .to = ids[a.to], .label = cut(a.label, 60) });
+            }
+            p.relations = relations.items;
         },
         .add_relation => |new| {
             if (new.from == new.to or p.source(new.from) == null or p.source(new.to) == null) return error.NotFound;
@@ -481,7 +607,15 @@ fn write(w: *std.Io.Writer, p: Project) std.Io.Writer.Error!void {
     try writeSources(w, p, 0);
     try writeGroups(w, p, 0, 2);
     if (p.files.len > 0) try w.writeAll("\n## Files\n\n");
-    for (p.files) |f| try w.print("- {s}\n", .{f.name});
+    for (p.files) |f| {
+        try w.print("- {s}\n", .{f.name});
+        for (f.marks) |m| {
+            try w.print("  - paragraph {d}", .{m.para});
+            if (m.words.len > 0) try w.print(", “{s}”", .{m.words});
+            if (m.note.len > 0) try w.print(": {s}", .{m.note});
+            try w.writeByte('\n');
+        }
+    }
 }
 
 fn writeGroups(w: *std.Io.Writer, p: Project, parent: u32, level: usize) std.Io.Writer.Error!void {
@@ -599,4 +733,29 @@ test "files are kept by number within the account's space, and go with the proje
     try std.testing.expect(again != n);
     try std.testing.expect(try store.delete(a, &id));
     try std.testing.expect(try store.readFile(a, &id, again) == null);
+}
+
+test "a question reads the project's sources that share its words, or the first when none does" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p: Project = .{ .title = "t", .sources = &.{ .{ .id = 1, .title = "Fishing licences" }, .{ .id = 2, .title = "A case", .passage = "the right to TRAVEL freely" }, .{ .id = 3, .title = "Travel and highways" } } };
+    const found = try relevant(a, p, "Is there a right to travel?", 5);
+    try std.testing.expectEqual(@as(usize, 2), found.len);
+    try std.testing.expectEqual(@as(u32, 3), found[0].id);
+    try std.testing.expectEqual(@as(usize, 2), (try relevant(a, p, "why?", 2)).len);
+}
+
+test "marks are kept with a file and counted by its paragraphs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(@as(usize, 2), (try paragraphs(a, "one\n\n\n\n two \n")).len);
+    var p: Project = .{ .title = "t", .files = &.{.{ .id = 7, .name = "a.md", .size = 1 }} };
+    try remark(a, &p, 7, .{ .para = 2, .words = "two", .note = "n" }, null);
+    try std.testing.expectEqual(@as(usize, 1), p.files[0].marks.len);
+    try std.testing.expectError(error.NotFound, remark(a, &p, 7, .{ .para = 0 }, null));
+    try remark(a, &p, 7, null, 0);
+    try std.testing.expectEqual(@as(usize, 0), p.files[0].marks.len);
+    try std.testing.expectError(error.NotFound, remark(a, &p, 7, null, 0));
 }

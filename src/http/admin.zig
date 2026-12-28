@@ -978,7 +978,7 @@ pub const App = struct {
         self.editMutex().lockUncancelable(self.io);
         defer self.editMutex().unlock(self.io);
         const text = self.readConfigText(arena) orelse return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "config_unreadable", .message = "cannot read the configuration file" });
-        const saved = switch (try editorcard.change(arena, text, params)) {
+        const saved = switch (try editorcard.change(arena, text, params, self.opts.data_dir)) {
             .ok => |ok| ok,
             .refused => |why| return self.renderSettings(arena, try csrfCopy(arena, auth), null, why, null, .bad_request),
         };

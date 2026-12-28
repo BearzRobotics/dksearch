@@ -1072,9 +1072,20 @@ Projects are one private JSON file each, in `data_dir/projects/` (an account's i
 In chat, each source under **Check the sources** that is a document of this server has **Save to a project**: the
 form opens in a new tab with the passage filled in, to choose the project and group.
 
+Chat also has a **Project** picker. With one chosen, the sources of the project that share the question's words (the
+passage kept, or that part of the document, with your note) and up to two of its SVG or text files are read before the
+rest of the library, and are never weeded out. **Save answer** under an answer keeps it, with the titles of its
+sources, in a project. A project's page searches its sources and written files for words.
+
+A source that is a document of this server has **Keep my own copy to mark up**: its text is saved as a file of the
+project, with the date and where it came from. In a text or Markdown file, open the ¶ beside a paragraph to highlight
+words of it, or all of it, and to leave a note. Marks are kept with the project, shown in its Markdown download, and
+never change the library's document. The page reads the first 512 KB of a longer file.
+
 # FILES IN A PROJECT
 
-A project keeps files beside its sources: SVG, PNG, JPEG, PDF, Markdown and text, up to 100 MB each, within the
+A project keeps files beside its sources: SVG, PNG, JPEG, PDF, Markdown and text, and GIMP, Krita, Blender and
+FreeCAD files (kept and edited, not read or shown), up to 100 MB each, within the
 account's space limit (2 GB for the owner). A drawing is shown only in a sandbox, where it can run no script and
 load nothing. A file's page shows the picture, the text written in it (SVG and text files), and the references it
 names, each with a link to read it and a box to add it to the project's sources. **The original file is never
@@ -1107,6 +1118,70 @@ the container, and everything in the shared folder is open to anyone who can use
 your machine or home network, and never put it on the internet. Run it with the same user id as dksearch. dksearch
 does not take the word of what is in the folder: a link or anything but a plain file is not read.
 
+## A fuller editor image
+
+LinuxServer's image may carry an older Inkscape and few fonts. `contrib/inkscape-editor/Dockerfile` builds one with
+Inkscape 1.4.4, what its extensions call, and many fonts (about 6 GB; building it downloads several GB and needs no
+change to dksearch):
+
+    docker build -t dksearch-inkscape:1.4.4 contrib/inkscape-editor
+
+Use that name in place of the image in the `docker run` command. To have your own fonts, add
+`-v "$HOME/.local/share/fonts:/usr/share/fonts/yours:ro"`; without them a drawing that uses them is shown with others.
+The image is yours to rebuild for updates.
+
+# EDITING WITH YOUR OWN PROGRAMS
+
+You can edit working copies on your own computer, with its programs, fonts and graphics card. No container is needed.
+
+**1. Turn it on.** **Settings**, *Editing files*: tick *Offer Edit a copy with no browser editor* and save, then
+restart. The folder is `editing/` in the data directory unless you name another. In the file it is:
+
+    [editor]
+    folder = "/srv/dksearch/data/editing"
+
+**2. Share the folder with Samba** on the dksearch machine, adding to `/etc/samba/smb.conf`:
+
+    [dksearch-editing]
+       path = /srv/dksearch/data/editing
+       valid users = YOURNAME
+       force user = DKSEARCHUSER
+       read only = no
+
+`DKSEARCHUSER` is the user dksearch runs as, so that what you save it can read. Then:
+
+    sudo smbpasswd -a YOURNAME
+    sudo systemctl reload smbd
+
+Each folder above the shared one must let that user in.
+
+**3. Connect.** Windows: `\\SERVER\dksearch-editing` in File Explorer. Ubuntu and other desktops:
+`smb://SERVER/dksearch-editing` in the file manager.
+
+**4. Edit.** On a project file's page press **Edit a copy**, open the copy from the share, save under the same name,
+and press **Bring it back**. It becomes a new file; the original is never written.
+
+Anyone who can open the share can change the working copies, so name who may.
+
+# REACHING DKSEARCH AWAY FROM HOME
+
+Do not forward the administration port (8081 unless changed), Samba (445) or a browser editor (3001) from your router.
+The administration interface has no TLS of its own and listens on `127.0.0.1` for that reason.
+
+**A VPN (recommended).** WireGuard, or a service built on it such as Tailscale, puts your laptop on your home network.
+Samba then works as at home. For the administration interface and search, either set `[admin] address` and `[server]
+address` to the machine's VPN address, or keep them on `127.0.0.1` and use the tunnel below over the VPN.
+
+**An SSH tunnel.** If the machine runs an SSH server:
+
+    ssh -N -L 8081:127.0.0.1:8081 -L 8080:127.0.0.1:8080 you@SERVER
+
+Then open `http://127.0.0.1:8081` on the laptop. The second `-L` is the public side (use your own ports), so that the
+administration interface's link to the search page works. Nothing in dksearch changes.
+
+**A reverse proxy with HTTPS** also works; set `[admin] cookie_secure = true`. It puts the sign-in page in front of
+the whole internet, so prefer one of the above for administration.
+
 # RELATIONS AND CHARTS
 
 A project's sources can be related (`A` *relies on* `B`, or words of your own). dksearch proposes an arrow where one
@@ -1114,6 +1189,10 @@ source's document holds another's citation; you add the ones that are right. The
 relies above what is relied on, of the whole project, one group and those inside it, or what follows from one source.
 It opens in Inkscape. Move boxes there (each as a whole), save, and give the drawing back on the chart's page: the
 places are kept when it is drawn again. For a PNG, export from Inkscape.
+
+A chart drawn in **Dia** can be imported on the project's page: each box with words becomes a source in a new group,
+the first line its title and the first line holding a reference its citation, placed as it stood; each line joining two
+boxes becomes a relation *relies on*, pointing the way its arrowhead does. Check both afterwards. Up to 500 boxes.
 
 # TEMPLATES
 

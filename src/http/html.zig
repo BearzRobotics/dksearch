@@ -259,7 +259,12 @@ pub const Past = struct { id: []const u8, title: []const u8, updated: i64 };
 /// A file attached to the chat.
 pub const Attached = struct { ref: []const u8, name: []const u8 };
 
+pub const ProjectChoice = struct { id: []const u8, title: []const u8 };
+
 pub const Chat = struct {
+    /// This visitor's research projects, and the one being asked in.
+    projects: []const ProjectChoice = &.{},
+    project: []const u8 = "",
     may_upload: bool = false,
     /// May speak a question instead of typing it.
     may_dictate: bool = false,
@@ -336,6 +341,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try w.writeAll("\">This answer: </p>");
         }
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
+        if (c.may_save and c.projects.len > 0) try writeKeepAnswer(w, c, t);
         try w.writeAll("</div>");
         try writeFacts(w, t, i, last, c.may_mark, c.may_save);
         try w.writeAll("</section>\n");
@@ -377,6 +383,11 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     try w.writeAll("<button type=\"submit\" class=\"send\" aria-label=\"Send\" title=\"Send\">&#8593;</button></div>");
     // Without the script, choosing a file does not send it by itself.
     if (c.may_upload) try w.writeAll("<noscript><button type=\"submit\" form=\"attach\">Attach the chosen file</button></noscript>");
+    if (c.projects.len > 0) {
+        try w.writeAll("<label class=\"full-choice\">Project <select name=\"project\"><option value=\"\">none</option>");
+        try writeProjectOptions(w, c.projects, c.project);
+        try w.writeAll("</select> <span class=\"muted small\">its sources and files are read first</span></label>");
+    }
     const draw = c.turns.len > 0 and c.turns[c.turns.len - 1].draw;
     if (c.modes[2] and !c.has_settings) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.
@@ -757,6 +768,33 @@ fn writeCiteAs(w: *Writer, title: []const u8, year: ?u16) Writer.Error!void {
 fn markedAs(s: dk.answer.Cited) []const u8 {
     if (s.url.len > 0) return s.url;
     return if (std.mem.startsWith(u8, s.href, "/doc/") and s.href.len >= 37) s.href[5..37] else s.href;
+}
+
+fn writeProjectOptions(w: *Writer, projects: []const ProjectChoice, chosen: []const u8) Writer.Error!void {
+    for (projects) |project| {
+        try w.print("<option value=\"{s}\"{s}>", .{ project.id, if (std.mem.eql(u8, project.id, chosen)) " selected" else "" });
+        try writeEscaped(w, project.title);
+        try w.writeAll("</option>");
+    }
+}
+
+/// The form that keeps an answer, with the sources it cites, in a project.
+fn writeKeepAnswer(w: *Writer, c: Chat, t: dk.answer.Turn) Writer.Error!void {
+    try w.writeAll("<form class=\"small\" action=\"/projects\" method=\"post\" target=\"_blank\"><input type=\"hidden\" name=\"action\" value=\"add-passage\"><input type=\"hidden\" name=\"title\" value=\"");
+    try writeEscaped(w, t.question[0..utf8Cut(t.question, 300)]);
+    try w.writeAll("\"><input type=\"hidden\" name=\"passage\" value=\"");
+    try writeEscaped(w, t.answer[0..utf8Cut(t.answer, dk.projects.max_text_bytes)]);
+    try w.writeAll("\"><input type=\"hidden\" name=\"note\" value=\"An answer from chat, written by a language model: check it against its sources.");
+    var used: usize = 0;
+    for (t.sources) |s| {
+        if (used > 4000) break;
+        try w.print("&#10;[{d}] ", .{s.n});
+        try writeEscaped(w, s.title);
+        used += s.title.len + 8;
+    }
+    try w.writeAll("\"><label>Keep this answer in <select name=\"id\">");
+    try writeProjectOptions(w, c.projects, t.project);
+    try w.writeAll("</select></label> <button type=\"submit\" class=\"btn small\">Save answer</button></form>");
 }
 
 fn utf8Cut(text: []const u8, max: usize) usize {

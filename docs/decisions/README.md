@@ -139,3 +139,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0120 | Relation charts drawn by dksearch |
 | 0121 | Templates are Word files made by dksearch |
 | 0122 | Drawings are edited in a container, through a shared folder |
+| 0123 | Importing Dia charts |
+| 0124 | Writing a draft in the document server (proposed) |

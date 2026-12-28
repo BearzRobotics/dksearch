@@ -489,7 +489,8 @@ pub const FallbackProvider = struct {
 };
 
 pub const Editor = struct {
-    url: []const u8,
+    /// The editor in the browser; empty when only the folder is shared.
+    url: []const u8 = "",
     /// Null for `editing` in the data directory.
     folder: ?[]const u8 = null,
 };
@@ -1175,7 +1176,9 @@ fn readDocServer(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagno
 fn readEditor(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) Error!?Editor {
     const t = (try subTable(src, root, "editor", diag)) orelse return null;
     try checkKeys(src, "editor", t, &[_][]const u8{ "url", "folder" }, diag);
-    var e: Editor = .{ .url = try baseAddress(a, src, "editor.url", try reqStr(src, "editor", t, "url", diag), diag) };
+    var e: Editor = .{};
+    // Without an address there is only the shared folder, which a person mounts and edits from.
+    if (try str(src, "editor", t, "url", diag)) |s| e.url = try baseAddress(a, src, "editor.url", s, diag);
     if (try str(src, "editor", t, "folder", diag)) |s| e.folder = try a.dupe(u8, s);
     return e;
 }

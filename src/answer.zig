@@ -619,6 +619,8 @@ pub const Turn = struct {
     general: bool = false,
     /// Files attached to the chat when this was asked (`attachments.refs`).
     files: []const u8 = "",
+    /// The research project it was asked in; empty for none.
+    project: []const u8 = "",
 };
 
 /// `turn` with everything it points to copied into `arena`.
@@ -646,6 +648,7 @@ fn copyTurn(arena: Allocator, turn: Turn) Allocator.Error!Turn {
         .balanced = turn.balanced,
         .general = turn.general,
         .files = try arena.dupe(u8, turn.files),
+        .project = try arena.dupe(u8, turn.project),
         .question = try arena.dupe(u8, turn.question),
         .answer = try arena.dupe(u8, turn.answer[0..cut]),
         .asked = try arena.dupe(u8, turn.asked),

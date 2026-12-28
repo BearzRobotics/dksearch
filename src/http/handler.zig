@@ -3906,6 +3906,15 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     chat.may_mark = services.feedback != null and mayMark(services);
     chat.may_save = try projectStore(arena, services) != null;
     chat.may_keep = chat.may_upload and mayKeep(services);
+    const project_store = try projectStore(arena, services);
+    if (project_store) |ps| {
+        const listed = try ps.list(arena);
+        const choices = try arena.alloc(html.ProjectChoice, listed.len);
+        for (listed, choices) |*l, *c| c.* = .{ .id = try arena.dupe(u8, &l.id), .title = l.title };
+        chat.projects = choices;
+        // Chosen with the question, or else what the chat was last asked in.
+        chat.project = params.get("project") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].project else "";
+    }
     const files_list = params.get("files") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].files else "";
     var names: std.ArrayList(html.Attached) = .empty;
     var attached: std.ArrayList(dk.answer.Passage) = .empty;
@@ -3924,7 +3933,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     };
     chat.files = names.items;
     const files = try std.mem.join(arena, ",", refs_kept.items);
-    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
     // An account's limits are checked before the model is asked anything.
     var full_up: ?[]const u8 = null;
     if (services.user) |u| if (store) |st| {
@@ -3949,6 +3958,9 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         if (prefs) |p| if (p.enabled) {
             asking.notes = p.notes;
         };
+        if (project_store) |ps| if (try ps.load(arena, chat.project)) |project| {
+            try attached.appendSlice(arena, try projectPassages(arena, searcher, services, ps, chat.project, project, question));
+        };
         asking.attached = attached.items;
         // The model picks from the tags of what this caller may see, never from the rest.
         if (!services.throttled) if (searcher.tags(arena, 60, services.scope.sources, services.safe)) |tags| {
@@ -3963,7 +3975,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .origin = p.origin, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .files = files };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .files = files, .project = chat.project };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);
@@ -4214,6 +4226,71 @@ fn redirectTo(arena: Allocator, location: []const u8) error{OutOfMemory}!Respons
 }
 
 /// `/chat`: a question and its answer, after those before it (`talk`). A plain form that needs no script.
+/// What of a research project is read for a question, before the rest of the library: the sources that share its
+/// words (the passage kept, or that part of the document, and the person's note), and two of its written files.
+fn projectPassages(arena: Allocator, searcher: dk.search.Searcher, services: Services, store: *dk.projects.Store, id: []const u8, project: dk.projects.Project, question: []const u8) error{OutOfMemory}![]const dk.answer.Passage {
+    var out: std.ArrayList(dk.answer.Passage) = .empty;
+    const from = try std.fmt.allocPrint(arena, "saved in the research project {s}", .{project.title});
+    for (try dk.projects.relevant(arena, project, question, 5)) |s| {
+        var text: []const u8 = s.passage;
+        // A document saved without a passage is read where the question's words are, if this caller may see it.
+        if (text.len == 0 and std.mem.startsWith(u8, s.href, "/doc/") and s.href.len >= 37) {
+            if (visibleDocument(arena, searcher, services, s.href[5..37])) |hit| text = try dk.attachments.excerpt(arena, documentText(arena, services, hit.id), question);
+        }
+        if (s.note.len > 0) text = try std.fmt.allocPrint(arena, "{s}\n\nThe user's note on this source: {s}", .{ text, s.note });
+        if (text.len == 0) continue;
+        try out.append(arena, .{ .title = if (s.cite.len > 0) s.cite else s.title, .source = from, .origin = "mine", .view_url = if (s.href.len > 0) s.href else try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}), .text = text });
+    }
+    const words = try dk.projects.questionWords(arena, question);
+    var files: usize = 0;
+    for (project.files) |f| {
+        if (files == 2) break;
+        const kind = dk.projects.fileKind(f.name) orelse continue;
+        if (kind != .svg and kind != .md and kind != .txt) continue;
+        const data = try store.readFile(arena, id, f.id) orelse continue;
+        const said = try fileWords(arena, kind, data);
+        if (dk.projects.matching(said, words) == 0 and dk.projects.matching(f.name, words) == 0) continue;
+        files += 1;
+        try out.append(arena, .{ .title = f.name, .source = from, .origin = "mine", .view_url = try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, f.id }), .text = try dk.attachments.excerpt(arena, said, question) });
+    }
+    return out.items;
+}
+
+/// The sources and written files of a project that hold every word of `find`.
+fn findInProject(arena: Allocator, store: *dk.projects.Store, id: []const u8, project: dk.projects.Project, find: []const u8) error{OutOfMemory}![]const projectspage.Found {
+    var out: std.ArrayList(projectspage.Found) = .empty;
+    var words: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeAny(u8, find, " \t\r\n");
+    while (it.next()) |w| {
+        if (words.items.len < 8) try words.append(arena, w);
+    }
+    if (words.items.len == 0) return out.items;
+    for (project.sources) |s| {
+        const all = try std.mem.join(arena, " \n", &.{ s.title, s.cite, s.passage, s.note });
+        if (dk.projects.matching(all, words.items) != words.items.len) continue;
+        try out.append(arena, .{ .name = if (s.cite.len > 0) s.cite else s.title, .href = if (s.href.len > 0) s.href else try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}), .snippet = around(all, words.items[0]) });
+    }
+    for (project.files) |f| {
+        const kind = dk.projects.fileKind(f.name) orelse continue;
+        if (kind != .svg and kind != .md and kind != .txt) continue;
+        const data = try store.readFile(arena, id, f.id) orelse continue;
+        const said = try fileWords(arena, kind, data);
+        if (dk.projects.matching(said, words.items) != words.items.len) continue;
+        try out.append(arena, .{ .name = f.name, .href = try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, f.id }), .snippet = around(said, words.items[0]) });
+    }
+    return out.items;
+}
+
+/// The text near the first place `word` stands, cut between characters.
+fn around(text: []const u8, word: []const u8) []const u8 {
+    const at = std.ascii.findIgnoreCase(text, word) orelse return "";
+    var from = at -| 80;
+    var to = @min(text.len, at + 160);
+    while (from > 0 and (text[from] & 0xC0) == 0x80) from -= 1;
+    while (to < text.len and (text[to] & 0xC0) == 0x80) to += 1;
+    return text[from..to];
+}
+
 fn chatPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     if (try chatRefused(arena, services)) |r| return r;
     var chat = try chatAsk(arena, searcher, services, services.answers.?, params);
@@ -4372,7 +4449,8 @@ fn projectsPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
             return .{ .status = .ok, .content_type = "text/markdown; charset=utf-8", .body = try dk.projects.markdown(arena, project), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, false, try std.fmt.allocPrint(arena, "{s}.md", .{project.title})) }, no_store }) };
         }
         const notice: ?[]const u8 = if (params.get("missing") != null) "No document was found for that citation, here or at a peer. It was kept as you typed it." else null;
-        projectspage.writeProject(&aw.writer, id, project, notice) catch return error.OutOfMemory;
+        const find = params.get("find") orelse "";
+        projectspage.writeProject(&aw.writer, id, project, notice, find, try findInProject(arena, store, id, project, find[0..@min(find.len, 200)])) catch return error.OutOfMemory;
     } else projectspage.writeList(&aw.writer, try store.list(arena)) catch return error.OutOfMemory;
     var resp = htmlResponse(arena, .ok, aw.written());
     resp.headers = headersWith(arena, &.{no_store});
@@ -4549,11 +4627,11 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
             cites = marked;
         }
         const suggestions = try dk.scripture.check(arena, try bibles(arena, services), words);
-        const edit: ?projectspage.Edit = if (editorFor(services)) |e| if (kind == .svg or kind == .png or kind == .jpg) blk: {
+        const edit: ?projectspage.Edit = if (editorFor(services)) |e| if (kind != .pdf and kind != .md and kind != .txt) blk: {
             const copy = try dk.editing.copyName(arena, id, n, file.name);
             break :blk .{ .url = e.url, .copy = copy, .out = dk.editing.exists(store.io, arena, e.folder, copy) };
         } else null else null;
-        projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit) catch return error.OutOfMemory;
+        projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit, if (kind == .md or kind == .txt) try dk.projects.paragraphs(arena, words) else &.{}) catch return error.OutOfMemory;
         var resp = htmlResponse(arena, .ok, aw.written());
         resp.headers = headersWith(arena, &.{no_store});
         return resp;
@@ -4685,6 +4763,7 @@ fn projectChart(arena: Allocator, searcher: dk.search.Searcher, services: Servic
         const drawing = for (parts) |part| {
             if (std.mem.eql(u8, part.name, "file")) break part.data;
         } else "";
+        if (std.mem.eql(u8, multipart.field(parts, "what") orelse "", "dia")) return importDia(arena, store, id, multipart.field(parts, "name") orelse "", drawing);
         const at = try dk.chart.places(arena, drawing);
         if (at.len == 0) return htmlError(arena, .bad_request, "Nothing read", "That drawing holds no box of a chart made here.");
         store.change(arena, id, .{ .place = at }, std.Io.Clock.real.now(store.io).toSeconds()) catch |e| return projectFailure(arena, e);
@@ -4717,6 +4796,33 @@ fn projectTemplate(arena: Allocator, services: Services, params: query.Params) e
     return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = try dk.templates.make(arena, kind, project), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"{t}.docx\"", .{kind}) }, no_store }) };
 }
 
+/// A Dia chart added to a project: each box a source, cited by the first of its lines that holds a reference.
+fn importDia(arena: Allocator, store: *dk.projects.Store, id: []const u8, name: []const u8, data: []const u8) error{OutOfMemory}!Response {
+    const chart = dk.diaimport.parse(arena, data) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotDia => return htmlError(arena, .bad_request, "Not imported", "That is not a chart saved by Dia."),
+    };
+    if (chart.boxes.len == 0) return htmlError(arena, .bad_request, "Nothing to import", "No box with words in it was found in that chart.");
+    const boxes = try arena.alloc(dk.projects.Source, chart.boxes.len);
+    for (chart.boxes, boxes) |box, *source| {
+        var lines = std.mem.splitScalar(u8, box.text, '\n');
+        const title = std.mem.trim(u8, lines.first(), " \t\r");
+        const rest = std.mem.trim(u8, lines.rest(), " \t\r\n");
+        var cite: []const u8 = "";
+        var all = std.mem.splitScalar(u8, box.text, '\n');
+        while (all.next()) |line| {
+            if ((try citationsIn(arena, line)).len == 0) continue;
+            cite = std.mem.trim(u8, line, " \t\r");
+            break;
+        }
+        source.* = .{ .id = 0, .title = title, .cite = cite, .note = rest, .x = box.x, .y = box.y };
+    }
+    const arrows = try arena.alloc(dk.projects.Relation, chart.arrows.len);
+    for (chart.arrows, arrows) |a, *r| r.* = .{ .from = a.from, .to = a.to, .label = "relies on" };
+    store.change(arena, id, .{ .import = .{ .name = name, .boxes = boxes, .arrows = arrows } }, std.Io.Clock.real.now(store.io).toSeconds()) catch |e| return projectFailure(arena, e);
+    return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/chart?id={s}&view=1", .{id}));
+}
+
 fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Services, store: *dk.projects.Store, form: query.Params) error{OutOfMemory}!Response {
     const action = form.get("action") orelse "";
     var id = form.get("id") orelse "";
@@ -4746,6 +4852,41 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
         store.change(arena, id, what, now) catch |e| return projectFailure(arena, e);
         return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/chart?id={s}&view=1", .{id}));
     }
+    if (std.mem.eql(u8, action, "keep-copy")) {
+        const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+        const source = project.source(number(form, "source")) orelse return projectFailure(arena, error.NotFound);
+        if (!std.mem.startsWith(u8, source.href, "/doc/") or source.href.len < 37) return htmlError(arena, .bad_request, "No copy", "Only a document of this server can be copied.");
+        const hit = visibleDocument(arena, searcher, services, source.href[5..37]) orelse return htmlError(arena, .not_found, "Not found", "No such document.");
+        const text = documentText(arena, services, hit.id);
+        if (text.len == 0) return htmlError(arena, .not_found, "No copy", "The text of that document is not kept here.");
+        const year_day = (std.time.epoch.EpochSeconds{ .secs = @intCast(@max(now, 0)) }).getEpochDay().calculateYearDay();
+        const month_day = year_day.calculateMonthDay();
+        const day = try std.fmt.allocPrint(arena, "{d}-{d:0>2}-{d:0>2}", .{ year_day.year, month_day.month.numeric(), month_day.day_index + 1 });
+        const copy = try std.fmt.allocPrint(arena, "{s}\n\nCopy kept {s} from {s}\n\n{s}", .{ source.title, day, hit.url orelse source.href, text });
+        // The title as a file called: no folders, and short enough.
+        var called: std.ArrayList(u8) = .empty;
+        for (source.title) |c| {
+            if (called.items.len == 80) break;
+            try called.append(arena, if (c == '/' or c == '\\' or c < 0x20) '-' else c);
+        }
+        while (called.items.len > 0 and !std.unicode.utf8ValidateSlice(called.items)) _ = called.pop();
+        try called.appendSlice(arena, ".md");
+        const n = store.addFile(arena, id, called.items, copy, projectSpace(services), now) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return htmlError(arena, .bad_request, "No copy", "The copy could not be saved: there may be no room for it."),
+        };
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, n }));
+    }
+    if (std.mem.eql(u8, action, "mark") or std.mem.eql(u8, action, "unmark")) {
+        const n = number(form, "n");
+        const para = number(form, "para");
+        const what: dk.projects.Change = if (action[0] == 'm')
+            .{ .add_mark = .{ .file = n, .mark = .{ .para = para, .words = form.get("words") orelse "", .note = form.get("note") orelse "" } } }
+        else
+            .{ .remove_mark = .{ .file = n, .at = number(form, "at") } };
+        store.change(arena, id, what, now) catch |e| return projectFailure(arena, e);
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1#p{d}", .{ id, n, para }));
+    }
     if (std.mem.startsWith(u8, action, "edit-")) {
         const editor = editorFor(services) orelse return htmlError(arena, .forbidden, "Not allowed", "Editing is not set up, or is not yours to use.");
         const n = number(form, "n");
@@ -4774,7 +4915,7 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
         return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, n }));
     }
     if (std.mem.eql(u8, action, "add-passage")) {
-        store.change(arena, id, .{ .add_source = .{ .id = 0, .title = name, .cite = form.get("cite") orelse "", .href = form.get("href") orelse "", .passage = form.get("passage") orelse "", .added = now } }, now) catch |e| return projectFailure(arena, e);
+        store.change(arena, id, .{ .add_source = .{ .id = 0, .title = name, .cite = form.get("cite") orelse "", .href = form.get("href") orelse "", .passage = form.get("passage") orelse "", .note = form.get("note") orelse "", .added = now } }, now) catch |e| return projectFailure(arena, e);
         return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
     }
     if (std.mem.eql(u8, action, "remove-file")) {

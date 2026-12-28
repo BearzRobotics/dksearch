@@ -29,6 +29,7 @@ const svgtext = @import("svgtext.zig");
 const chart = @import("chart.zig");
 const cited = @import("cited.zig");
 const scripture = @import("scripture.zig");
+const diaimport = @import("diaimport.zig");
 
 /// The bytes the fuzzer chose, at most `buf.len`.
 fn bytes(smith: *testing.Smith, buf: []u8) []u8 {
@@ -281,6 +282,7 @@ fn drawingOne(_: void, smith: *testing.Smith) anyerror!void {
     _ = try cited.inText(a, words);
     _ = try cited.inText(a, input);
     _ = try scripture.parseRef(a, input[0..@min(input.len, 60)]);
+    _ = diaimport.parse(a, input) catch |e| if (e != error.NotDia) return e;
     for (try chart.places(a, input)) |p| try testing.expect(p.x >= -1_000_000 and p.x <= 1_000_000);
 }
 
