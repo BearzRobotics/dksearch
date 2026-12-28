@@ -265,6 +265,8 @@ pub const Chat = struct {
     may_dictate: bool = false,
     /// May mark answers and their sources good or bad.
     may_mark: bool = false,
+    /// Keeps research projects: each source offers to be saved to one.
+    may_save: bool = false,
     /// Which answer modes may be chosen, in the order of `dk.answer.Depth`, and the one chosen.
     modes: [4]bool = .{ true, true, true, false },
     mode: dk.answer.Depth = .strict,
@@ -335,7 +337,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         }
         if (t.sources.len > 0) try w.print("<p class=\"check-sources small\"><a href=\"#facts-{d}\">&#128214; Check the sources ({d})</a></p>", .{ i, t.sources.len });
         try w.writeAll("</div>");
-        try writeFacts(w, t, i, last, c.may_mark);
+        try writeFacts(w, t, i, last, c.may_mark, c.may_save);
         try w.writeAll("</section>\n");
     }
     if (c.asked) |q| {
@@ -757,7 +759,13 @@ fn markedAs(s: dk.answer.Cited) []const u8 {
     return if (std.mem.startsWith(u8, s.href, "/doc/") and s.href.len >= 37) s.href[5..37] else s.href;
 }
 
-fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool, may_mark: bool) Writer.Error!void {
+fn utf8Cut(text: []const u8, max: usize) usize {
+    var end = @min(text.len, max);
+    while (end > 0 and end < text.len and (text[end] & 0xC0) == 0x80) end -= 1;
+    return end;
+}
+
+fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool, may_mark: bool, may_save: bool) Writer.Error!void {
     if (t.sources.len == 0) return;
     // The button on the right, like the menu button on the left.
     if (button) try w.print("<a class=\"facts-open\" href=\"#facts-{d}\" title=\"Check your sources\" aria-label=\"Check your sources\">&#128214;</a>", .{turn});
@@ -791,6 +799,14 @@ fn writeFacts(w: *Writer, t: dk.answer.Turn, turn: usize, button: bool, may_mark
         try w.writeAll("<a href=\"");
         try writeEscaped(w, s.href);
         try w.writeAll("\">The whole text</a></p>");
+        // Only a document of this server can be saved with its passage.
+        if (may_save and std.mem.startsWith(u8, s.href, "/doc/") and s.href.len >= 37) {
+            try w.writeAll("<form action=\"/projects\" method=\"post\" target=\"_blank\"><input type=\"hidden\" name=\"action\" value=\"draft\"><input type=\"hidden\" name=\"doc\" value=\"");
+            try writeEscaped(w, s.href[5..37]);
+            try w.writeAll("\"><input type=\"hidden\" name=\"passage\" value=\"");
+            try writeEscaped(w, s.text[0..utf8Cut(s.text, dk.projects.max_text_bytes / 2)]);
+            try w.writeAll("\"><button type=\"submit\" class=\"btn small\">Save to a project</button></form>");
+        }
         if (may_mark) {
             try w.writeAll("<p class=\"marks small\" data-q=\"");
             try writeEscaped(w, t.question);

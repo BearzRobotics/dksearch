@@ -488,6 +488,12 @@ pub const FallbackProvider = struct {
     count: u32 = 5,
 };
 
+pub const Editor = struct {
+    url: []const u8,
+    /// Null for `editing` in the data directory.
+    folder: ?[]const u8 = null,
+};
+
 /// A document server (OnlyOffice or Collabora) that office files can be opened in from the viewer.
 pub const DocServer = struct {
     /// `onlyoffice` or `collabora`.
@@ -526,6 +532,7 @@ pub const Config = struct {
     node_name: []const u8 = "",
     peers: []const Peer = &.{},
     docserver: ?DocServer = null,
+    editor: ?Editor = null,
     embeddings: ?Embeddings = null,
     fallback: Fallback = .{},
     filters: Filters = .{},
@@ -554,7 +561,7 @@ const admin_keys = server_keys ++ [_][]const u8{ "secrets_file", "session_idle_m
 const storage_keys = [_][]const u8{"data_dir"};
 const index_keys = [_][]const u8{"tokenizer"};
 const search_keys = [_][]const u8{ "common_word_percent", "word_forms", "fuzzy", "title_weight", "body_weight", "recency_boost", "tag_boost", "recency_half_life_days", "stop_words_file", "synonyms_file", "chunk_index_min_kb", "retrieve_cache_mb", "per_domain", "trusted_first", "trusted_min_boost", "peer_cache_seconds", "default_collection", "translate_url", "query_syntax", "query_timeout_ms", "regex", "regex_max_pattern", "regex_max_candidates", "regex_budget_ms", "regex_max_steps", "regex_concurrency" };
-const top_keys = [_][]const u8{ "server", "admin", "storage", "index", "search", "source", "collection", "access", "node", "peer", "docserver", "embeddings", "fallback", "ollama", "answers", "filters", "safe_search", "images", "branding" };
+const top_keys = [_][]const u8{ "server", "admin", "storage", "index", "search", "source", "collection", "access", "node", "peer", "docserver", "editor", "embeddings", "fallback", "ollama", "answers", "filters", "safe_search", "images", "branding" };
 
 /// Parses and validates configuration text. `source_name` is only used in
 /// diagnostics (normally the file path).
@@ -752,6 +759,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
         }
     }
     cfg.docserver = try readDocServer(a, src, root, diag);
+    cfg.editor = try readEditor(a, src, root, diag);
     cfg.embeddings = try readEmbeddings(a, src, root, diag);
     cfg.fallback = try readFallback(a, src, root, diag);
     cfg.filters = try readFilters(a, src, root, diag);
@@ -1161,6 +1169,15 @@ fn readDocServer(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagno
         return error.InvalidValue;
     };
     return d;
+}
+
+/// `[editor]`: a drawing program in the browser that shares a folder with dksearch (docs/decisions/0122).
+fn readEditor(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) Error!?Editor {
+    const t = (try subTable(src, root, "editor", diag)) orelse return null;
+    try checkKeys(src, "editor", t, &[_][]const u8{ "url", "folder" }, diag);
+    var e: Editor = .{ .url = try baseAddress(a, src, "editor.url", try reqStr(src, "editor", t, "url", diag), diag) };
+    if (try str(src, "editor", t, "folder", diag)) |s| e.folder = try a.dupe(u8, s);
+    return e;
 }
 
 fn readPeers(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) Error![]const Peer {

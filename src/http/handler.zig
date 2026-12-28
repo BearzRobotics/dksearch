@@ -13,6 +13,7 @@ const multipart = @import("multipart.zig");
 const html = @import("html.zig");
 const projectspage = @import("projectspage.zig");
 const toapage = @import("toapage.zig");
+const quotepage = @import("quotepage.zig");
 const citations = @import("citations.zig");
 const reader = @import("reader.zig");
 
@@ -74,7 +75,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, projects_page, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -83,6 +84,10 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/chat/live")) return .chat_live;
     if (std.mem.eql(u8, path, "/chats")) return .chats_action;
     if (std.mem.eql(u8, path, "/projects")) return .projects_page;
+    if (std.mem.eql(u8, path, "/projects/template")) return .project_template;
+    if (std.mem.eql(u8, path, "/projects/chart")) return .project_chart;
+    if (std.mem.eql(u8, path, "/quote")) return .quote_page;
+    if (std.mem.eql(u8, path, "/projects/file")) return .project_file;
     if (std.mem.eql(u8, path, "/authorities")) return .authorities_page;
     if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
     if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
@@ -176,6 +181,10 @@ pub const Services = struct {
     /// being answered is from the owner signed in (set per request).
     feedback: ?*dk.feedback.Store = null,
     is_owner: bool = false,
+    /// The drawing editor, when one is set up: its address and the folder shared with it.
+    editor: ?Editing = null,
+    /// Where the Bibles are looked for (`data_dir/bibles`).
+    data_dir: ?[]const u8 = null,
     safe: bool = false,
     /// Results of highly boosted sources first (`[search] trusted_first`, from `trusted_min_boost` percent); a request's
     /// own `trusted=1` or `trusted=0` overrides it.
@@ -568,7 +577,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .project_file or r == .project_chart or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -679,6 +688,10 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .chat_live => try chatLive(arena, searcher, services, t.params),
         .chats_action => try chatsAction(arena, services, method, caller),
         .projects_page => try projectsPage(arena, searcher, services, method, caller, t.params),
+        .quote_page => try quotePage(arena, searcher, services, t.params),
+        .project_chart => try projectChart(arena, searcher, services, method, caller, t.params),
+        .project_template => try projectTemplate(arena, services, t.params),
+        .project_file => try projectFile(arena, services, method, caller, t.params),
         .authorities_page => try authoritiesPage(arena, services, method, caller, t.params),
         .chat_attach => try chatAttach(arena, services, method, caller),
         .chat_keep => try chatKeep(arena, services, method, caller),
@@ -3891,6 +3904,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     chat.may_upload = files_dir != null;
     chat.may_dictate = mayDictate(services);
     chat.may_mark = services.feedback != null and mayMark(services);
+    chat.may_save = try projectStore(arena, services) != null;
     chat.may_keep = chat.may_upload and mayKeep(services);
     const files_list = params.get("files") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].files else "";
     var names: std.ArrayList(html.Attached) = .empty;
@@ -4453,6 +4467,256 @@ fn styleNamed(arena: Allocator, store: *dk.projects.Store, id: []const u8) error
     return .{ .style = style };
 }
 
+/// The space an account's project files may take: its own limit, or 2 GB for the owner.
+pub const Editing = struct { url: []const u8, folder: []const u8 };
+
+/// The editor's shared folder is open to whoever uses the editor, so only the owner and admins may send files there.
+fn editorFor(services: Services) ?Editing {
+    const may = if (services.user) |u| u.admin else services.is_owner;
+    return if (may) services.editor else null;
+}
+
+fn projectSpace(services: Services) u64 {
+    return if (services.user) |u| @as(u64, u.max_mb) * 1024 * 1024 else 2 * 1024 * 1024 * 1024;
+}
+
+/// The words of a project's file, for the file's page: of drawings and text files.
+fn fileWords(arena: Allocator, kind: dk.projects.FileKind, data: []const u8) error{OutOfMemory}![]const u8 {
+    const words: []const u8 = switch (kind) {
+        .svg => try dk.svgtext.extract(arena, data),
+        .md, .txt => data,
+        else => "",
+    };
+    // What is read for references, searched and shown: a longer file is read this far.
+    var end = @min(words.len, 512 * 1024);
+    while (end > 0 and end < words.len and (words[end] & 0xC0) == 0x80) end -= 1;
+    return words[0..end];
+}
+
+/// The authorities a file names, for adding to the project's sources.
+fn citationsIn(arena: Allocator, words: []const u8) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(arena, try dk.cited.inText(arena, words));
+    var why: []const u8 = "";
+    const style = dk.toa.parseStyle(arena, dk.toa.builtins[1].text, &why) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.BadStyle => return out.items,
+    };
+    for (try dk.toa.table(arena, style, &.{words}, 1)) |entry| {
+        if (out.items.len >= 1000) break;
+        try out.append(arena, entry.text);
+    }
+    return out.items;
+}
+
+/// `/projects/file`: a file kept in a project. A POST adds one; a GET sends it, or with `view=1` its page.
+fn projectFile(arena: Allocator, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+    const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to keep research projects.");
+    const now = std.Io.Clock.real.now(store.io).toSeconds();
+    if (method == .POST) {
+        if (services.cross_site) return htmlError(arena, .forbidden, "Not allowed", "That form came from another site.");
+        const boundary = multipart.boundaryOf(caller.content_type orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const parts = try multipart.parts(arena, caller.body, boundary) orelse return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const id = multipart.field(parts, "id") orelse "";
+        for (parts) |part| {
+            if (!std.mem.eql(u8, part.name, "file")) continue;
+            const name = part.filename orelse continue;
+            _ = store.addFile(arena, id, name, part.data, projectSpace(services), now) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Unsupported => htmlError(arena, .bad_request, "Not added", "Add an SVG, PNG, JPEG, PDF, Markdown or text file."),
+                error.TooLarge => htmlError(arena, .payload_too_large, "Not added", "A file may be 100 MB at most."),
+                error.TooMany => htmlError(arena, .payload_too_large, "Not added", "Your project files would take more space than your account allows."),
+                error.NotFound => htmlError(arena, .not_found, "Not found", "That project is not there."),
+                else => htmlError(arena, .service_unavailable, "Not added", "The file could not be saved."),
+            };
+        }
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
+    }
+    const id = params.get("id") orelse "";
+    const n = std.fmt.parseInt(u32, params.get("n") orelse "0", 10) catch 0;
+    const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+    const file = project.file(n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
+    const kind = dk.projects.fileKind(file.name) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
+    const data = try store.readFile(arena, id, n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
+    if (params.get("view") != null) {
+        const words = try fileWords(arena, kind, data);
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        const douay = std.mem.eql(u8, params.get("num") orelse "", "douay");
+        var cites = try citationsIn(arena, words);
+        if (douay) {
+            const marked = try arena.alloc([]const u8, cites.len);
+            for (marked, cites) |*m, c| m.* = if (std.mem.startsWith(u8, c, "Psalm ") or std.mem.indexOf(u8, c, " Kings ") != null) try std.fmt.allocPrint(arena, "{s} (Douay)", .{c}) else c;
+            cites = marked;
+        }
+        const suggestions = try dk.scripture.check(arena, try bibles(arena, services), words);
+        const edit: ?projectspage.Edit = if (editorFor(services)) |e| if (kind == .svg or kind == .png or kind == .jpg) blk: {
+            const copy = try dk.editing.copyName(arena, id, n, file.name);
+            break :blk .{ .url = e.url, .copy = copy, .out = dk.editing.exists(store.io, arena, e.folder, copy) };
+        } else null else null;
+        projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit) catch return error.OutOfMemory;
+        var resp = htmlResponse(arena, .ok, aw.written());
+        resp.headers = headersWith(arena, &.{no_store});
+        return resp;
+    }
+    // A drawing can carry script: sandboxed, and allowed to load nothing from anywhere.
+    const download = params.get("download") != null;
+    const headers = try arena.dupe(Header, headersWith(arena, &.{
+        .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, !download, file.name) },
+        no_store,
+    }));
+    for (headers) |*h| if (std.mem.eql(u8, h.name, "content-security-policy")) {
+        h.value = if (kind == .pdf) "frame-ancestors 'none'" else "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
+    };
+    return .{ .status = .ok, .content_type = kind.contentType(), .body = data, .headers = headers };
+}
+
+fn bibles(arena: Allocator, services: Services) error{OutOfMemory}!dk.scripture.Library {
+    const dir = services.data_dir orelse return .{};
+    const store = services.projects orelse return .{};
+    return dk.scripture.Library.load(arena, store.io, dir);
+}
+
+/// `/quote` (docs/decisions/0119).
+fn quotePage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    var page: quotepage.Page = .{
+        .ref = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n"),
+        .words = std.mem.trim(u8, params.get("w") orelse "", " \t\r\n\""),
+        .works = std.mem.eql(u8, params.get("in") orelse "", "works"),
+        .style = std.meta.stringToEnum(dk.quoting.Style, params.get("style") orelse "") orelse .chicago,
+    };
+    if (page.ref.len > 100 or page.words.len > 200) return htmlError(arena, .bad_request, "Bad request", "That is too long.");
+    if (try projectStore(arena, services)) |store| page.projects = try store.list(arena);
+    var items: std.ArrayList(quotepage.Item) = .empty;
+    const library = try bibles(arena, services);
+    const no_bibles = "No Bible is installed: put douay.txt, vulgate.txt or kjv.txt in the bibles folder of the data directory.";
+    if (page.ref.len > 0) {
+        if (!library.any()) {
+            page.notice = no_bibles;
+        } else if (try dk.scripture.parseRef(arena, page.ref)) |ref| {
+            for (dk.scripture.versions) |v| {
+                const p = try dk.scripture.passage(arena, library, v, ref) orelse continue;
+                try items.append(arena, .{
+                    .heading = try std.fmt.allocPrint(arena, "{s}, {s}", .{ p.cite, v.title() }),
+                    .text = try dk.scripture.quotation(arena, p),
+                    .cite = try std.fmt.allocPrint(arena, "({s}, {s})", .{ p.cite, v.title() }),
+                });
+            }
+            if (items.items.len == 0) page.notice = "No Bible here has that place.";
+        } else page.notice = "That was not read as a Bible reference.";
+    } else if (page.words.len > 0 and !page.works) {
+        if (!library.any()) page.notice = no_bibles;
+        for (dk.scripture.versions) |v| {
+            for (try dk.scripture.find(arena, library, v, page.words, 20)) |f| {
+                const cite = try std.fmt.allocPrint(arena, "{s} {d}:{d}", .{ f.book, f.chapter, f.verse });
+                try items.append(arena, .{
+                    .heading = try std.fmt.allocPrint(arena, "{s}, {s}", .{ cite, v.title() }),
+                    .text = f.text,
+                    .cite = try std.fmt.allocPrint(arena, "({s}, {s})", .{ cite, v.title() }),
+                });
+            }
+        }
+        if (items.items.len == 0 and page.notice.len == 0) page.notice = "No verse holds those words together.";
+    } else if (page.words.len > 0 and !services.scope.none()) {
+        var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\"", .{page.words}), .limit = 15 };
+        try limitQuery(arena, &q, services);
+        const found = searcher.search(arena, q) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        };
+        if (found) |f| for (f.hits) |hit| {
+            if (hitBlocked(services, hit) or (services.safe and !(searcher.visible(arena, hit.id, true) catch false))) continue;
+            const quote = try dk.quoting.around(arena, documentText(arena, services, hit.id), page.words) orelse continue;
+            const info = (searcher.info(arena, hit.id) catch null) orelse hit;
+            const title = info.title orelse hit.title orelse "(untitled)";
+            const year: ?i32 = if (info.published_at) |t| 1970 + @as(i32, @intCast(@divFloor(t, 31_556_952))) else null;
+            var missing: std.ArrayList([]const u8) = .empty;
+            if (info.author == null) try missing.append(arena, "author");
+            if (year == null) try missing.append(arena, "year");
+            if (quote.page == null) try missing.append(arena, "page");
+            try items.append(arena, .{
+                .heading = title,
+                .text = quote.text,
+                .cite = try dk.quoting.citation(arena, page.style, .{ .title = title, .author = info.author, .year = year }, quote.page),
+                .href = try std.fmt.allocPrint(arena, "/doc/{s}?at={d}", .{ &std.fmt.bytesToHex(hit.id, .lower), quote.at }),
+                .note = if (missing.items.len == 0) "" else try std.fmt.allocPrint(arena, "Not recorded for this copy, so fill it in yourself: {s}. A page given is the page of the file, which may differ from the printed number.", .{try std.mem.join(arena, ", ", missing.items)}),
+            });
+        };
+        if (items.items.len == 0) page.notice = "No work was found holding those words together.";
+    }
+    page.items = items.items;
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    quotepage.write(&aw.writer, page) catch return error.OutOfMemory;
+    var resp = htmlResponse(arena, .ok, aw.written());
+    resp.headers = headersWith(arena, &.{no_store});
+    return resp;
+}
+
+/// The pairs of sources where the first's document names the second's citation: arrows that may be added.
+fn proposedRelations(arena: Allocator, searcher: dk.search.Searcher, services: Services, p: dk.projects.Project) error{OutOfMemory}![]const dk.projects.Relation {
+    var out: std.ArrayList(dk.projects.Relation) = .empty;
+    var read: usize = 0;
+    for (p.sources) |from| {
+        if (!std.mem.startsWith(u8, from.href, "/doc/") or from.href.len < 37 or read == 60) continue;
+        const hit = visibleDocument(arena, searcher, services, from.href[5..37]) orelse continue;
+        read += 1;
+        const text = documentText(arena, services, hit.id);
+        for (p.sources) |to| {
+            if (to.id == from.id or to.cite.len < 7 or out.items.len == 100) continue;
+            // The same document cited twice over is not one relying on itself.
+            if (std.mem.eql(u8, to.href, from.href)) continue;
+            const known = for (p.relations) |r| {
+                if (r.from == from.id and r.to == to.id) break true;
+            } else false;
+            if (!known and std.mem.indexOf(u8, text, to.cite) != null) try out.append(arena, .{ .from = from.id, .to = to.id, .label = "cites" });
+        }
+    }
+    return out.items;
+}
+
+/// `/projects/chart` (docs/decisions/0120): the drawing, its page with `view=1`, and a POST of a moved drawing whose
+/// box positions are to be kept.
+fn projectChart(arena: Allocator, searcher: dk.search.Searcher, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+    const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to keep research projects.");
+    if (method == .POST) {
+        if (services.cross_site) return htmlError(arena, .forbidden, "Not allowed", "That form came from another site.");
+        const boundary = multipart.boundaryOf(caller.content_type orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const parts = try multipart.parts(arena, caller.body, boundary) orelse return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const id = multipart.field(parts, "id") orelse "";
+        const drawing = for (parts) |part| {
+            if (std.mem.eql(u8, part.name, "file")) break part.data;
+        } else "";
+        const at = try dk.chart.places(arena, drawing);
+        if (at.len == 0) return htmlError(arena, .bad_request, "Nothing read", "That drawing holds no box of a chart made here.");
+        store.change(arena, id, .{ .place = at }, std.Io.Clock.real.now(store.io).toSeconds()) catch |e| return projectFailure(arena, e);
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/chart?id={s}&view=1", .{id}));
+    }
+    const id = params.get("id") orelse "";
+    const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+    const part: dk.chart.Part = .{ .group = std.fmt.parseInt(u32, params.get("group") orelse "0", 10) catch 0, .from = std.fmt.parseInt(u32, params.get("from") orelse "0", 10) catch 0 };
+    const drawn = try dk.chart.svg(arena, project, part);
+    if (params.get("view") != null) {
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        projectspage.writeChart(&aw.writer, id, project, part, drawn != null, try proposedRelations(arena, searcher, services, project)) catch return error.OutOfMemory;
+        var resp = htmlResponse(arena, .ok, aw.written());
+        resp.headers = headersWith(arena, &.{no_store});
+        return resp;
+    }
+    const data = drawn orelse return htmlError(arena, .not_found, "No chart", "Nothing there is related to anything yet.");
+    const headers = try arena.dupe(Header, headersWith(arena, &.{ .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, params.get("download") == null, try std.fmt.allocPrint(arena, "{s} chart.svg", .{project.title})) }, no_store }));
+    for (headers) |*h| if (std.mem.eql(u8, h.name, "content-security-policy")) {
+        h.value = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+    };
+    return .{ .status = .ok, .content_type = "image/svg+xml", .body = data, .headers = headers };
+}
+
+/// `/projects/template`: a starting document, filled from the project `id` (docs/decisions/0121).
+fn projectTemplate(arena: Allocator, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to use the templates.");
+    const kind = std.meta.stringToEnum(dk.templates.Kind, params.get("kind") orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "No such template.");
+    const project = try store.load(arena, params.get("id") orelse "");
+    return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = try dk.templates.make(arena, kind, project), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"{t}.docx\"", .{kind}) }, no_store }) };
+}
+
 fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Services, store: *dk.projects.Store, form: query.Params) error{OutOfMemory}!Response {
     const action = form.get("action") orelse "";
     var id = form.get("id") orelse "";
@@ -4471,6 +4735,79 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
         if (form.get("sure") == null) return htmlError(arena, .bad_request, "Bad request", "Tick the box to delete a project.");
         if (!try store.delete(arena, id)) return projectFailure(arena, error.NotFound);
         return seeOther(arena, "/projects");
+    }
+    if (std.mem.eql(u8, action, "relate") or std.mem.eql(u8, action, "unrelate") or std.mem.eql(u8, action, "unplace")) {
+        const what: dk.projects.Change = if (std.mem.eql(u8, action, "relate"))
+            .{ .add_relation = .{ .from = number(form, "from"), .to = number(form, "to"), .label = form.get("label") orelse "" } }
+        else if (std.mem.eql(u8, action, "unrelate"))
+            .{ .remove_relation = .{ .from = number(form, "from"), .to = number(form, "to") } }
+        else
+            .unplace;
+        store.change(arena, id, what, now) catch |e| return projectFailure(arena, e);
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/chart?id={s}&view=1", .{id}));
+    }
+    if (std.mem.startsWith(u8, action, "edit-")) {
+        const editor = editorFor(services) orelse return htmlError(arena, .forbidden, "Not allowed", "Editing is not set up, or is not yours to use.");
+        const n = number(form, "n");
+        const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+        const file = project.file(n) orelse return projectFailure(arena, error.NotFound);
+        const copy = try dk.editing.copyName(arena, id, n, file.name);
+        if (std.mem.eql(u8, action, "edit-out")) {
+            const data = try store.readFile(arena, id, n) orelse return projectFailure(arena, error.NotFound);
+            dk.editing.send(store.io, arena, editor.folder, copy, data) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.PathAlreadyExists => {},
+                else => return htmlError(arena, .internal_server_error, "Not copied", "The shared folder could not be written."),
+            };
+        } else if (std.mem.eql(u8, action, "edit-back")) {
+            const data = try dk.editing.receive(store.io, arena, editor.folder, copy, dk.projects.max_file_upload) orelse return htmlError(arena, .not_found, "Nothing there", "The working copy is missing, too large, or not a plain file.");
+            const as = try std.fmt.allocPrint(arena, "edited {s}", .{file.name});
+            _ = store.addFile(arena, id, as, data, projectSpace(services), now) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return htmlError(arena, .bad_request, "Not brought back", "The copy is not a file of its kind, or there is no room for it."),
+            };
+            dk.editing.discard(store.io, arena, editor.folder, copy);
+            return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
+        } else if (std.mem.eql(u8, action, "edit-drop")) {
+            dk.editing.discard(store.io, arena, editor.folder, copy);
+        } else return htmlError(arena, .bad_request, "Bad request", "No such action.");
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, n }));
+    }
+    if (std.mem.eql(u8, action, "add-passage")) {
+        store.change(arena, id, .{ .add_source = .{ .id = 0, .title = name, .cite = form.get("cite") orelse "", .href = form.get("href") orelse "", .passage = form.get("passage") orelse "", .added = now } }, now) catch |e| return projectFailure(arena, e);
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
+    }
+    if (std.mem.eql(u8, action, "remove-file")) {
+        store.removeFile(arena, id, number(form, "file"), now) catch |e| return projectFailure(arena, e);
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
+    }
+    if (std.mem.eql(u8, action, "add-cites")) {
+        var added: usize = 0;
+        for (form.pairs) |pair| {
+            if (!std.mem.eql(u8, pair.name, "c") or added == 100) continue;
+            const typed = std.mem.trim(u8, pair.value, " \t\r\n");
+            if (typed.len == 0 or typed.len > dk.projects.max_name_bytes) continue;
+            const made = try sourceFromCitation(arena, searcher, services, typed);
+            var source = made.source;
+            source.added = now;
+            store.change(arena, id, .{ .add_source = source }, now) catch |e| return projectFailure(arena, e);
+            added += 1;
+        }
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
+    }
+    // A passage from a chat answer: the form is shown filled in, to choose where it goes.
+    if (std.mem.eql(u8, action, "draft")) {
+        const hex = form.get("doc") orelse "";
+        const hit = visibleDocument(arena, searcher, services, hex) orelse return htmlError(arena, .not_found, "Not found", "No such document.");
+        const title = hit.title orelse hit.url orelse "(untitled)";
+        const listed = try store.list(arena);
+        const first_id: []const u8 = if (listed.len > 0) try arena.dupe(u8, &listed[0].id) else "";
+        const cite: []const u8 = if (try dk.citelink.at(arena, title)) |c| title[0..c.len] else "";
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        projectspage.writeSave(&aw.writer, .{ .doc = hex, .at = 0, .title = title, .cite = cite, .passage = form.get("passage") orelse "" }, listed, try store.load(arena, first_id), first_id) catch return error.OutOfMemory;
+        var resp = htmlResponse(arena, .ok, aw.written());
+        resp.headers = headersWith(arena, &.{no_store});
+        return resp;
     }
     var missing = false;
     const change: dk.projects.Change = if (std.mem.eql(u8, action, "rename"))

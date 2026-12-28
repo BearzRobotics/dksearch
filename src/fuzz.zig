@@ -25,6 +25,10 @@ const domainlist = @import("domainlist.zig");
 const docmeta = @import("docmeta.zig");
 const document = @import("document.zig");
 const config = @import("config.zig");
+const svgtext = @import("svgtext.zig");
+const chart = @import("chart.zig");
+const cited = @import("cited.zig");
+const scripture = @import("scripture.zig");
 
 /// The bytes the fuzzer chose, at most `buf.len`.
 fn bytes(smith: *testing.Smith, buf: []u8) []u8 {
@@ -262,5 +266,27 @@ test "fuzz: a configuration file is accepted or refused, and nothing leaks eithe
         seed("[storage]\ndata_dir = \"/tmp/x\"\n[search]\nper_domain = 3\ntitle_weight = 100\n"),
         seed("[storage]\ndata_dir = \"/tmp/x\"\n[[source]]\nname = \"a\"\nkind = \"crawl\"\nseeds_file = \"/s.txt\"\nuser_agent = \"t/1 (+https://e.org)\"\n"),
         seed("[storage\ndata_dir = = \"\n"),
+    });
+}
+
+// --------------------------------------------------------------------------------------------------- project files
+
+fn drawingOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [4096]u8 = undefined;
+    const input = bytes(smith, &buf);
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const words = try svgtext.extract(a, input);
+    _ = try cited.inText(a, words);
+    _ = try cited.inText(a, input);
+    _ = try scripture.parseRef(a, input[0..@min(input.len, 60)]);
+    for (try chart.places(a, input)) |p| try testing.expect(p.x >= -1_000_000 and p.x <= 1_000_000);
+}
+
+test "fuzz: drawings, the references in them and moved charts never crash" {
+    try run(drawingOne, &.{
+        seed("<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data:x;base64,QUJD\"/><text><tspan>PSALM 50</tspan></text><g id=\"dk-box-3\" transform=\"matrix(1,0,0,1,5,6)\"/></svg>"),
+        seed("<text><flowRoot>John 3:16 (Lk 1:28) CCC 27 410 U.S. 113 id=\"dk-box-\"> <g id=\"dk-box-9\" transform=\"translate(1e999,nan)\">"),
     });
 }

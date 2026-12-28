@@ -32,9 +32,196 @@ fn formStart(w: *Writer, id: []const u8, action: []const u8) Writer.Error!void {
     try w.print("\"><input type=\"hidden\" name=\"action\" value=\"{s}\">", .{action});
 }
 
+fn writeSize(w: *Writer, size: u64) Writer.Error!void {
+    if (size < 1024 * 1024) try w.print("{d} KB", .{(size + 1023) / 1024}) else try w.print("{d} MB", .{(size + 512 * 1024) / (1024 * 1024)});
+}
+
+/// A picture this small is shown on the project's own page; a larger one on its own.
+const thumbnail_bytes = 4 * 1024 * 1024;
+
+fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
+    try w.writeAll("<h3>Files</h3>");
+    if (p.files.len > 0) {
+        try w.writeAll("<ul>");
+        for (p.files) |f| {
+            try w.print("<li><a href=\"/projects/file?id={s}&amp;n={d}&amp;view=1\">", .{ id, f.id });
+            try esc(w, f.name);
+            try w.writeAll("</a> <span class=\"muted\">");
+            try writeSize(w, f.size);
+            try w.writeAll("</span>");
+            const kind = dk.projects.fileKind(f.name) orelse .txt;
+            if (kind.isPicture() and f.size <= thumbnail_bytes) try w.print("<br><img class=\"diagram\" loading=\"lazy\" alt=\"\" src=\"/projects/file?id={s}&amp;n={d}\">", .{ id, f.id });
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul>");
+    }
+    try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
+    try esc(w, id);
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+}
+
+pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
+
+fn editForm(w: *Writer, id: []const u8, n: u32, action: []const u8, button: []const u8) Writer.Error!void {
+    try formStart(w, id, action);
+    try w.print("<input type=\"hidden\" name=\"n\" value=\"{d}\"><button type=\"submit\" class=\"btn small\">{s}</button></form>", .{ n, button });
+}
+
+/// One file: the picture, what it says, and the authorities it names, to add as sources.
+pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit) Writer.Error!void {
+    try begin(w, f.name);
+    try w.print("<p><a href=\"/projects?id={s}\">", .{id});
+    try esc(w, p.title);
+    try w.writeAll("</a></p><h2 class=\"doctitle\">");
+    try esc(w, f.name);
+    try w.print("</h2><p><a href=\"/projects/file?id={s}&amp;n={d}&amp;download=1\">Download</a> · <a href=\"/projects/file?id={s}&amp;n={d}\">Open</a> <span class=\"muted\">", .{ id, f.id, id, f.id });
+    try writeSize(w, f.size);
+    try w.writeAll("</span></p>");
+    if (edit) |e| {
+        try w.writeAll("<fieldset><legend>Edit a copy</legend>");
+        if (e.out) {
+            try w.writeAll("<p>A copy is out as <code>");
+            try esc(w, e.copy);
+            try w.writeAll("</code> in the editor's <code>/dksearch</code> folder. <a href=\"");
+            try esc(w, e.url);
+            try w.writeAll("\" target=\"_blank\" rel=\"noopener\">Open the editor</a>, save there under the same name, then bring it back. Your original stays as it is.</p>");
+            try editForm(w, id, f.id, "edit-back", "Bring it back");
+            try editForm(w, id, f.id, "edit-drop", "Discard the copy");
+        } else {
+            try editForm(w, id, f.id, "edit-out", "Edit a copy in the editor");
+        }
+        try w.writeAll("</fieldset>");
+    }
+    if (kind.isPicture()) try w.print("<p><img class=\"diagram\" style=\"max-width:100%;height:auto;background:#fff\" alt=\"\" src=\"/projects/file?id={s}&amp;n={d}\"></p>", .{ id, f.id });
+    if (suggestions.len > 0) {
+        try w.writeAll("<h3>Worth a second look</h3><p class=\"muted small\">Suggestions only. Nothing in your file is changed, and translations word things differently, so read the passage before you act.</p><ul>");
+        for (suggestions) |s| {
+            try w.writeAll("<li><strong>");
+            try esc(w, s.found);
+            try w.writeAll("</strong>");
+            if (s.suggest.len > 0) {
+                try w.writeAll(": perhaps <a href=\"/quote?q=");
+                for (s.suggest) |b| if (std.ascii.isAlphanumeric(b)) try w.writeByte(b) else try w.print("%{X:0>2}", .{b});
+                if (douay and std.mem.startsWith(u8, s.suggest, "Psalm ")) try w.writeAll("%20Douay");
+                try w.writeAll("\">");
+                try esc(w, s.suggest);
+                try w.writeAll("</a>");
+            }
+            try w.writeAll(". ");
+            try esc(w, s.why);
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul>");
+    }
+    if (cites.len > 0) {
+        try w.writeAll("<h3>Cited in it</h3>");
+        try w.print("<p class=\"muted small\">Psalm and Kings numbers here are read as the {s}. <a href=\"/projects/file?id={s}&amp;n={d}&amp;view=1{s}\">Read them as the {s}</a></p>", .{ if (douay) "Douay-Rheims (and Orthodox) number them" else "King James numbers them", id, f.id, if (douay) "" else "&amp;num=douay", if (douay) "King James" else "Douay-Rheims" });
+        try formStart(w, id, "add-cites");
+        try w.writeAll("<ul>");
+        for (cites) |c| {
+            try w.writeAll("<li><label><input type=\"checkbox\" name=\"c\" value=\"");
+            try esc(w, c);
+            try w.writeAll("\"> ");
+            try esc(w, c);
+            try w.writeAll("</label> <a href=\"/cite?q=");
+            for (c) |b| if (std.ascii.isAlphanumeric(b)) try w.writeByte(b) else try w.print("%{X:0>2}", .{b});
+            try w.writeAll("\">read</a></li>");
+        }
+        try w.writeAll("</ul><button type=\"submit\" class=\"btn\">Add the ticked ones as sources</button></form>\n");
+    }
+    if (words.len > 0) {
+        try w.writeAll("<details><summary>Its text</summary><pre style=\"white-space:pre-wrap\">");
+        try esc(w, words);
+        try w.writeAll("</pre></details>");
+    }
+    try formStart(w, id, "remove-file");
+    try w.print("<input type=\"hidden\" name=\"file\" value=\"{d}\"><button type=\"submit\" class=\"btn\">Remove this file from the project</button></form>\n", .{f.id});
+    try end(w);
+}
+
+fn sourceName(w: *Writer, p: Project, id: u32) Writer.Error!void {
+    const s = p.source(id) orelse return;
+    try esc(w, if (s.cite.len > 0) s.cite else s.title);
+}
+
+fn sourceChoice(w: *Writer, p: Project, name: []const u8) Writer.Error!void {
+    try w.print("<select name=\"{s}\">", .{name});
+    for (p.sources) |s| {
+        try w.print("<option value=\"{d}\">", .{s.id});
+        try esc(w, if (s.cite.len > 0) s.cite else s.title);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("</select>");
+}
+
+fn relateForm(w: *Writer, id: []const u8, action: []const u8, r: dk.projects.Relation, button: []const u8) Writer.Error!void {
+    try formStart(w, id, action);
+    try w.print("<input type=\"hidden\" name=\"from\" value=\"{d}\"><input type=\"hidden\" name=\"to\" value=\"{d}\"><input type=\"hidden\" name=\"label\" value=\"", .{ r.from, r.to });
+    try esc(w, r.label);
+    try w.print("\"><button type=\"submit\" class=\"btn small\">{s}</button></form>", .{button});
+}
+
+pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, drawn: bool, proposed: []const dk.projects.Relation) Writer.Error!void {
+    try begin(w, "Chart");
+    try w.print("<p><a href=\"/projects?id={s}\">", .{id});
+    try esc(w, p.title);
+    try w.writeAll("</a></p><h2 class=\"doctitle\">Relations</h2>");
+    try w.print("<form action=\"/projects/chart\" method=\"get\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"view\" value=\"1\"><label>Draw the group ", .{id});
+    try writeGroupChoice(w, p, "group", part.group);
+    try w.writeAll("</label> <label>Only what follows from <select name=\"from\"><option value=\"0\">(everything)</option>");
+    for (p.sources) |s| {
+        try w.print("<option value=\"{d}\"{s}>", .{ s.id, if (s.id == part.from) " selected" else "" });
+        try esc(w, if (s.cite.len > 0) s.cite else s.title);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("</select></label> <button type=\"submit\" class=\"btn\">Draw</button></form>");
+    if (drawn) {
+        try w.print("<p><a href=\"/projects/chart?id={s}&amp;group={d}&amp;from={d}&amp;download=1\">Download the chart (SVG)</a></p><p><img class=\"diagram\" style=\"max-width:100%;height:auto;background:#fff\" alt=\"The chart\" src=\"/projects/chart?id={s}&amp;group={d}&amp;from={d}\"></p>", .{ id, part.group, part.from, id, part.group, part.from });
+    } else try w.writeAll("<p class=\"muted\">Nothing here is related to anything yet. Add a relation below.</p>");
+    if (p.sources.len > 1) {
+        try w.writeAll("<fieldset><legend>Add a relation</legend>");
+        try formStart(w, id, "relate");
+        try sourceChoice(w, p, "from");
+        try w.writeAll(" <input type=\"text\" name=\"label\" maxlength=\"60\" value=\"relies on\" aria-label=\"How they are related\"> ");
+        try sourceChoice(w, p, "to");
+        try w.writeAll(" <button type=\"submit\" class=\"btn\">Add</button></form></fieldset>");
+    }
+    if (proposed.len > 0) {
+        try w.writeAll("<h3>Proposed</h3><p class=\"muted small\">The first one's text holds the second one's citation. Add those that are right.</p><ul>");
+        for (proposed) |r| {
+            try w.writeAll("<li>");
+            try sourceName(w, p, r.from);
+            try w.writeAll(" cites ");
+            try sourceName(w, p, r.to);
+            try relateForm(w, id, "relate", r, "Add");
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul>");
+    }
+    if (p.relations.len > 0) {
+        try w.writeAll("<h3>Relations</h3><ul>");
+        for (p.relations) |r| {
+            try w.writeAll("<li>");
+            try sourceName(w, p, r.from);
+            try w.writeAll(" <em>");
+            try esc(w, r.label);
+            try w.writeAll("</em> ");
+            try sourceName(w, p, r.to);
+            try relateForm(w, id, "unrelate", r, "Remove");
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul><h3>Arranging by hand</h3><p>Download the chart, move the boxes in Inkscape (move each box as a whole), save, and give it back here. The places are kept when the chart is drawn again; the arrows are redrawn.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
+        try esc(w, id);
+        try w.writeAll("\"><input type=\"file\" name=\"file\" accept=\".svg\" required> <button type=\"submit\" class=\"btn\">Keep these places</button></form>");
+        try formStart(w, id, "unplace");
+        try w.writeAll("<button type=\"submit\" class=\"btn\">Let the chart arrange itself again</button></form>");
+    }
+    try end(w);
+}
+
 pub fn writeList(w: *Writer, projects: []const Listed) Writer.Error!void {
     try begin(w, "Projects");
-    try w.writeAll("<h2 class=\"doctitle\">Projects</h2>\n<p><a href=\"/authorities\">Table of authorities</a> from a draft</p>\n");
+    try w.writeAll("<h2 class=\"doctitle\">Projects</h2>\n<p><a href=\"/quote\">Quote a passage</a> · <a href=\"/authorities\">Table of authorities</a> from a draft</p>\n");
     if (projects.len == 0) {
         try w.writeAll("<p class=\"muted\">No project yet. Start one here, or with <em>Save to a project</em> on a document.</p>");
     } else {
@@ -146,6 +333,11 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8)
         try w.writeAll("</p>");
     }
     try writeGroup(w, id, p, 0, 0);
+    try writeFiles(w, id, p);
+    try w.writeAll("<p>Start writing (Word files):");
+    for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
+    try w.writeAll("</p>");
+    if (p.sources.len > 1) try w.print("<p><a href=\"/projects/chart?id={s}&amp;view=1\">Relations and chart</a></p>", .{id});
 
     try w.writeAll("<fieldset><legend>Add a source</legend>");
     try formStart(w, id, "add-cite");

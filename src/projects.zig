@@ -38,7 +38,68 @@ pub const Source = struct {
     note: []const u8 = "",
     /// Unix seconds.
     added: i64 = 0,
+    /// Where its box was put on the chart; null to let the chart place it.
+    x: ?i32 = null,
+    y: ?i32 = null,
 };
+
+pub const max_relations = 4000;
+
+/// An arrow of the chart: `from` relies on, or is otherwise tied to, `to`.
+pub const Relation = struct { from: u32, to: u32, label: []const u8 = "" };
+
+pub const max_files = 200;
+/// One file kept in a project: a chart, a poster, a picture, a paper.
+pub const max_file_upload = 100 * 1024 * 1024;
+
+pub const File = struct {
+    id: u32,
+    name: []const u8,
+    size: u64,
+    added: i64 = 0,
+};
+
+pub const FileKind = enum {
+    svg,
+    png,
+    jpg,
+    pdf,
+    md,
+    txt,
+
+    pub fn contentType(self: FileKind) []const u8 {
+        return switch (self) {
+            .svg => "image/svg+xml",
+            .png => "image/png",
+            .jpg => "image/jpeg",
+            .pdf => "application/pdf",
+            .md, .txt => "text/plain; charset=utf-8",
+        };
+    }
+
+    pub fn isPicture(self: FileKind) bool {
+        return self == .svg or self == .png or self == .jpg;
+    }
+};
+
+pub fn fileKind(name: []const u8) ?FileKind {
+    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return null;
+    const ext = name[dot + 1 ..];
+    if (std.ascii.eqlIgnoreCase(ext, "jpeg")) return .jpg;
+    inline for (@typeInfo(FileKind).@"enum".field_names) |f| if (std.ascii.eqlIgnoreCase(ext, f)) return @field(FileKind, f);
+    return null;
+}
+
+/// Whether `data` is what its name says it is.
+fn fits(kind: FileKind, data: []const u8) bool {
+    return switch (kind) {
+        .png => std.mem.startsWith(u8, data, "\x89PNG"),
+        .jpg => std.mem.startsWith(u8, data, "\xff\xd8\xff"),
+        .pdf => std.mem.startsWith(u8, data, "%PDF-"),
+        .svg => std.mem.indexOf(u8, data[0..@min(data.len, 64 * 1024)], "<svg") != null and std.unicode.utf8ValidateSlice(data),
+        .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
+    };
+}
 
 pub const Project = struct {
     title: []const u8,
@@ -47,6 +108,18 @@ pub const Project = struct {
     last: u32 = 0,
     groups: []const Group = &.{},
     sources: []const Source = &.{},
+    files: []const File = &.{},
+    relations: []const Relation = &.{},
+
+    pub fn source(self: Project, id: u32) ?Source {
+        for (self.sources) |s| if (s.id == id) return s;
+        return null;
+    }
+
+    pub fn file(self: Project, id: u32) ?File {
+        for (self.files) |f| if (f.id == id) return f;
+        return null;
+    }
 
     pub fn group(self: Project, id: u32) ?Group {
         for (self.groups) |g| if (g.id == id) return g;
@@ -65,7 +138,14 @@ pub const Change = union(enum) {
     add_source: Source,
     edit_source: struct { id: u32, group: u32, cite: []const u8, passage: []const u8, note: []const u8 },
     remove_source: u32,
+    add_relation: Relation,
+    remove_relation: struct { from: u32, to: u32 },
+    /// Boxes put somewhere on the chart, or all let go of again.
+    place: []const @import("chart.zig").Place,
+    unplace,
 };
+
+pub const AddError = Error || error{ Unsupported, TooLarge };
 
 pub const Error = error{ Io, OutOfMemory, NotFound, Empty, TooMany };
 
@@ -166,6 +246,33 @@ pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
                 _ = sources.orderedRemove(i);
                 break;
             } else return error.NotFound;
+            var kept: std.ArrayList(Relation) = .empty;
+            for (p.relations) |r| if (r.from != id and r.to != id) try kept.append(arena, r);
+            p.relations = kept.items;
+        },
+        .add_relation => |new| {
+            if (new.from == new.to or p.source(new.from) == null or p.source(new.to) == null) return error.NotFound;
+            if (p.relations.len >= max_relations) return error.TooMany;
+            var kept: std.ArrayList(Relation) = .empty;
+            for (p.relations) |r| if (r.from != new.from or r.to != new.to) try kept.append(arena, r);
+            try kept.append(arena, .{ .from = new.from, .to = new.to, .label = cut(new.label, 60) });
+            p.relations = kept.items;
+        },
+        .remove_relation => |gone| {
+            var kept: std.ArrayList(Relation) = .empty;
+            for (p.relations) |r| if (r.from != gone.from or r.to != gone.to) try kept.append(arena, r);
+            if (kept.items.len == p.relations.len) return error.NotFound;
+            p.relations = kept.items;
+        },
+        .place => |at| for (at) |place| {
+            for (sources.items) |*s| if (s.id == place.source) {
+                s.x = std.math.clamp(place.x, 0, 100_000);
+                s.y = std.math.clamp(place.y, 0, 100_000);
+            };
+        },
+        .unplace => for (sources.items) |*s| {
+            s.x = null;
+            s.y = null;
         },
     }
     p.groups = groups.items;
@@ -281,11 +388,83 @@ pub const Store = struct {
         try self.write(arena, id, next);
     }
 
+    fn filesDir(self: *const Store, arena: Allocator, id: []const u8) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}/{s}.files", .{ self.dir, id });
+    }
+
+    /// Where the file `n` of project `id` is: numbered, never under the name it was sent with.
+    pub fn filePath(self: *const Store, arena: Allocator, id: []const u8, n: u32) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}/{s}.files/{d}", .{ self.dir, id, n });
+    }
+
+    /// The bytes of every file in every project of this store.
+    fn usedHeld(self: *Store, arena: Allocator) Allocator.Error!u64 {
+        var sum: u64 = 0;
+        for (try self.listHeld(arena)) |l| {
+            const p = try self.read(arena, &l.id) orelse continue;
+            for (p.files) |f| sum +|= f.size;
+        }
+        return sum;
+    }
+
+    /// Keeps `data` in the project, if its files all together stay within `space` bytes. The new file's number.
+    pub fn addFile(self: *Store, arena: Allocator, id: []const u8, sent_name: []const u8, data: []const u8, space: u64, now: i64) AddError!u32 {
+        var name = sent_name;
+        if (std.mem.lastIndexOfAny(u8, name, "/\\")) |at| name = name[at + 1 ..];
+        name = cut(name, max_name_bytes);
+        if (!std.unicode.utf8ValidateSlice(name)) return error.Empty;
+        const kind = fileKind(name) orelse return error.Unsupported;
+        if (data.len > max_file_upload) return error.TooLarge;
+        if (!fits(kind, data)) return error.Unsupported;
+        const held = self.lock();
+        defer held.unlock(self.io);
+        var project = try self.read(arena, id) orelse return error.NotFound;
+        if (project.files.len >= max_files or try self.usedHeld(arena) +| data.len > space) return error.TooMany;
+        project.last += 1;
+        const n = project.last;
+        const cwd = Io.Dir.cwd();
+        cwd.createDirPath(self.io, try self.filesDir(arena, id)) catch return error.Io;
+        const path = try self.filePath(arena, id, n);
+        {
+            const f = cwd.createFile(self.io, path, .{ .truncate = true, .permissions = Io.File.Permissions.fromMode(0o600) }) catch return error.Io;
+            defer f.close(self.io);
+            f.writePositionalAll(self.io, data, 0) catch return error.Io;
+        }
+        var files: std.ArrayList(File) = .empty;
+        try files.appendSlice(arena, project.files);
+        try files.append(arena, .{ .id = n, .name = name, .size = data.len, .added = now });
+        project.files = files.items;
+        project.updated = now;
+        try self.write(arena, id, project);
+        return n;
+    }
+
+    pub fn readFile(self: *Store, arena: Allocator, id: []const u8, n: u32) Allocator.Error!?[]const u8 {
+        if (!validId(id)) return null;
+        return Io.Dir.cwd().readFileAlloc(self.io, try self.filePath(arena, id, n), arena, .limited(max_file_upload + 1)) catch |e| {
+            return if (e == error.OutOfMemory) error.OutOfMemory else null;
+        };
+    }
+
+    pub fn removeFile(self: *Store, arena: Allocator, id: []const u8, n: u32, now: i64) Error!void {
+        const held = self.lock();
+        defer held.unlock(self.io);
+        var project = try self.read(arena, id) orelse return error.NotFound;
+        var files: std.ArrayList(File) = .empty;
+        for (project.files) |f| if (f.id != n) try files.append(arena, f);
+        if (files.items.len == project.files.len) return error.NotFound;
+        project.files = files.items;
+        project.updated = now;
+        try self.write(arena, id, project);
+        Io.Dir.cwd().deleteFile(self.io, try self.filePath(arena, id, n)) catch {};
+    }
+
     pub fn delete(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!bool {
         if (!validId(id)) return false;
         const held = self.lock();
         defer held.unlock(self.io);
         Io.Dir.cwd().deleteFile(self.io, try self.pathOf(arena, id)) catch return false;
+        Io.Dir.cwd().deleteTree(self.io, try self.filesDir(arena, id)) catch {};
         return true;
     }
 };
@@ -301,6 +480,8 @@ fn write(w: *std.Io.Writer, p: Project) std.Io.Writer.Error!void {
     try w.print("# {s}\n", .{p.title});
     try writeSources(w, p, 0);
     try writeGroups(w, p, 0, 2);
+    if (p.files.len > 0) try w.writeAll("\n## Files\n\n");
+    for (p.files) |f| try w.print("- {s}\n", .{f.name});
 }
 
 fn writeGroups(w: *std.Io.Writer, p: Project, parent: u32, level: usize) std.Io.Writer.Error!void {
@@ -395,4 +576,27 @@ test "a passage ends before the next verse or the footnotes" {
     try testing.expectEqualStrings("16 For God so loved the world,\n  that he gave his Son.", excerpt(text, 0));
     try testing.expectEqualStrings("Held.\n\nSo ordered.", excerpt("Held.\n\nSo ordered.\n\n\nFootnotes", 0));
     try testing.expectEqualStrings("", excerpt("x", 5));
+}
+
+test "files are kept by number within the account's space, and go with the project" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var store: Store = .{ .io = std.testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
+    const id = try store.create(a, "Charts", 1);
+    const svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    const n = try store.addFile(a, &id, "../../My chart.SVG", svg, 1000, 2);
+    try std.testing.expectEqualStrings("My chart.SVG", (try store.load(a, &id)).?.file(n).?.name);
+    try std.testing.expectEqualStrings(svg, (try store.readFile(a, &id, n)).?);
+    try std.testing.expectError(error.Unsupported, store.addFile(a, &id, "x.exe", svg, 1000, 2));
+    try std.testing.expectError(error.Unsupported, store.addFile(a, &id, "x.png", svg, 1000, 2));
+    try std.testing.expectError(error.TooMany, store.addFile(a, &id, "more.svg", svg, 60, 2));
+    try store.removeFile(a, &id, n, 3);
+    try std.testing.expect(try store.readFile(a, &id, n) == null);
+    const again = try store.addFile(a, &id, "a.svg", svg, 1000, 4);
+    try std.testing.expect(again != n);
+    try std.testing.expect(try store.delete(a, &id));
+    try std.testing.expect(try store.readFile(a, &id, again) == null);
 }

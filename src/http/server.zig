@@ -284,14 +284,22 @@ fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
     if (std.mem.eql(u8, target, "/settings") or std.mem.eql(u8, target, "/feedback")) return 48 * 1024;
     // A source of a project: a passage and a note, percent-encoded.
     if (std.mem.eql(u8, target, "/projects")) return 96 * 1024;
+    // A poster or a chart added to a project.
+    if (std.mem.eql(u8, target, "/projects/file")) return dk.projects.max_file_upload + 64 * 1024;
     // A draft to make a table of authorities from, and the table sent back to be made.
     if (std.mem.eql(u8, target, "/authorities")) return lim.upload_max_bytes;
+    // A chart moved about and brought back.
+    if (std.mem.eql(u8, target, "/projects/chart")) return lim.upload_max_bytes;
     return 0;
 }
 
 const large_body_bytes = 2 * 1024 * 1024;
 const max_large_bodies = 8;
 var large_bodies: std.atomic.Value(u32) = .init(0);
+/// Fewer still of the very large, so that they cannot fill the memory.
+const huge_body_bytes = 16 * 1024 * 1024;
+const max_huge_bodies = 2;
+var huge_bodies: std.atomic.Value(u32) = .init(0);
 
 test "only the few forms of someone signed in may be large" {
     const lim: Limits = .{ .upload_max_bytes = 1 << 20 };
@@ -462,6 +470,16 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
         }
         defer if (large) {
             _ = large_bodies.fetchSub(1, .release);
+        };
+        const huge = clen > huge_body_bytes;
+        if (huge and huge_bodies.fetchAdd(1, .acquire) >= max_huge_bodies) {
+            _ = huge_bodies.fetchSub(1, .release);
+            req.respond("busy; try again shortly\n", .{ .status = .service_unavailable, .keep_alive = false, .extra_headers = &.{.{ .name = "content-type", .value = "text/plain; charset=utf-8" }} }) catch {};
+            linger(state, slot, stream, &reader.interface);
+            return;
+        }
+        defer if (huge) {
+            _ = huge_bodies.fetchSub(1, .release);
         };
 
         // Copy what the dispatcher needs before reading the body, which

@@ -1069,6 +1069,78 @@ A source is a copy: it stays if the library changes, and a passage can be read i
 
 Projects are one private JSON file each, in `data_dir/projects/` (an account's in `projects/users/NAME/`); removing an account removes them. Up to 500 projects, each of 500 groups and 2000 sources; a passage or note holds 12 KiB. Nothing is removed to make room. Relations between sources and charts are not built.
 
+In chat, each source under **Check the sources** that is a document of this server has **Save to a project**: the
+form opens in a new tab with the passage filled in, to choose the project and group.
+
+# FILES IN A PROJECT
+
+A project keeps files beside its sources: SVG, PNG, JPEG, PDF, Markdown and text, up to 100 MB each, within the
+account's space limit (2 GB for the owner). A drawing is shown only in a sandbox, where it can run no script and
+load nothing. A file's page shows the picture, the text written in it (SVG and text files), and the references it
+names, each with a link to read it and a box to add it to the project's sources. **The original file is never
+changed.** Text turned into paths, and words inside pictures, are not read.
+
+Psalm and Kings numbers in a file are read as the King James numbers them; the page offers to read them as the
+Douay-Rheims does.
+
+## Worth a second look
+
+With the Bibles installed (below), the file's page suggests: a psalm heading numbered unlike the others around it, a
+quotation whose words are mostly those of another verse of its chapter, and a verse number that does not exist. These
+are suggestions; nothing is changed. Translations word things differently, so some are missed and some are wrong.
+
+# EDITING A DRAWING IN THE BROWSER
+
+The owner and admins can edit a copy of a project's SVG, PNG or JPEG in Inkscape run by LinuxServer's container,
+which shows a desktop in the browser. dksearch and the container share a folder. **Edit a copy** puts a copy there,
+**Bring it back** adds what you saved as a new file named `edited ...`, and the original is never written.
+
+Set it up under **Settings**, *Drawing editor*, or in the configuration file:
+
+    [editor]
+    url = "https://127.0.0.1:3001"
+    # folder = "..."        # default: editing/ in the data directory
+
+The settings page shows the `docker run` command. The container's desktop includes a terminal with full rights inside
+the container, and everything in the shared folder is open to anyone who can use it: give it a password, keep it to
+your machine or home network, and never put it on the internet. Run it with the same user id as dksearch. dksearch
+does not take the word of what is in the folder: a link or anything but a plain file is not read.
+
+# RELATIONS AND CHARTS
+
+A project's sources can be related (`A` *relies on* `B`, or words of your own). dksearch proposes an arrow where one
+source's document holds another's citation; you add the ones that are right. The chart is an SVG, drawn with what
+relies above what is relied on, of the whole project, one group and those inside it, or what follows from one source.
+It opens in Inkscape. Move boxes there (each as a whole), save, and give the drawing back on the chart's page: the
+places are kept when it is drawn again. For a PNG, export from Inkscape.
+
+# TEMPLATES
+
+A project offers Word files to start writing from: a Michigan pleading (the caption of MCR 2.113(C), 12-point on
+8½ by 11 paper; check the current rule and your court's own requirements before filing), an essay with a
+bibliography of the project's sources, and a 6 by 9 inch book with chapter headings. What you must fill in is in
+square brackets.
+
+# QUOTING
+
+`/quote` gives a passage of Scripture by its reference (`Ps 50:9`, `John 3:16-17`) in each Bible installed, or finds
+it by its words, with its citation, ready to copy or to save to a project. Add `Douay`, `Vulgate` or `LXX` to a
+reference to say which numbering of the Psalms you mean; without it the King James numbering is meant, and each Bible
+answers in its own. It also finds a phrase in any work of the library and gives the whole sentences around it with a
+citation in Chicago, MLA or Indigo Book form. An author, year or page that the library does not record is said to be
+unknown, not guessed; a page number is the page of the file, which may differ from the printed one.
+
+## Installing the Bibles
+
+Put any of `douay.txt`, `vulgate.txt` and `kjv.txt` in `bibles/` in the data directory: one verse a line as
+`PSA 50:9 words`, the "VPL" files of eBible.org (`engDRA`, `latVUC`, `eng-kjv2006`), all in the public domain:
+
+    curl -LO https://ebible.org/Scriptures/engDRA_vpl.zip
+    unzip engDRA_vpl.zip engDRA_vpl.txt && mv engDRA_vpl.txt DATA_DIR/bibles/douay.txt
+
+The Douay-Rheims text there is the American edition of 1899. In the Douay-Rheims and Vulgate the books of Samuel and
+Kings are 1 to 4 Kings; dksearch prints their present names.
+
 # TABLE OF AUTHORITIES
 
 A signed-in account or the owner can make a table of authorities for a brief at `/authorities`, linked from the

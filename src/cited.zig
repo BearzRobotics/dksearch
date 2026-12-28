@@ -74,7 +74,26 @@ const books = [_]Book{
     .{ .name = "Revelation", .short = "rev rv apocalypse" },
 };
 
+/// Names the Douay-Rheims and the Orthodox Study Bible use.
+const other_names = [_][2][]const u8{
+    .{ "1 Kingdoms", "1 Samuel" },      .{ "2 Kingdoms", "2 Samuel" },      .{ "3 Kingdoms", "1 Kings" },
+    .{ "4 Kingdoms", "2 Kings" },       .{ "1 Paralipomenon", "1 Chronicles" }, .{ "2 Paralipomenon", "2 Chronicles" },
+    .{ "Apocalypse", "Revelation" },    .{ "Ecclesiasticus", "Sirach" },    .{ "Canticle of Canticles", "Song of Solomon" },
+    .{ "Josue", "Joshua" },             .{ "Tobias", "Tobit" },             .{ "Isaias", "Isaiah" },
+    .{ "Jeremias", "Jeremiah" },        .{ "Ezechiel", "Ezekiel" },         .{ "Osee", "Hosea" },
+    .{ "Abdias", "Obadiah" },           .{ "Jonas", "Jonah" },              .{ "Micheas", "Micah" },
+    .{ "Habacuc", "Habakkuk" },         .{ "Sophonias", "Zephaniah" },      .{ "Aggeus", "Haggai" },
+    .{ "Zacharias", "Zechariah" },      .{ "Malachias", "Malachi" },
+};
+
+/// In the Douay-Rheims these numbers name other books than they do today.
+const douay_names = [_][2][]const u8{
+    .{ "1 Kings", "1 Samuel" }, .{ "2 Kings", "2 Samuel" }, .{ "3 Kings", "1 Kings" },
+    .{ "4 Kings", "2 Kings" },  .{ "1 Esdras", "Ezra" },    .{ "2 Esdras", "Nehemiah" },
+};
+
 fn bookNamed(typed: []const u8) ?Book {
+    for (other_names) |pair| if (std.ascii.eqlIgnoreCase(typed, pair[0])) return bookNamed(pair[1]);
     for (books) |b| if (std.ascii.eqlIgnoreCase(typed, b.name)) return b;
     for (books) |b| {
         var rest = b.short;
@@ -94,6 +113,99 @@ fn number(text: []const u8) ?u32 {
     for (text) |ch| if (!std.ascii.isDigit(ch)) return null;
     const n = std.fmt.parseInt(u32, text, 10) catch return null;
     return if (n == 0) null else n;
+}
+
+// ---------------------------------------------------------------- the two numberings of the Psalms
+
+/// Psalms whose title the Hebrew, Vulgate and Douay count as a verse (or, the last four, as two), by their King
+/// James number.
+const one_title_verse = [_]u32{ 3, 4, 5, 6, 7, 8, 9, 12, 13, 18, 19, 20, 21, 22, 30, 31, 34, 36, 38, 39, 40, 41, 42, 44, 45, 46, 47, 48, 49, 53, 55, 56, 57, 58, 59, 61, 62, 63, 64, 65, 67, 68, 69, 70, 75, 76, 77, 80, 81, 83, 84, 85, 88, 89, 92, 102, 108, 140, 142 };
+const two_title_verses = [_]u32{ 51, 52, 54, 60 };
+
+fn titleVerses(psalm: u32) u32 {
+    if (std.mem.indexOfScalar(u32, &one_title_verse, psalm) != null) return 1;
+    return if (std.mem.indexOfScalar(u32, &two_title_verses, psalm) != null) 2 else 0;
+}
+
+pub const Psalm = struct { chapter: u32, verse: ?u32 };
+
+/// The King James psalm and verse for a number in the Septuagint's order, which the Vulgate, the Douay-Rheims and
+/// the Orthodox Study Bible follow.
+pub fn fromGreek(chapter: u32, verse: ?u32) Psalm {
+    const less = struct {
+        fn title(c: u32, v: ?u32) ?u32 {
+            return if (v) |n| @max(1, n -| titleVerses(c)) else null;
+        }
+    }.title;
+    return switch (chapter) {
+        9 => if (verse != null and verse.? > 21) .{ .chapter = 10, .verse = verse.? - 21 } else .{ .chapter = 9, .verse = less(9, verse) },
+        10...112, 116...145 => .{ .chapter = chapter + 1, .verse = less(chapter + 1, verse) },
+        113 => if (verse != null and verse.? > 8) .{ .chapter = 115, .verse = verse.? - 8 } else .{ .chapter = 114, .verse = verse },
+        114, 115 => .{ .chapter = 116, .verse = verse },
+        146, 147 => .{ .chapter = 147, .verse = verse },
+        else => .{ .chapter = chapter, .verse = less(chapter, verse) },
+    };
+}
+
+/// The other way about.
+pub fn toGreek(chapter: u32, verse: ?u32) Psalm {
+    const more = struct {
+        fn title(c: u32, v: ?u32) ?u32 {
+            return if (v) |n| n + titleVerses(c) else null;
+        }
+    }.title;
+    return switch (chapter) {
+        10 => .{ .chapter = 9, .verse = if (verse) |v| v + 21 else null },
+        11...113, 117...146 => .{ .chapter = chapter - 1, .verse = more(chapter, verse) },
+        114 => .{ .chapter = 113, .verse = verse },
+        115 => .{ .chapter = 113, .verse = if (verse) |v| v + 8 else null },
+        116 => .{ .chapter = if (verse != null and verse.? > 9) 115 else 114, .verse = verse },
+        147 => .{ .chapter = if (verse != null and verse.? > 11) 147 else 146, .verse = verse },
+        else => .{ .chapter = chapter, .verse = more(chapter, verse) },
+    };
+}
+
+/// Words after a reference that say it is numbered as the Douay-Rheims or the Septuagint.
+const greek_marks = [_][]const u8{ "Douay-Rheims", "Douay", "DR", "Vulgate", "Vulg", "Septuagint", "LXX", "OSB", "Orthodox" };
+
+/// A Bible reference, in whichever numbering it says it is, as the King James numbers it.
+fn scripture(typed: []const u8) ?Cite {
+    var text = std.mem.trim(u8, typed, " \t\r\n\"';.");
+    var greek = false;
+    const bare = std.mem.trimEnd(u8, text, ")");
+    for (greek_marks) |mark| {
+        if (bare.len <= mark.len or !std.ascii.endsWithIgnoreCase(bare, mark)) continue;
+        const before = bare[bare.len - mark.len - 1];
+        if (before != ' ' and before != '(') continue;
+        text = std.mem.trimEnd(u8, bare[0 .. bare.len - mark.len], " (,");
+        greek = true;
+        break;
+    }
+    // `Psalm 50 (51)`, as the Orthodox Study Bible heads it: the second number is the King James'.
+    if (std.mem.endsWith(u8, text, ")")) if (std.mem.lastIndexOfScalar(u8, text, '(')) |open| {
+        const second = number(text[open + 1 .. text.len - 1]) orelse return null;
+        const first = bibleRef(std.mem.trimEnd(u8, text[0..open], " ")) orelse return null;
+        if (!std.mem.eql(u8, first.bible.book, "Psalms")) return null;
+        return .{ .bible = .{ .book = "Psalms", .chapter = second, .verse = null } };
+    };
+    var cite: Cite = undefined;
+    var renamed = false;
+    if (greek) for (douay_names) |pair| {
+        if (text.len > pair[0].len and std.ascii.startsWithIgnoreCase(text, pair[0]) and text[pair[0].len] == ' ') {
+            var buf: [64]u8 = undefined;
+            const joined = std.fmt.bufPrint(&buf, "{s}{s}", .{ pair[1], text[pair[0].len..] }) catch return null;
+            cite = bibleRef(joined) orelse return null;
+            renamed = true;
+            break;
+        }
+    };
+    if (!renamed) cite = bibleRef(text) orelse return null;
+    if (greek and std.mem.eql(u8, cite.bible.book, "Psalms")) {
+        const there = fromGreek(cite.bible.chapter, cite.bible.verse);
+        cite.bible.chapter = there.chapter;
+        cite.bible.verse = there.verse;
+    }
+    return cite;
 }
 
 fn bibleRef(text: []const u8) ?Cite {
@@ -148,7 +260,7 @@ pub fn parse(arena: Allocator, typed: []const u8) Allocator.Error!?Cite {
     // The closing parenthesis of a court rule's subrule is part of the citation.
     const whole = std.mem.trim(u8, typed, " \t\r\n\"';.");
     if (text.len == 0 or text.len > 120) return null;
-    if (bibleRef(text)) |c| return c;
+    if (scripture(typed)) |c| return c;
     if (summaRef(text)) |c| return c;
     if (after(text, &.{ "CCC", "Catechism of the Catholic Church", "Catechism" })) |rest| {
         const n = std.mem.trim(u8, std.mem.trimStart(u8, rest, "\u{a7}"), " ");
@@ -175,12 +287,74 @@ pub fn parse(arena: Allocator, typed: []const u8) Allocator.Error!?Cite {
 
 pub fn label(arena: Allocator, c: Cite, typed: []const u8) Allocator.Error![]const u8 {
     return switch (c) {
-        .bible => |b| if (b.verse) |v| std.fmt.allocPrint(arena, "{s} {d}:{d}", .{ b.book, b.chapter, v }) else std.fmt.allocPrint(arena, "{s} {d}", .{ b.book, b.chapter }),
+        .bible => |b| blk: {
+            const here = if (b.verse) |v| try std.fmt.allocPrint(arena, "{s} {d}:{d}", .{ b.book, b.chapter, v }) else try std.fmt.allocPrint(arena, "{s} {d}", .{ b.book, b.chapter });
+            if (!std.mem.eql(u8, b.book, "Psalms")) break :blk here;
+            const greek = toGreek(b.chapter, b.verse);
+            if (greek.chapter == b.chapter and greek.verse == b.verse) break :blk here;
+            const there = if (greek.verse) |v| try std.fmt.allocPrint(arena, "{d}:{d}", .{ greek.chapter, v }) else try std.fmt.allocPrint(arena, "{d}", .{greek.chapter});
+            break :blk std.fmt.allocPrint(arena, "{s} (King James numbering; {s} in the Douay-Rheims, Vulgate and Orthodox)", .{ here, there });
+        },
         .catechism => |n| std.fmt.allocPrint(arena, "Catechism of the Catholic Church, paragraph {d}", .{n}),
         .summa => |s| if (s.article) |a| std.fmt.allocPrint(arena, "Summa Theologica {s}, question {d}, article {d}", .{ s.part, s.question, a }) else std.fmt.allocPrint(arena, "Summa Theologica {s}, question {d}", .{ s.part, s.question }),
         .canon => |n| std.fmt.allocPrint(arena, "Code of Canon Law, canon {d}", .{n}),
         .legal => std.mem.trim(u8, typed, " \t\r\n\"';."),
     };
+}
+
+// ---------------------------------------------------------------- citations in running text
+
+/// The Bible verses and Catechism paragraphs named in `text`, each once, in the order met: `Luke 1:28`, `CCC 1385`.
+pub fn inText(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const add = struct {
+        fn one(a: Allocator, list: *std.ArrayList([]const u8), what: []const u8) Allocator.Error!void {
+            for (list.items) |have| if (std.mem.eql(u8, have, what)) return;
+            if (list.items.len < 500) try list.append(a, what);
+        }
+    }.one;
+    // A heading that is a reference and nothing else: `PSALM 50`, `JOHN 1`.
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r.");
+        if (line.len > 40) continue;
+        const c = bibleRef(line) orelse continue;
+        const b = c.bible;
+        const name = if (std.mem.eql(u8, b.book, "Psalms")) "Psalm" else b.book;
+        try add(arena, &out, if (b.verse) |v| try std.fmt.allocPrint(arena, "{s} {d}:{d}", .{ name, b.chapter, v }) else try std.fmt.allocPrint(arena, "{s} {d}", .{ name, b.chapter }));
+    }
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (std.mem.startsWith(u8, text[i..], "CCC ") and (i == 0 or !std.ascii.isAlphanumeric(text[i - 1]))) {
+            var end = i + 4;
+            while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+            if (number(text[i + 4 .. end]) != null) try add(arena, &out, text[i..end]);
+            continue;
+        }
+        // Chapter and verse, with the book's name before.
+        if (text[i] != ':' or i == 0 or i + 1 >= text.len or !std.ascii.isDigit(text[i - 1]) or !std.ascii.isDigit(text[i + 1])) continue;
+        var chapter = i;
+        while (chapter > 0 and std.ascii.isDigit(text[chapter - 1])) chapter -= 1;
+        var end = i + 1;
+        while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+        var name_end = chapter;
+        while (name_end > 0 and (text[name_end - 1] == ' ' or text[name_end - 1] == '\n' or text[name_end - 1] == '.')) name_end -= 1;
+        if (name_end == chapter) continue;
+        var from = name_end;
+        var found: ?Book = null;
+        // The longest of the last three words that names a book: `1 Cor`, `Song of Solomon`.
+        var words: usize = 0;
+        while (words < 3 and from > 0) : (words += 1) {
+            while (from > 0 and std.ascii.isAlphanumeric(text[from - 1])) from -= 1;
+            if (bookNamed(text[from..name_end])) |b| found = b;
+            if (from == 0 or text[from - 1] != ' ') break;
+            from -= 1;
+        }
+        const book = found orelse continue;
+        const name = if (std.mem.eql(u8, book.name, "Psalms")) "Psalm" else book.name;
+        try add(arena, &out, try std.fmt.allocPrint(arena, "{s} {s}", .{ name, text[chapter..end] }));
+    }
+    return out.items;
 }
 
 // ---------------------------------------------------------------- finding the place
@@ -420,7 +594,7 @@ test "a citation on its own is read, and words that only hold one are not" {
     const cases = [_]struct { []const u8, []const u8 }{
         .{ "John 3:16", "John 3:16" },
         .{ "1 Cor 13:4-7", "1 Corinthians 13:4" },
-        .{ "Ps. 23", "Psalms 23" },
+        .{ "Ps. 23", "Psalms 23 (King James numbering; 22 in the Douay-Rheims, Vulgate and Orthodox)" },
         .{ "Jude 6", "Jude 1:6" },
         .{ "CCC 1385", "Catechism of the Catholic Church, paragraph 1385" },
         .{ "ST II-II, q. 64, a. 7", "Summa Theologica II-II, question 64, article 7" },
@@ -461,4 +635,50 @@ test "verses are counted from where their numbers start again, and paragraphs ar
     try testing.expect((try paragraphAt(a, ccc, 1, 3)) == null);
     try testing.expect(std.mem.startsWith(u8, ccc[(try paragraphAt(a, ccc, 1384, 1388)).?..], "1386 Before"));
     try testing.expect((try paragraphAt(a, "26 \u{a7} 1 1930\n27 \u{a7} 1 1931\n", 26, 27)) == null);
+}
+
+test "verses and paragraphs named in running text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try inText(arena.allocator(), "Humility (Lk 1:28); see 1 Cor. 11:27, Song of Solomon 4:7 and CCC 1385. At 10:30. Lk 1:28 again, Jn 3:16-17.");
+    const want = [_][]const u8{ "Luke 1:28", "1 Corinthians 11:27", "Song of Solomon 4:7", "CCC 1385", "John 3:16" };
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w_, g| try std.testing.expectEqualStrings(w_, g);
+}
+
+test "the Psalms in both numberings, and the other names of books" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const want = [_]struct { []const u8, []const u8, u32, ?u32 }{
+        .{ "Psalm 50 (Douay)", "Psalms", 51, null },
+        .{ "Ps 50:9 DR", "Psalms", 51, 7 },
+        .{ "Psalm 115:12 Vulgate", "Psalms", 116, 12 },
+        .{ "Psalm 22 (LXX)", "Psalms", 23, null },
+        .{ "Psalm 50 (51)", "Psalms", 51, null },
+        .{ "Psalm 50", "Psalms", 50, null },
+        .{ "3 Kingdoms 2:19", "1 Kings", 2, 19 },
+        .{ "3 Kings 2:19 Douay", "1 Kings", 2, 19 },
+        .{ "1 Kings 3:1 (Douay)", "1 Samuel", 3, 1 },
+        .{ "1 Kings 3:1", "1 Kings", 3, 1 },
+        .{ "Isaias 7:14", "Isaiah", 7, 14 },
+    };
+    for (want) |w_| {
+        const got = (try parse(a, w_[0])).?.bible;
+        try std.testing.expectEqualStrings(w_[1], got.book);
+        try std.testing.expectEqual(w_[2], got.chapter);
+        try std.testing.expectEqual(w_[3], got.verse);
+    }
+    try std.testing.expectEqualStrings("Psalms 51:7 (King James numbering; 50:9 in the Douay-Rheims, Vulgate and Orthodox)", try label(a, (try parse(a, "Ps 51:7")).?, ""));
+    try std.testing.expectEqualStrings("Psalms 1", try label(a, (try parse(a, "Psalm 1")).?, ""));
+    // Every psalm goes over and comes back to where it was, or to the psalm it is joined with.
+    var n: u32 = 1;
+    while (n <= 150) : (n += 1) {
+        const back = fromGreek(toGreek(n, null).chapter, null).chapter;
+        try std.testing.expect(back == n or (n == 10 and back == 9) or (n == 115 and back == 114));
+    }
+    const heads = try inText(a, "PSALM 50\nwords\nJOHN 1\nPSALM 116:12-3\n");
+    try std.testing.expectEqualStrings("Psalm 50", heads[0]);
+    try std.testing.expectEqualStrings("John 1", heads[1]);
+    try std.testing.expectEqualStrings("Psalm 116:12", heads[2]);
 }
