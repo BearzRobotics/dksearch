@@ -1050,9 +1050,11 @@ A search that is nothing but a citation shows, above the results, the document c
 - Paragraphs of the Catechism of the Catholic Church: `CCC 1385`. A few paragraphs cannot be told from footnotes; the document then opens just before.
 - The Summa Theologica: `ST II-II q.64 a.7`, `Summa I q.2`.
 - Canons: `Canon 916`, when a Code of Canon Law is indexed.
-- Statutes, court rules, regulations, session laws and cases: `MCL 566.108`, `42 U.S.C. \[char167] 1983`, `MCR 2.116(C)(10)`, `238 Mich. App. 267`, when the document itself is in this index. Each is looked for in this server's own index only, not at peers.
+- Statutes, court rules, regulations, session laws and cases: `MCL 566.108`, `42 U.S.C. \[char167] 1983`, `MCR 2.116(C)(10)`, `238 Mich. App. 267`, when the document itself is in this index. Each is looked for in this server's own index first.
 
-When no document can be identified as the one cited, the page says so; what is listed below it only mentions the citation or shares its words. Where the original is a PDF, a link opens it at the page.
+A peer with `citations = true` (the *Ask for citations* button on the Access page) is asked when this server holds no document that is the one cited, and its answer is linked beside the label, with the peer's name. Only the citation is sent. The link opens on the peer, so the browser must be able to reach the peer's address, and the peer must show its documents without a key. It is off by default, and a visitor whose view is limited is never given a peer's documents.
+
+When no document can be identified as the one cited, the page says so (and names a peer that did not answer); what is listed below it only mentions the citation or shares its words. Where the original is a PDF, a link opens it at the page.
 
 # LATER CASES THAT CITE A CASE
 
@@ -1483,6 +1485,7 @@ A *peer* is another dksearch node you may ask. Peers are configured by hand, nev
     key_file = "/etc/dksearch/office.key" # a key the peer made with `dksearch api-key add`; or `key = "dkk_..."`
     timeout_ms = 1500                     # 100 to 30000
     enabled = true
+    # citations = true                    # ask it where a citation is when this node has no such document
 
 A node name is required once there are peers. The key limits what the peer shows you to the collections it chose for you; give the key file mode 0600 (the key inside the configuration file also works but is easier to leak).
 

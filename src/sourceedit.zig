@@ -193,6 +193,7 @@ pub const PeerEdit = union(enum) {
     set_enabled: struct { name: []const u8, enabled: bool },
     /// Whether this node tells the peers it asks about this peer.
     set_introduce: struct { name: []const u8, introduce: bool },
+    set_citations: struct { name: []const u8, citations: bool },
 };
 
 /// Applies `edit` to the `[[peer]]` tables of the configuration text, like `apply` does for sources: the result is
@@ -242,6 +243,15 @@ pub fn applyPeer(gpa: Allocator, text: []const u8, edit: PeerEdit, problem: *Pro
                 _ = t.entries.orderedRemove("introduce");
             }
         },
+        .set_citations => |si| {
+            const i = indexOf(array, si.name) orelse return problem.set("there is no peer named \"{s}\"", .{si.name});
+            const t = array.items.items[i].table;
+            if (si.citations) {
+                try t.entries.put(a, try doc.dupe("citations"), .{ .boolean = true });
+            } else {
+                _ = t.entries.orderedRemove("citations");
+            }
+        },
         .save => |sv| {
             const spec = sv.spec;
             if (!config.validSourceName(spec.name)) return problem.set("the name must be 1-64 characters of a-z, 0-9, '-' and '_', starting with a letter or digit", .{});
@@ -253,11 +263,13 @@ pub fn applyPeer(gpa: Allocator, text: []const u8, edit: PeerEdit, problem: *Pro
             var keep_key: ?toml.Value = null;
             var keep_key_file: ?toml.Value = null;
             var keep_introduce: ?toml.Value = null;
+            var keep_citations: ?toml.Value = null;
             const t: *toml.Table = if (existing) |i| blk: {
                 const old = array.items.items[i].table;
                 keep_key = old.get("key");
                 keep_key_file = old.get("key_file");
                 keep_introduce = old.get("introduce");
+                keep_citations = old.get("citations");
                 old.entries.clearRetainingCapacity();
                 old.key_comments.clearRetainingCapacity();
                 break :blk old;
@@ -276,6 +288,7 @@ pub fn applyPeer(gpa: Allocator, text: []const u8, edit: PeerEdit, problem: *Pro
                 if (keep_key_file) |k| try t.entries.put(a, try doc.dupe("key_file"), k);
             }
             if (keep_introduce) |v| try t.entries.put(a, try doc.dupe("introduce"), v);
+            if (keep_citations) |v| try t.entries.put(a, try doc.dupe("citations"), v);
             if (spec.timeout_ms != 1500) try t.entries.put(a, try doc.dupe("timeout_ms"), .{ .integer = @intCast(spec.timeout_ms) });
             if (!spec.enabled) try t.entries.put(a, try doc.dupe("enabled"), .{ .boolean = false });
         },

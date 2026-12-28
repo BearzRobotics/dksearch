@@ -64,6 +64,11 @@ The answer is `{"source": NAME, "documents": [...], "next": CURSOR or null}`.
 
 Each document has `id`, `ident` (see `/api/v1/search`), `source`, `url`, `title`, `text` (the full stored text; documents with no retained text or over 4 MiB are left out), `language`, `content_type`, `modified_at`, `published_at`, `author` and `redistribution` (what the source's owner says may be done with the text: `unknown`, `allowed` or `restricted`). Pages are in a stable order, so a replica can continue from a cursor.
 
+GET /api/v1/cite?q=CITATION
+
+The documents of this node that a citation names (see *Going to a citation* in **dksearch**(1)): `{"hits": [{"id": ..., "connector": ..., "title": ..., "at": N}]}`. `at` is the place in the stored text, or null when the document as a whole is what is cited; open it with `/doc/ID?at=N`. No hits means that no document here could be identified as the one cited. Peers are not asked in turn. A key or an anonymous caller is limited as for a search.
+
+GET /api/v1/cite?q=CITATION
 GET /api/v1/peers
 
 The peers this node is willing to introduce to the nodes it answers (`introduce = true` on the `[[peer]]`, and enabled). Needs an API key, like `/api/v1/export`; a signed-in account is not one. The answer is `{"node": NAME, "peers": [{"name": ..., "url": ...}]}`: names and addresses only, never keys. They are suggestions: the asking node's operator decides whether to add any, and needs a key from that peer's own node.

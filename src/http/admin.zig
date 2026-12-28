@@ -1770,7 +1770,7 @@ pub const App = struct {
                 try html.writeEscaped(w, p.name);
                 try w.writeAll("\"><button type=\"submit\" class=\"btn\">Test</button></form>");
                 if (self.canEditConfig()) {
-                    for ([_][3][]const u8{ .{ "toggle", if (p.enabled) "Turn off" else "Turn on", if (p.enabled) "0" else "1" }, .{ "introduce", if (p.introduce) "Stop introducing" else "Introduce", if (p.introduce) "0" else "1" }, .{ "delete", "Remove", "" } }) |b| {
+                    for ([_][3][]const u8{ .{ "toggle", if (p.enabled) "Turn off" else "Turn on", if (p.enabled) "0" else "1" }, .{ "introduce", if (p.introduce) "Stop introducing" else "Introduce", if (p.introduce) "0" else "1" }, .{ "citations", if (p.citations) "Stop asking for citations" else "Ask for citations", if (p.citations) "0" else "1" }, .{ "delete", "Remove", "" } }) |b| {
                         try w.writeAll(" <form class=\"inline\" action=\"/actions/peer-edit\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
                         try html.writeEscaped(w, token);
                         try w.print("\"><input type=\"hidden\" name=\"op\" value=\"{s}\"><input type=\"hidden\" name=\"enabled\" value=\"{s}\"><input type=\"hidden\" name=\"name\" value=\"", .{ b[0], b[2] });
@@ -1923,8 +1923,10 @@ pub const App = struct {
             .{ .set_enabled = .{ .name = name, .enabled = if (params.get("enabled")) |v| std.mem.eql(u8, v, "1") else false } }
         else if (std.mem.eql(u8, op, "introduce"))
             .{ .set_introduce = .{ .name = name, .introduce = if (params.get("enabled")) |v| std.mem.eql(u8, v, "1") else false } }
+        else if (std.mem.eql(u8, op, "citations"))
+            .{ .set_citations = .{ .name = name, .citations = if (params.get("enabled")) |v| std.mem.eql(u8, v, "1") else false } }
         else
-            return actionFailure(arena, false, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be save, delete, toggle or introduce" });
+            return actionFailure(arena, false, .{ .status = .bad_request, .code = "unknown_operation", .message = "op must be save, delete, toggle, introduce or citations" });
 
         self.editMutex().lockUncancelable(self.io);
         defer self.editMutex().unlock(self.io);

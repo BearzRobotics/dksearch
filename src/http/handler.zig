@@ -72,7 +72,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -92,6 +92,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/help/regex")) return .help_regex;
     if (std.mem.eql(u8, path, "/api/v1/search")) return .api_search;
     if (std.mem.eql(u8, path, "/api/v1/retrieve")) return .api_retrieve;
+    if (std.mem.eql(u8, path, "/api/v1/cite")) return .api_cite;
     if (std.mem.eql(u8, path, "/api/v1/answer")) return .api_answer;
     if (std.mem.eql(u8, path, "/unlock")) return .unlock_page;
     if (std.mem.eql(u8, path, "/lock")) return .lock_action;
@@ -654,6 +655,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         },
         .api_search => try apiSearch(arena, searcher, regex, services, try sourceChoices(arena, services), try sourceBoosts(arena, services), t.params),
         .api_retrieve => try apiRetrieve(arena, searcher, services, t.params),
+        .api_cite => try apiCite(arena, searcher, services, t.params),
         .api_answer => try apiAnswer(arena, searcher, services, t.params),
         .api_suggest => try apiSuggest(arena, searcher, services, t.params),
         .unlock_page => try unlockPage(arena, services, method, caller),
@@ -3744,6 +3746,38 @@ fn citedHref(arena: Allocator, t: dk.cited.Target) error{OutOfMemory}![]const u8
     return if (t.at) |at| std.fmt.allocPrint(arena, "/doc/{s}?at={d}", .{ &hex, at }) else std.fmt.allocPrint(arena, "/doc/{s}", .{&hex});
 }
 
+/// `GET /api/v1/cite?q=`: the documents of this node that a citation names, each with the place in it. Peers are not
+/// asked in turn.
+fn apiCite(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
+    if (asked.len == 0 or asked.len > 200) return apiError(arena, .bad_request, "invalid_parameter", "q: a citation");
+    const Entry = struct { id: []const u8, connector: []const u8, title: ?[]const u8, at: ?usize };
+    var list: std.ArrayList(Entry) = .empty;
+    if (!services.scope.none()) if (try dk.cited.parse(arena, asked)) |c| {
+        var q: dk.search.Query = .{ .text = "" };
+        try limitQuery(arena, &q, services);
+        for (try citedTargets(arena, searcher, services, q, c)) |t| try list.append(arena, .{ .id = try arena.dupe(u8, &std.fmt.bytesToHex(t.hit.id, .lower)), .connector = t.hit.connector, .title = t.hit.title, .at = t.at });
+    };
+    var resp = try jsonResponse(arena, .ok, .{ .hits = list.items });
+    resp.headers = headersWith(arena, &.{no_store});
+    return resp;
+}
+
+const Elsewhere = struct { items: []const html.CitedItem = &.{}, unanswered: []const []const u8 = &.{} };
+
+/// What the peers marked `citations` hold under this citation. Only for a caller who may be offered peers at all.
+fn citedAtPeers(arena: Allocator, services: Services, typed: []const u8) error{OutOfMemory}!Elsewhere {
+    const svc = services.peers orelse return .{};
+    if (services.scope.sources != null or services.throttled) return .{};
+    var items: std.ArrayList(html.CitedItem) = .empty;
+    var unanswered: std.ArrayList([]const u8) = .empty;
+    for (try svc.ask(arena, .cite, std.mem.trim(u8, typed, " \t\r\n"), "")) |reply| {
+        if (reply.status != .ok) try unanswered.append(arena, reply.peer);
+        for (reply.hits) |h| try items.append(arena, .{ .href = h.remote_view orelse continue, .title = h.title orelse "(untitled)", .source = try std.fmt.allocPrint(arena, "{s}, at {s}", .{ h.connector, reply.peer }) });
+    }
+    return .{ .items = items.items, .unanswered = unanswered.items };
+}
+
 /// What the results page says about a search that is a citation: where to go, or that nothing here is it.
 fn citedBox(arena: Allocator, searcher: dk.search.Searcher, services: Services, typed: []const u8) error{OutOfMemory}!?html.CitedBox {
     if (services.scope.none()) return null;
@@ -3761,7 +3795,9 @@ fn citedBox(arena: Allocator, searcher: dk.search.Searcher, services: Services, 
         };
         try items.append(arena, item);
     }
-    return .{ .label = try dk.cited.label(arena, c, typed), .items = items.items };
+    const elsewhere: Elsewhere = if (items.items.len == 0) try citedAtPeers(arena, services, typed) else .{};
+    try items.appendSlice(arena, elsewhere.items);
+    return .{ .label = try dk.cited.label(arena, c, typed), .items = items.items, .unanswered = elsewhere.unanswered };
 }
 
 /// When the search is a citation, the document it names goes first, however long it is (an Act is ranked below the
@@ -3804,7 +3840,12 @@ fn followCitation(arena: Allocator, searcher: dk.search.Searcher, services: Serv
         var q: dk.search.Query = .{ .text = "" };
         try limitQuery(arena, &q, services);
         const targets = try citedTargets(arena, searcher, services, q, named);
-        if (targets.len > 0) to = try citedHref(arena, targets[0]);
+        if (targets.len > 0) {
+            to = try citedHref(arena, targets[0]);
+        } else {
+            const elsewhere = try citedAtPeers(arena, services, asked);
+            if (elsewhere.items.len > 0) to = elsewhere.items[0].href;
+        }
     };
     return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = to }, no_store }) };
 }

@@ -138,13 +138,20 @@ pub const Mode = enum {
 
 pub const CitedItem = struct { href: []const u8, title: []const u8, source: []const u8, page: usize = 0, page_href: ?[]const u8 = null };
 /// What a search that is a citation leads to; no items when no document here is the one cited.
-pub const CitedBox = struct { label: []const u8, items: []const CitedItem };
+/// `unanswered` are the peers that were asked and did not answer.
+pub const CitedBox = struct { label: []const u8, items: []const CitedItem, unanswered: []const []const u8 = &.{} };
 
 fn writeCitedBox(w: *Writer, box: CitedBox) Writer.Error!void {
     if (box.items.len == 0) {
         try w.writeAll("<p class=\"notice\">No document here could be identified as <strong>");
         try writeEscaped(w, box.label);
-        try w.writeAll("</strong>. Anything listed below only mentions it or shares its words.</p>\n");
+        try w.writeAll("</strong>. Anything listed below only mentions it or shares its words.");
+        for (box.unanswered) |peer| {
+            try w.writeAll(" The peer ");
+            try writeEscaped(w, peer);
+            try w.writeAll(" did not answer, and may hold it.");
+        }
+        try w.writeAll("</p>\n");
         return;
     }
     try w.writeAll("<div class=\"notice\"><strong>");

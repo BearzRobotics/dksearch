@@ -338,6 +338,8 @@ pub const Peer = struct {
     node: ?[]const u8 = null,
     /// This node may tell the peers it asks about this peer (`GET /api/v1/peers`), as a suggestion they accept or not.
     introduce: bool = false,
+    /// Asked where a citation is when this node holds no document that is it. Off: a search is not sent for that.
+    citations: bool = false,
     /// How long to wait for this peer's answer.
     timeout_ms: u32 = 1500,
 };
@@ -1186,7 +1188,7 @@ fn readPeers(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic
                 return error.WrongType;
             },
         };
-        try checkKeys(src, where, t, &[_][]const u8{ "name", "url", "key", "key_file", "enabled", "introduce", "node", "timeout_ms" }, diag);
+        try checkKeys(src, where, t, &[_][]const u8{ "name", "url", "key", "key_file", "enabled", "introduce", "citations", "node", "timeout_ms" }, diag);
         const name = try reqStr(src, where, t, "name", diag);
         if (!validSourceName(name)) {
             diag.set(src, std.fmt.bufPrint(&nbuf, "{s}.name", .{where}) catch "peer.name", "must be 1-64 characters of a-z, 0-9, '_' or '-', starting with a letter or digit, got \"{s}\"", .{name});
@@ -1213,6 +1215,7 @@ fn readPeers(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic
         }
         if (try optBool(src, where, t, "enabled", diag)) |b| p.enabled = b;
         if (try optBool(src, where, t, "introduce", diag)) |b| p.introduce = b;
+        if (try optBool(src, where, t, "citations", diag)) |b| p.citations = b;
         if (try str(src, where, t, "node", diag)) |nv| {
             if (nv.len != 47 or !std.mem.startsWith(u8, nv, "dkn_")) {
                 diag.set(src, std.fmt.bufPrint(&nbuf, "{s}.node", .{where}) catch "peer.node", "must be a node id (dkn_ and 43 characters, shown by `dksearch node-key` on that node)", .{});

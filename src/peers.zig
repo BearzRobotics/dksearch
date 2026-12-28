@@ -47,7 +47,7 @@ pub const Status = enum {
     unavailable,
 };
 
-pub const Kind = enum { search, retrieve, peers };
+pub const Kind = enum { search, retrieve, peers, cite };
 
 /// A peer that a peer offers to introduce.
 pub const Intro = struct { from: []const u8, name: []const u8, url: []const u8 };
@@ -133,6 +133,7 @@ pub const Info = struct {
     url: []const u8,
     enabled: bool,
     introduce: bool,
+    citations: bool,
     has_key: bool,
     last_status: ?Status,
     last_unix: i64,
@@ -245,7 +246,7 @@ pub const Service = struct {
         var group: Io.Group = .init;
         const prefilled = try arena.alloc(?Reply, self.peers.len);
         for (self.peers) |*p| {
-            if (!p.cfg.enabled) continue;
+            if (!p.cfg.enabled or (kind == .cite and !p.cfg.citations)) continue;
             prefilled[n] = try self.cachedAnswer(arena, p, kind, q, extra);
             slots[n] = .{ .svc = self, .peer = p, .q = q, .kind = kind, .extra = extra, .arena = .init(self.gpa), .reply = .{ .peer = p.cfg.name, .status = .down } };
             n += 1;
@@ -387,6 +388,7 @@ pub const Service = struct {
                 .url = try arena.dupe(u8, p.cfg.url),
                 .enabled = p.cfg.enabled,
                 .introduce = p.cfg.introduce,
+                .citations = p.cfg.citations,
                 .has_key = p.auth != null,
                 .last_status = if (ls < 0) null else @fromBackingInt(@intCast(ls)),
                 .last_unix = p.last_unix.load(.monotonic),
@@ -415,7 +417,12 @@ pub const Service = struct {
         writeEncoded(&url.writer, q) catch return r;
         url.writer.writeAll(extra) catch return r;
         // Finding passages reads and splits documents: it is given twice the time of a search.
-        const wait_ms: i96 = @as(i96, p.cfg.timeout_ms) * (if (kind == .retrieve) @as(i96, 2) else 1);
+        // So is finding a citation, which reads the documents that may be it; it is asked only when this node has none.
+        const wait_ms: i96 = @as(i96, p.cfg.timeout_ms) * @as(i96, switch (kind) {
+            .retrieve => 2,
+            .cite => 5,
+            else => 1,
+        });
         // Signed with this node's identity when it has one; a pinned peer is also sent a nonce to sign its answer with.
         const target = url.written()[p.base.len..];
         var hdrs: [4]std.http.Header = undefined;
@@ -464,7 +471,7 @@ pub const Service = struct {
             }
         }
         switch (kind) {
-            .search => {
+            .search, .cite => {
                 const parsed = parseAnswer(a, resp.body, p.cfg.name, p.base) catch {
                     r.status = .bad_answer;
                     self.penalise(p);
@@ -770,6 +777,8 @@ pub fn parseAnswer(a: Allocator, body: []const u8, node: []const u8, base: []con
             .integer => |i| @floatFromInt(i),
             else => 0,
         };
+        // A place in the document, for a citation.
+        const place: []const u8 = if (smallInt(h.get("at"), u64)) |at| try std.fmt.allocPrint(a, "?at={d}", .{at}) else "";
         try out.append(a, .{
             .id = id,
             .connector = connector,
@@ -787,7 +796,7 @@ pub fn parseAnswer(a: Allocator, body: []const u8, node: []const u8, base: []con
             .node = node,
             .ident = try validIdent(a, h.get("ident")),
             // The page is built from the id, never taken from the answer: a peer cannot point us elsewhere.
-            .remote_view = try std.fmt.allocPrint(a, "{s}/doc/{s}", .{ base, id_hex }),
+            .remote_view = try std.fmt.allocPrint(a, "{s}/doc/{s}{s}", .{ base, id_hex, place }),
         });
     }
     if (skipped > 3 and skipped * 2 > arr.items.len) return error.BadAnswer;
@@ -1179,4 +1188,13 @@ test "a peer pinned to a node id is only trusted when its answer is signed by th
     try testing.expectEqual(Status.ok, replies[0].status);
     try testing.expectEqual(Status.untrusted, replies[1].status);
     try testing.expectEqual(@as(usize, 0), replies[1].hits.len);
+}
+
+test "a peer's answer to a citation links to the place, on the peer's own address" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const body = "{\"hits\":[{\"id\":\"00112233445566778899aabbccddeeff\",\"connector\":\"laws\",\"title\":\"MCL 566.108\",\"at\":42},{\"id\":\"ffeeddccbbaa99887766554433221100\",\"connector\":\"laws\",\"at\":\"x\"}]}";
+    const got = try parseAnswer(ar.allocator(), body, "law", "http://h:1");
+    try std.testing.expectEqualStrings("http://h:1/doc/00112233445566778899aabbccddeeff?at=42", got.hits[0].remote_view.?);
+    try std.testing.expectEqualStrings("http://h:1/doc/ffeeddccbbaa99887766554433221100", got.hits[1].remote_view.?);
 }
