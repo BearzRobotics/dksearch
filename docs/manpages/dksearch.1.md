@@ -1042,6 +1042,18 @@ A question that names one U.S. state, or cites Michigan law (MCL, MCR, MRE), is 
 
 The **Legal downloads** page fetches the same collections as **dksearch download**, in the background. It needs `actions = true` and `download_dir` under `[admin]` (the **Legal downloads folder** setting). Each collection shows its publisher and terms beside the button. For case law, name the reporters. A download can be cancelled and started again; whole files are not fetched twice. A server that sends nothing for two minutes is given up on, and a partly fetched zip is resumed only if the server still has the version it was taken from. Afterwards, add a source for the folder and import it.
 
+# GOING TO A CITATION
+
+A search that is nothing but a citation shows, above the results, the document cited, and opens it at the place. `/cite?q=CITATION` goes there at once. Recognised:
+
+- Bible verses and chapters: `John 3:16`, `1 Cor 13:4-7`, `Ps 23`. A range is opened at its first verse. The text must be a book of a King James Bible titled `BOOK (King James Version)`.
+- Paragraphs of the Catechism of the Catholic Church: `CCC 1385`. A few paragraphs cannot be told from footnotes; the document then opens just before.
+- The Summa Theologica: `ST II-II q.64 a.7`, `Summa I q.2`.
+- Canons: `Canon 916`, when a Code of Canon Law is indexed.
+- Statutes, court rules, regulations, session laws and cases: `MCL 566.108`, `42 U.S.C. \[char167] 1983`, `MCR 2.116(C)(10)`, `238 Mich. App. 267`, when the document itself is in this index. Each is looked for in this server's own index only, not at peers.
+
+When no document can be identified as the one cited, the page says so; what is listed below it only mentions the citation or shares its words. Where the original is a PDF, a link opens it at the page.
+
 # LATER CASES THAT CITE A CASE
 
 The page of a court case (from a `caselaw` source) has a link, **Later cases that cite this**. It lists the cases on this server, decided in the same year or later, that cite it, with the words around each citation. Those with a word such as *overruled*, *abrogated*, *superseded*, *reversed* or *vacated* near the citation come first.

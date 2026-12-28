@@ -2223,7 +2223,7 @@ fn apiSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexse
             break :blk r.page;
         }
         const found = searcher.search(arena, q) catch |e| return searchFailure(arena, e, true);
-        break :blk try citedFirst(arena, searcher, q, found);
+        break :blk try citedFirst(arena, searcher, services, q, found);
     };
 
     const local = try arena.alloc(dk.search.Hit, page.hits.len);
@@ -2579,10 +2579,19 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
         try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/zim/{s}/{s}", .{ za.name, za.path }), .label = "Read the article" });
     };
 
+    // `?at=N`: shown from a cited place, not from the beginning.
+    var at = std.fmt.parseInt(usize, params.get("at") orelse "0", 10) catch 0;
     var text: ?[]const u8 = null;
     var cut = false;
     if (services.content) |store| {
-        if (store.get(arena, id)) |bytes| {
+        if (store.get(arena, id)) |whole| {
+            if (at >= whole.len) at = 0;
+            while (at > 0 and whole[at - 1] != '\n') at -= 1;
+            if (at > 0) if (dk.cited.pageAt(whole, at)) |page| if (can_open and std.mem.indexOf(u8, hit.url.?, ".pdf") != null) {
+                try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/file#page={d}", .{ hex, page }), .label = try std.fmt.allocPrint(arena, "Open the original at page {d}", .{page}) });
+            };
+            if (at > 0) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}", .{hex}), .label = "Show from the beginning" });
+            const bytes = whole[at..];
             if (bytes.len > max_view_bytes) {
                 // Cut at a character boundary.
                 var end: usize = max_view_bytes;
@@ -2596,7 +2605,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     const is_markdown = if (hit.content_type) |ct| std.mem.startsWith(u8, ct, "text/markdown") else false;
     const plain_view = if (params.get("view")) |v| std.mem.eql(u8, v, "text") else false;
     var rendered: ?[]const u8 = null;
-    if (is_markdown and !plain_view) if (text) |t| {
+    if (is_markdown and !plain_view and at == 0) if (text) |t| {
         // Pictures that the converter embedded in the file are served from the original (`/doc/ID/image/N`).
         const image_base: ?[]const u8 = if (can_open) try std.fmt.allocPrint(arena, "/doc/{s}/image/", .{hex}) else null;
         rendered = dk.render.markdown(arena, t, image_base) catch |e| switch (e) {
@@ -3653,7 +3662,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         else => return searchFailure(arena, e, false),
     };
 
-    var shown = if (semantic_note == null) try citedFirst(arena, searcher, q, page) else page;
+    var shown = if (semantic_note == null) try citedFirst(arena, searcher, services, q, page) else page;
     // The same text in several sources is one result, naming the others (`group=0` shows them all).
     // (Not in the gallery: the pictures of one page carry the page's text, and would be folded into one.)
     if (!gallery and !(if (params.get("group")) |g| std.mem.eql(u8, g, "0") else false)) {
@@ -3705,6 +3714,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         try std.fmt.allocPrint(arena, "Ordered by meaning with {s}{s}{s}.", .{ n.model orelse "the embedding model", if (n.index) " (documents the words missed are included)" else "", if (n.made_now > 0) try std.fmt.allocPrint(arena, "; {d} documents were embedded just now and kept", .{n.made_now}) else "" })
     else
         try std.fmt.allocPrint(arena, "Not ordered by meaning: {s}.", .{n.reason orelse "no reason given"});
+    if (!gallery and q.offset == 0) form.cited = try citedBox(arena, searcher, services, parsed.typed);
     shown.hits = try withMoreSnippets(arena, services, try withFirstSnippets(arena, services, shown.hits, parsed.typed), parsed.typed, form.snippets);
     // Related searches: words that recur in the titles of the results (for a plain search, first page, not the gallery).
     if (!gallery and q.offset == 0 and shown.hits.len >= 5 and std.mem.indexOfAny(u8, parsed.typed, ":\"()~*") == null) {
@@ -3720,42 +3730,56 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     return htmlResponse(arena, .ok, aw.written());
 }
 
-/// The document a citation names, among those `base` may see. A title only has to hold the words, so `names` picks;
-/// a session law is looked for among the session laws, many code sections mentioning it in their titles.
-fn citedDocument(arena: Allocator, searcher: dk.search.Searcher, base: dk.search.Query, cited: dk.citelink.Citation) !?dk.search.Hit {
-    const law = std.mem.startsWith(u8, cited.phrase, "pub l ") or std.mem.indexOf(u8, cited.phrase, " stat ") != null;
-    var q = base;
-    q.text = try std.fmt.allocPrint(arena, "title:\"{s}\"{s}", .{ cited.phrase, if (law) " tag:statutes-at-large" else "" });
-    q.limit = 100;
-    q.offset = 0;
-    q.after = null;
-    const page = try searcher.search(arena, q);
-    for (page.hits) |hit| {
-        if (hit.node == null and dk.citelink.names(hit.title orelse continue, cited)) return hit;
+/// The documents `c` names among those `base` may see, in the order to offer them.
+fn citedTargets(arena: Allocator, searcher: dk.search.Searcher, services: Services, base: dk.search.Query, c: dk.cited.Cite) error{OutOfMemory}![]const dk.cited.Target {
+    const found = try dk.cited.find(arena, .{ .searcher = searcher, .content = services.content, .base = base }, c);
+    var out: std.ArrayList(dk.cited.Target) = .empty;
+    for (found) |t| if (!hitBlocked(services, t.hit)) try out.append(arena, t);
+    return out.items;
+}
+
+/// Where a cited document is opened: at the place, when the citation has one.
+fn citedHref(arena: Allocator, t: dk.cited.Target) error{OutOfMemory}![]const u8 {
+    const hex = std.fmt.bytesToHex(t.hit.id, .lower);
+    return if (t.at) |at| std.fmt.allocPrint(arena, "/doc/{s}?at={d}", .{ &hex, at }) else std.fmt.allocPrint(arena, "/doc/{s}", .{&hex});
+}
+
+/// What the results page says about a search that is a citation: where to go, or that nothing here is it.
+fn citedBox(arena: Allocator, searcher: dk.search.Searcher, services: Services, typed: []const u8) error{OutOfMemory}!?html.CitedBox {
+    if (services.scope.none()) return null;
+    const c = (try dk.cited.parse(arena, typed)) orelse return null;
+    var base: dk.search.Query = .{ .text = "" };
+    try limitQuery(arena, &base, services);
+    var items: std.ArrayList(html.CitedItem) = .empty;
+    for (try citedTargets(arena, searcher, services, base, c)) |t| {
+        var item: html.CitedItem = .{ .href = try citedHref(arena, t), .title = t.hit.title orelse "(untitled)", .source = t.hit.connector };
+        if (t.at) |at| if (services.content) |store| if (services.originals) |orig| if (t.hit.url) |u| if (orig.serves(t.hit.connector, u) and std.mem.indexOf(u8, u, ".pdf") != null) {
+            if (store.get(arena, t.hit.id)) |text| if (dk.cited.pageAt(text, at)) |page| {
+                item.page = page;
+                item.page_href = try std.fmt.allocPrint(arena, "/doc/{s}/file#page={d}", .{ &std.fmt.bytesToHex(t.hit.id, .lower), page });
+            } else {} else |_| {}
+        };
+        try items.append(arena, item);
     }
-    // A page inside a law: no title has it, but the law's list of its pages does.
-    if (std.mem.indexOf(u8, cited.phrase, " stat ")) |at| {
-        q.text = try std.fmt.allocPrint(arena, "\"{s}p{s}\" tag:statutes-at-large", .{ cited.phrase[0..at], cited.phrase[at + " stat ".len ..] });
-        const within = try searcher.search(arena, q);
-        for (within.hits) |hit| if (hit.node == null) return hit;
-    }
-    return null;
+    return .{ .label = try dk.cited.label(arena, c, typed), .items = items.items };
 }
 
 /// When the search is a citation, the document it names goes first, however long it is (an Act is ranked below the
 /// short sections that mention it). Only on the first page of a search by relevance.
-fn citedFirst(arena: Allocator, searcher: dk.search.Searcher, q: dk.search.Query, page: anytype) error{OutOfMemory}!@TypeOf(page) {
+fn citedFirst(arena: Allocator, searcher: dk.search.Searcher, services: Services, q: dk.search.Query, page: anytype) error{OutOfMemory}!@TypeOf(page) {
     if (q.offset != 0 or q.after != null or q.sort != .relevance) return page;
     const typed = std.mem.trim(u8, q.text, " \t\r\n");
     if (typed.len > 200) return page;
-    const cited = (try dk.citelink.at(arena, typed)) orelse return page;
-    // The citation is the whole search, but for what a citation ends with.
-    const rest = typed[cited.len..];
-    if (rest.len > 0 and !std.mem.startsWith(u8, rest, ",") and !std.mem.startsWith(u8, rest, " (")) return page;
-    const found = (citedDocument(arena, searcher, q, cited) catch |e| {
-        if (e == error.OutOfMemory) return error.OutOfMemory;
-        return page;
-    }) orelse return page;
+    const c = (try dk.cited.parse(arena, typed)) orelse blk: {
+        // A citation followed by what one ends with: a year, a court.
+        const cited = (try dk.citelink.at(arena, typed)) orelse return page;
+        const rest = typed[cited.len..];
+        if (rest.len > 0 and !std.mem.startsWith(u8, rest, ",") and !std.mem.startsWith(u8, rest, " (")) return page;
+        break :blk dk.cited.Cite{ .legal = cited };
+    };
+    const targets = try citedTargets(arena, searcher, services, q, c);
+    if (targets.len == 0) return page;
+    const found = targets[0].hit;
     var hits: std.ArrayList(dk.search.Hit) = .empty;
     try hits.append(arena, found);
     for (page.hits) |hit| {
@@ -3775,11 +3799,12 @@ fn followCitation(arena: Allocator, searcher: dk.search.Searcher, services: Serv
     target.writer.writeAll("/search?q=") catch return error.OutOfMemory;
     query.writeEncoded(&target.writer, asked) catch return error.OutOfMemory;
     var to: []const u8 = target.written();
-    if (!services.scope.none()) if (try dk.citelink.at(arena, asked)) |cited| {
+    const c = (try dk.cited.parse(arena, asked)) orelse if (try dk.citelink.at(arena, asked)) |l| dk.cited.Cite{ .legal = l } else null;
+    if (!services.scope.none()) if (c) |named| {
         var q: dk.search.Query = .{ .text = "" };
         try limitQuery(arena, &q, services);
-        const found = citedDocument(arena, searcher, q, cited) catch |e| return searchFailure(arena, e, false);
-        if (found) |hit| to = try std.fmt.allocPrint(arena, "/doc/{s}", .{&std.fmt.bytesToHex(hit.id, .lower)});
+        const targets = try citedTargets(arena, searcher, services, q, named);
+        if (targets.len > 0) to = try citedHref(arena, targets[0]);
     };
     return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = to }, no_store }) };
 }

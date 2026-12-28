@@ -16,6 +16,7 @@ pub const wordforms = @import("wordforms.zig");
 pub const image = @import("image.zig");
 pub const queryparse = @import("queryparse.zig");
 pub const citelink = @import("citelink.zig");
+pub const cited = @import("cited.zig");
 pub const docmeta = @import("docmeta.zig");
 pub const originals = @import("originals.zig");
 pub const avmeta = @import("avmeta.zig");
@@ -106,6 +107,7 @@ test {
     _ = image;
     _ = queryparse;
     _ = citelink;
+    _ = cited;
     _ = docmeta;
     _ = originals;
     _ = avmeta;
