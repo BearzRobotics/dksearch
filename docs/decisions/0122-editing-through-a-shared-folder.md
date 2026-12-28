@@ -17,4 +17,6 @@ file.
 
 ## Consequences
 
-Bringing a copy back is a button, not automatic. Not yet tried with a real Inkscape container.
+Bringing a copy back is a button, not automatic. Tried on 2026-12-28 with `lscr.io/linuxserver/inkscape` (Inkscape 1.4.2): the desktop opens in the browser, and a
+copy saved there by Inkscape came back. The shared folder must exist before the container starts, or Docker makes it
+owned by root; the settings page makes it.

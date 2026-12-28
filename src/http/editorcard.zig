@@ -16,6 +16,8 @@ pub fn write(io: Io, arena: Allocator, w: *Io.Writer, csrf: []const u8, text: []
     const set = (try dk.sourceedit.settingText(arena, text, "editor", "folder")) orelse "";
     const folder = if (set.len > 0) set else try std.fmt.allocPrint(arena, "{s}/" ++ default_folder, .{std.mem.trimEnd(u8, data_dir, "/")});
     const dis: []const u8 = if (editable) "" else " disabled";
+    // Made now, before anyone starts the container: Docker would otherwise make it, owned by root.
+    const usable = if (Io.Dir.cwd().createDirPath(io, folder)) |_| if (Io.Dir.cwd().access(io, folder, .{ .write = true })) |_| true else |_| false else |_| false;
     try w.writeAll("<section class=\"card\" id=\"editor\"><h2>Drawing editor</h2><p class=\"muted\">Lets the owner edit a copy of a project's drawing in Inkscape, in the browser. You run Inkscape yourself in a container; the two share one folder. The container's desktop has a terminal with full rights inside it: keep it on your own machine or home network, never the internet, and give it a password.</p>");
     try w.writeAll("<form class=\"stack\" action=\"/actions/editor\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
     try html.writeEscaped(w, csrf);
@@ -29,7 +31,6 @@ pub fn write(io: Io, arena: Allocator, w: *Io.Writer, csrf: []const u8, text: []
     if (editable) try w.writeAll("<p><button type=\"submit\" class=\"btn\">Save</button></p>");
     try w.writeAll("</form>");
     if (url.len > 0) {
-        const usable = if (Io.Dir.cwd().createDirPath(io, folder)) |_| if (Io.Dir.cwd().access(io, folder, .{ .write = true })) |_| true else |_| false else |_| false;
         try w.writeAll(if (usable) "<p>Folder: <strong>OK</strong>, dksearch can write it. " else "<p class=\"notice\">dksearch cannot write the shared folder. ");
         try w.writeAll("<a href=\"");
         try html.writeEscaped(w, url);

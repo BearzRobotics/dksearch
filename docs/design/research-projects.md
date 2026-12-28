@@ -1,7 +1,7 @@
 # Research projects and relation charts
 
 Status: **the first part is built** (projects, groups, sources; docs/decisions/0116). Files (0118), quoting (0119), relations and charts (0120), templates (0121) and tables of authorities (0117) are
-built. Editing a drawing through a shared folder (0122) is built and not yet tried with a real container. Copies to mark up
+built. Editing a drawing through a shared folder (0122) is built. Copies to mark up
 and writing in the document server are proposed. The owner's idea, written down on 27 December 2026. It starts after answers from the
 chat are good enough: the chat is first of all a research tool.
 

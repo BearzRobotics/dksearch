@@ -1101,7 +1101,8 @@ Set it up under **Settings**, *Drawing editor*, or in the configuration file:
     url = "https://127.0.0.1:3001"
     # folder = "..."        # default: editing/ in the data directory
 
-The settings page shows the `docker run` command. The container's desktop includes a terminal with full rights inside
+Open the settings page before starting the container: it makes the shared folder, which Docker would otherwise make
+owned by root. The page shows the `docker run` command. The container's desktop includes a terminal with full rights inside
 the container, and everything in the shared folder is open to anyone who can use it: give it a password, keep it to
 your machine or home network, and never put it on the internet. Run it with the same user id as dksearch. dksearch
 does not take the word of what is in the folder: a link or anything but a plain file is not read.
