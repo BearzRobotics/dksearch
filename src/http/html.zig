@@ -479,7 +479,7 @@ pub fn writeSettings(w: *Writer, s: Settings) Writer.Error!void {
 /// The panel on the left: the saved conversations, latest first. Each opens, and can be renamed or deleted.
 fn writeChatSide(w: *Writer, c: Chat) Writer.Error!void {
     const past = c.past;
-    try w.writeAll("<nav class=\"chat-side\" aria-label=\"Your chats\"><a class=\"new-chat\" href=\"/chat\">+ New chat</a>");
+    try w.writeAll("<nav class=\"chat-side\" aria-label=\"Your chats\"><a class=\"new-chat\" href=\"/chat\">+ New chat</a><a href=\"/projects\">Projects</a>");
     if (c.user.len > 0) {
         try w.writeAll("<p class=\"muted small\">Logged in as ");
         try writeEscaped(w, c.user);
@@ -1068,7 +1068,7 @@ fn writeSidePanel(w: *Writer, regex_enabled: bool, login: LoginNote) Writer.Erro
         "<dt><code>-re:/draft/</code></dt><dd>leave out those that match</dd></dl><p class=\"small\">Use it together with at least one word.</p>");
     try w.writeAll("<p class=\"small\"><a href=\"/sources\">Sources</a> &middot; <a href=\"/help/search\">Full guide</a>");
     if (regex_enabled) try w.writeAll(" &middot; <a href=\"/help/regex\">Regex guide</a>");
-    try w.writeAll(" &middot; <a href=\"/citations\">Citations</a>");
+    try w.writeAll(" &middot; <a href=\"/citations\">Citations</a> &middot; <a href=\"/projects\">Projects</a>");
     try w.writeAll("</p>");
     _ = login; // the Login button is in the page header
     try w.writeAll("</aside>\n");

@@ -11,6 +11,7 @@ const brand = @import("brand.zig");
 const query = @import("query.zig");
 const multipart = @import("multipart.zig");
 const html = @import("html.zig");
+const projectspage = @import("projectspage.zig");
 const citations = @import("citations.zig");
 const reader = @import("reader.zig");
 
@@ -72,7 +73,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, projects_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -80,6 +81,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/chat")) return .chat_page;
     if (std.mem.eql(u8, path, "/chat/live")) return .chat_live;
     if (std.mem.eql(u8, path, "/chats")) return .chats_action;
+    if (std.mem.eql(u8, path, "/projects")) return .projects_page;
     if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
     if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
     if (std.mem.eql(u8, path, "/chat/file")) return .chat_file;
@@ -225,6 +227,8 @@ pub const Services = struct {
     answer_tag: ?[]const u8 = null,
     /// The owner's saved conversations (`[answers] save_chats`); null: conversations are held in memory alone.
     chats: ?*dk.chats.Store = null,
+    /// The owner's research projects; an account has its own folder.
+    projects: ?*dk.projects.Store = null,
     /// Accounts made by the administrator, and the one signed in for this request.
     accounts: ?*dk.accounts.Store = null,
     user: ?dk.accounts.User = null,
@@ -562,7 +566,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -672,6 +676,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .chat_page => try chatPage(arena, searcher, services, t.params),
         .chat_live => try chatLive(arena, searcher, services, t.params),
         .chats_action => try chatsAction(arena, services, method, caller),
+        .projects_page => try projectsPage(arena, searcher, services, method, caller, t.params),
         .chat_attach => try chatAttach(arena, services, method, caller),
         .chat_keep => try chatKeep(arena, services, method, caller),
         .chat_file => try chatFile(arena, services, t.params),
@@ -2603,6 +2608,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
             } else text = bytes;
         } else |_| {}
     }
+    if (try projectStore(arena, services) != null) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/projects?doc={s}&at={d}", .{ hex, at }), .label = "Save to a project" });
     // Markdown is shown formatted (safely), with a link to the plain text.
     const is_markdown = if (hit.content_type) |ct| std.mem.startsWith(u8, ct, "text/markdown") else false;
     const plain_view = if (params.get("view")) |v| std.mem.eql(u8, v, "text") else false;
@@ -4258,6 +4264,168 @@ fn chatLive(arena: Allocator, searcher: dk.search.Searcher, services: Services, 
     const live = try arena.create(LiveChat);
     live.* = .{ .arena = arena, .searcher = searcher, .services = services, .params = params };
     return .{ .status = .ok, .content_type = "application/x-ndjson; charset=utf-8", .body = "", .live = .{ .ctx = live, .run = LiveChat.run }, .headers = headersWith(arena, &.{ no_store, .{ .name = "x-accel-buffering", .value = "no" } }) };
+}
+
+/// The store of this visitor's research projects: an account's own, or the owner's. Others keep none.
+fn projectStore(arena: Allocator, services: Services) error{OutOfMemory}!?*dk.projects.Store {
+    if (services.user) |u| if (services.accounts) |a| return try a.projectStore(arena, u);
+    return if (services.is_owner) services.projects else null;
+}
+
+/// The document `hex` names, if this caller may see it.
+fn visibleDocument(arena: Allocator, searcher: dk.search.Searcher, services: Services, hex: []const u8) ?dk.search.Hit {
+    var id: dk.document.Id = undefined;
+    if (hex.len != 2 * @sizeOf(dk.document.Id)) return null;
+    _ = std.fmt.hexToBytes(&id, hex) catch return null;
+    const hit = (searcher.info(arena, id) catch return null) orelse return null;
+    if (!services.scope.allows(hit.connector) or hitBlocked(services, hit)) return null;
+    if (services.safe and !(searcher.visible(arena, id, true) catch false)) return null;
+    return hit;
+}
+
+fn documentText(arena: Allocator, services: Services, id: dk.document.Id) []const u8 {
+    const store = services.content orelse return "";
+    return store.get(arena, id) catch "";
+}
+
+/// A source made from a citation: what is here, else at a peer, else only what was typed.
+fn sourceFromCitation(arena: Allocator, searcher: dk.search.Searcher, services: Services, typed: []const u8) error{OutOfMemory}!struct { source: dk.projects.Source, found: bool } {
+    var source: dk.projects.Source = .{ .id = 0, .title = typed, .cite = typed };
+    const c = (try dk.cited.parse(arena, typed)) orelse if (try dk.citelink.at(arena, typed)) |l| dk.cited.Cite{ .legal = l } else return .{ .source = source, .found = false };
+    if (!services.scope.none()) {
+        var q: dk.search.Query = .{ .text = "" };
+        try limitQuery(arena, &q, services);
+        const targets = try citedTargets(arena, searcher, services, q, c);
+        if (targets.len > 0) {
+            const t = targets[0];
+            source.title = t.hit.title orelse typed;
+            source.href = try citedHref(arena, t);
+            source.from = t.hit.connector;
+            if (t.at) |at| source.passage = dk.projects.excerpt(documentText(arena, services, t.hit.id), at);
+            return .{ .source = source, .found = true };
+        }
+        const elsewhere = try citedAtPeers(arena, services, typed);
+        if (elsewhere.items.len > 0) {
+            source.title = elsewhere.items[0].title;
+            source.href = elsewhere.items[0].href;
+            source.from = elsewhere.items[0].source;
+            return .{ .source = source, .found = true };
+        }
+    }
+    return .{ .source = source, .found = false };
+}
+
+fn seeOther(arena: Allocator, to: []const u8) error{OutOfMemory}!Response {
+    return .{ .status = .see_other, .content_type = "text/plain; charset=utf-8", .body = "", .headers = headersWith(arena, &.{ .{ .name = "location", .value = try arena.dupe(u8, to) }, no_store }) };
+}
+
+fn projectFailure(arena: Allocator, e: dk.projects.Error) error{OutOfMemory}!Response {
+    return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotFound => htmlError(arena, .not_found, "Not found", "That project, group or source is not there."),
+        error.Empty => htmlError(arena, .bad_request, "Bad request", "A name or a citation is needed."),
+        error.TooMany => htmlError(arena, .payload_too_large, "Full", "That would be more than a project can hold."),
+        error.Io => htmlError(arena, .service_unavailable, "Not saved", "The project could not be written."),
+    };
+}
+
+/// `/projects`: research projects (docs/decisions/0116). The sign-in cookie is `SameSite=Lax`, so another site's
+/// form does not carry it.
+fn projectsPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+    const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to keep research projects.");
+    if (method == .POST) {
+        if (services.cross_site) return htmlError(arena, .forbidden, "Not allowed", "That form came from another site.");
+        const form = query.parseForm(arena, std.mem.trimEnd(u8, caller.body, "\r\n")) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        return projectAction(arena, searcher, services, store, form);
+    }
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    const id = params.get("id") orelse "";
+    if (params.get("doc")) |hex| {
+        const hit = visibleDocument(arena, searcher, services, hex) orelse return htmlError(arena, .not_found, "Not found", "No such document.");
+        const at = std.fmt.parseInt(usize, params.get("at") orelse "0", 10) catch 0;
+        const title = hit.title orelse hit.url orelse "(untitled)";
+        const projects = try store.list(arena);
+        const chosen_id: []const u8 = if (dk.projects.Store.validId(id)) id else if (projects.len > 0) try arena.dupe(u8, &projects[0].id) else "";
+        const cite: []const u8 = if (try dk.citelink.at(arena, title)) |c| title[0..c.len] else "";
+        const passage = if (at > 0) dk.projects.excerpt(documentText(arena, services, hit.id), at) else "";
+        projectspage.writeSave(&aw.writer, .{ .doc = hex, .at = at, .title = title, .cite = cite, .passage = passage }, projects, try store.load(arena, chosen_id), chosen_id) catch return error.OutOfMemory;
+    } else if (id.len > 0) {
+        const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+        if (std.mem.eql(u8, params.get("format") orelse "", "md")) {
+            return .{ .status = .ok, .content_type = "text/markdown; charset=utf-8", .body = try dk.projects.markdown(arena, project), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try dk.originals.dispositionFor(arena, false, try std.fmt.allocPrint(arena, "{s}.md", .{project.title})) }, no_store }) };
+        }
+        const notice: ?[]const u8 = if (params.get("missing") != null) "No document was found for that citation, here or at a peer. It was kept as you typed it." else null;
+        projectspage.writeProject(&aw.writer, id, project, notice) catch return error.OutOfMemory;
+    } else projectspage.writeList(&aw.writer, try store.list(arena)) catch return error.OutOfMemory;
+    var resp = htmlResponse(arena, .ok, aw.written());
+    resp.headers = headersWith(arena, &.{no_store});
+    return resp;
+}
+
+fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Services, store: *dk.projects.Store, form: query.Params) error{OutOfMemory}!Response {
+    const action = form.get("action") orelse "";
+    var id = form.get("id") orelse "";
+    const now = std.Io.Clock.real.now(store.io).toSeconds();
+    const number = struct {
+        fn of(p: query.Params, name: []const u8) u32 {
+            return std.fmt.parseInt(u32, p.get(name) orelse "0", 10) catch 0;
+        }
+    }.of;
+    const name = form.get("title") orelse "";
+    if (std.mem.eql(u8, action, "create")) {
+        const made = store.create(arena, name, now) catch |e| return projectFailure(arena, e);
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{&made}));
+    }
+    if (std.mem.eql(u8, action, "delete")) {
+        if (form.get("sure") == null) return htmlError(arena, .bad_request, "Bad request", "Tick the box to delete a project.");
+        if (!try store.delete(arena, id)) return projectFailure(arena, error.NotFound);
+        return seeOther(arena, "/projects");
+    }
+    var missing = false;
+    const change: dk.projects.Change = if (std.mem.eql(u8, action, "rename"))
+        .{ .rename = name }
+    else if (std.mem.eql(u8, action, "add-group"))
+        .{ .add_group = .{ .name = name, .parent = number(form, "parent") } }
+    else if (std.mem.eql(u8, action, "rename-group"))
+        .{ .rename_group = .{ .id = number(form, "group"), .name = name } }
+    else if (std.mem.eql(u8, action, "remove-group"))
+        .{ .remove_group = number(form, "group") }
+    else if (std.mem.eql(u8, action, "edit-source"))
+        .{ .edit_source = .{ .id = number(form, "source"), .group = number(form, "group"), .cite = form.get("cite") orelse "", .passage = form.get("passage") orelse "", .note = form.get("note") orelse "" } }
+    else if (std.mem.eql(u8, action, "remove-source"))
+        .{ .remove_source = number(form, "source") }
+    else if (std.mem.eql(u8, action, "add-cite")) blk: {
+        const typed = std.mem.trim(u8, form.get("cite") orelse "", " \t\r\n");
+        if (typed.len == 0 or typed.len > dk.projects.max_name_bytes) return projectFailure(arena, error.Empty);
+        const made = try sourceFromCitation(arena, searcher, services, typed);
+        missing = !made.found;
+        var source = made.source;
+        source.group = number(form, "group");
+        source.note = form.get("note") orelse "";
+        source.added = now;
+        break :blk .{ .add_source = source };
+    } else if (std.mem.eql(u8, action, "save")) blk: {
+        const hex = form.get("doc") orelse "";
+        const hit = visibleDocument(arena, searcher, services, hex) orelse return htmlError(arena, .not_found, "Not found", "No such document.");
+        const at = std.fmt.parseInt(usize, form.get("at") orelse "0", 10) catch 0;
+        if (id.len == 0) {
+            const made = store.create(arena, name, now) catch |e| return projectFailure(arena, e);
+            id = try arena.dupe(u8, &made);
+        }
+        break :blk .{ .add_source = .{
+            .id = 0,
+            .group = number(form, "group"),
+            .title = hit.title orelse hit.url orelse "(untitled)",
+            .cite = form.get("cite") orelse "",
+            .href = if (at > 0) try std.fmt.allocPrint(arena, "/doc/{s}?at={d}", .{ hex, at }) else try std.fmt.allocPrint(arena, "/doc/{s}", .{hex}),
+            .from = hit.connector,
+            .passage = form.get("passage") orelse "",
+            .note = form.get("note") orelse "",
+            .added = now,
+        } };
+    } else return htmlError(arena, .bad_request, "Bad request", "That is not something a project can do.");
+    store.change(arena, id, change, now) catch |e| return projectFailure(arena, e);
+    return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}{s}", .{ id, if (missing) "&missing=1" else "" }));
 }
 
 /// `/chats`: the owner renames or deletes a saved conversation (POST `id`, `action`, `title`). The sign-in cookie is
@@ -7103,4 +7271,33 @@ test "settings, answer modes and attached files are each account's own, within w
     try testing.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(testing.io, dk.feedback.answers_file, a, .limited(10_000)), "\"answer\":\"yes\"") != null);
     try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .cookie = cookies[0], .body = "hello" }).status);
     try testing.expect(handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .body = "RIFF" }).status != .ok);
+}
+
+test "projects are the signed-in owner's: saved by citation, shown, downloaded, and refused to others" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store: dk.projects.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/projects", .{tmp.sub_path}) };
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var owner = try dk.owner.OwnerLogin.init(testing.allocator, testing.io, tmp.dir, 30);
+    defer owner.deinit();
+    try owner.setPassword("correct horse battery");
+    const services: Services = .{ .projects = &store, .owner = &owner };
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .GET, "/projects", null, .{}).status);
+    const set = headerValue(handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = "credential=correct+horse+battery" }), "set-cookie").?;
+    const cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+    const made = handleSigned(a, fake.searcher(), services, .POST, "/projects", null, .{ .body = "action=create&title=Travel", .cookie = cookie });
+    try testing.expectEqual(http.Status.see_other, made.status);
+    const to = headerValue(made, "location").?;
+    const id = to["/projects?id=".len..];
+    const add = try std.fmt.allocPrint(a, "action=add-cite&id={s}&cite=Crandall+v.+Nevada&note=%3Cb%3E", .{id});
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .POST, "/projects", null, .{ .body = add, .cookie = cookie, .cross_site = true }).status);
+    try testing.expectEqual(http.Status.see_other, handleSigned(a, fake.searcher(), services, .POST, "/projects", null, .{ .body = add, .cookie = cookie }).status);
+    const page = handleSigned(a, fake.searcher(), services, .GET, to, null, .{ .cookie = cookie });
+    try testing.expect(std.mem.indexOf(u8, page.body, "Crandall v. Nevada") != null);
+    try testing.expect(std.mem.indexOf(u8, page.body, "&lt;b&gt;") != null and std.mem.indexOf(u8, page.body, "<b>") == null);
+    const md = handleSigned(a, fake.searcher(), services, .GET, try std.fmt.allocPrint(a, "{s}&format=md", .{to}), null, .{ .cookie = cookie });
+    try testing.expect(std.mem.startsWith(u8, md.body, "# Travel\n"));
 }

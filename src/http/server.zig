@@ -282,6 +282,8 @@ fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
     if (std.mem.eql(u8, target, "/chat/attach") or std.mem.eql(u8, target, "/chat/dictate")) return lim.upload_max_bytes;
     // A full profile (40 lines of 300 bytes, percent-encoded), or a mark with its question and the start of an answer.
     if (std.mem.eql(u8, target, "/settings") or std.mem.eql(u8, target, "/feedback")) return 48 * 1024;
+    // A source of a project: a passage and a note, percent-encoded.
+    if (std.mem.eql(u8, target, "/projects")) return 96 * 1024;
     return 0;
 }
 

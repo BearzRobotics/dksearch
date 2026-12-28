@@ -1056,6 +1056,19 @@ A peer with `citations = true` (the *Ask for citations* button on the Access pag
 
 When no document can be identified as the one cited, the page says so (and names a peer that did not answer); what is listed below it only mentions the citation or shares its words. Where the original is a PDF, a link opens it at the page.
 
+# RESEARCH PROJECTS
+
+`/projects` keeps the sources of one line of research. It is for a signed-in account or the owner; each sees only their own.
+
+A project holds groups, inside one another to any depth, and sources. A source is how it is cited, its title, a link, the passage that mattered, your note, and where it came from. Add one:
+
+- from a document, with *Save to a project*. Opened at a cited place (see *Going to a citation*), the passage there is filled in;
+- by citation, on the project's page. What this server or a peer holds is linked; anything else (a book on your shelf) is kept as typed.
+
+A source is a copy: it stays if the library changes, and a passage can be read in the project even if the document can no longer be opened. *Download as text* gives the project as a Markdown file.
+
+Projects are one private JSON file each, in `data_dir/projects/` (an account's in `projects/users/NAME/`); removing an account removes them. Up to 500 projects, each of 500 groups and 2000 sources; a passage or note holds 12 KiB. Nothing is removed to make room. Relations between sources and charts are not built.
+
 # LATER CASES THAT CITE A CASE
 
 The page of a court case (from a `caselaw` source) has a link, **Later cases that cite this**. It lists the cases on this server, decided in the same year or later, that cite it, with the words around each citation. Those with a word such as *overruled*, *abrogated*, *superseded*, *reversed* or *vacated* near the citation come first.

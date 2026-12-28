@@ -17,6 +17,7 @@ pub const image = @import("image.zig");
 pub const queryparse = @import("queryparse.zig");
 pub const citelink = @import("citelink.zig");
 pub const cited = @import("cited.zig");
+pub const projects = @import("projects.zig");
 pub const docmeta = @import("docmeta.zig");
 pub const originals = @import("originals.zig");
 pub const avmeta = @import("avmeta.zig");
@@ -108,6 +109,7 @@ test {
     _ = queryparse;
     _ = citelink;
     _ = cited;
+    _ = projects;
     _ = docmeta;
     _ = originals;
     _ = avmeta;

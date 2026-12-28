@@ -12,6 +12,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const secrets = @import("secrets.zig");
 const chats = @import("chats.zig");
+const projects = @import("projects.zig");
 const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
 
 pub const file_name = "users.json";
@@ -271,8 +272,20 @@ pub const Store = struct {
         if (!validName(name)) return;
         const dir = self.chatDir(arena, name) catch return;
         Io.Dir.cwd().deleteTree(self.io, dir) catch {};
+        Io.Dir.cwd().deleteTree(self.io, self.projectDir(arena, name) catch return) catch {};
         Io.Dir.cwd().deleteTree(self.io, std.fmt.allocPrint(arena, "{s}.files", .{dir}) catch return) catch {};
         Io.Dir.cwd().deleteFile(self.io, std.fmt.allocPrint(arena, "{s}.profile.toml", .{dir}) catch return) catch {};
+    }
+
+    fn projectDir(self: *const Store, arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}/{s}/users/{s}", .{ self.data_dir, projects.dir_name, name });
+    }
+
+    /// Where the research projects of `user` are kept.
+    pub fn projectStore(self: *Store, arena: Allocator, user: User) Allocator.Error!*projects.Store {
+        const store = try arena.create(projects.Store);
+        store.* = .{ .io = self.io, .dir = try self.projectDir(arena, user.name), .shared = &self.chat_mutex };
+        return store;
     }
 
     /// Where the chats of `user` are kept.

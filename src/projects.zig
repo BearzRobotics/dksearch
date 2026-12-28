@@ -1,0 +1,398 @@
+//! Research projects (docs/design/research-projects.md, docs/decisions/0116): sources kept with the passage that
+//! mattered and the person's note, in groups and sub-groups. One JSON file a project, readable by the server's user
+//! alone. A source is a copy: the project stays readable if the library changes.
+
+const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
+
+pub const dir_name = "projects";
+pub const max_projects = 500;
+pub const max_groups = 500;
+pub const max_sources = 2000;
+pub const max_name_bytes = 200;
+/// A passage or a note.
+pub const max_text_bytes = 12 * 1024;
+const max_file_bytes = 32 * 1024 * 1024;
+
+pub const Id = [16]u8;
+
+pub const Group = struct {
+    id: u32,
+    name: []const u8,
+    /// The group this one is in; 0 for the project itself.
+    parent: u32 = 0,
+};
+
+pub const Source = struct {
+    id: u32,
+    group: u32 = 0,
+    title: []const u8,
+    /// How it is cited: `MCL 566.108`, `John 3:16`.
+    cite: []const u8 = "",
+    /// Where it opens: a page of this server, or a web address.
+    href: []const u8 = "",
+    /// The library source it came from, or the peer.
+    from: []const u8 = "",
+    passage: []const u8 = "",
+    note: []const u8 = "",
+    /// Unix seconds.
+    added: i64 = 0,
+};
+
+pub const Project = struct {
+    title: []const u8,
+    updated: i64 = 0,
+    /// The last number given to a group or source.
+    last: u32 = 0,
+    groups: []const Group = &.{},
+    sources: []const Source = &.{},
+
+    pub fn group(self: Project, id: u32) ?Group {
+        for (self.groups) |g| if (g.id == id) return g;
+        return null;
+    }
+};
+
+pub const Listed = struct { id: Id, title: []const u8, updated: i64, sources: usize };
+
+pub const Change = union(enum) {
+    rename: []const u8,
+    add_group: struct { name: []const u8, parent: u32 },
+    rename_group: struct { id: u32, name: []const u8 },
+    /// What was in it moves up to the group it was in.
+    remove_group: u32,
+    add_source: Source,
+    edit_source: struct { id: u32, group: u32, cite: []const u8, passage: []const u8, note: []const u8 },
+    remove_source: u32,
+};
+
+pub const Error = error{ Io, OutOfMemory, NotFound, Empty, TooMany };
+
+/// `text` trimmed and cut to `max` bytes, on a character boundary.
+fn cut(text: []const u8, max: usize) []const u8 {
+    const t = std.mem.trim(u8, text, " \t\r\n");
+    var end = @min(t.len, max);
+    while (end > 0 and end < t.len and (t[end] & 0xC0) == 0x80) end -= 1;
+    return t[0..end];
+}
+
+/// Only a page of this server or a web address is kept as a link.
+pub fn safeHref(href: []const u8) bool {
+    if (href.len > 2000) return false;
+    for (href) |b| if (b <= 0x20 or b == 0x7f or b == '\\') return false;
+    return std.mem.startsWith(u8, href, "/doc/") or std.mem.startsWith(u8, href, "http://") or std.mem.startsWith(u8, href, "https://");
+}
+
+fn tidy(s: Source) Source {
+    var out = s;
+    out.title = cut(s.title, 500);
+    out.cite = cut(s.cite, max_name_bytes);
+    out.href = if (safeHref(s.href)) s.href else "";
+    out.from = cut(s.from, max_name_bytes);
+    out.passage = cut(s.passage, max_text_bytes);
+    out.note = cut(s.note, max_text_bytes);
+    return out;
+}
+
+/// `project` with `change` made to it.
+pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
+    var p = project;
+    var groups: std.ArrayList(Group) = .empty;
+    try groups.appendSlice(arena, p.groups);
+    var sources: std.ArrayList(Source) = .empty;
+    try sources.appendSlice(arena, p.sources);
+    switch (change) {
+        .rename => |t| {
+            p.title = cut(t, max_name_bytes);
+            if (p.title.len == 0) return error.Empty;
+        },
+        .add_group => |g| {
+            const name = cut(g.name, max_name_bytes);
+            if (name.len == 0) return error.Empty;
+            if (groups.items.len >= max_groups) return error.TooMany;
+            if (g.parent != 0 and p.group(g.parent) == null) return error.NotFound;
+            p.last += 1;
+            try groups.append(arena, .{ .id = p.last, .name = name, .parent = g.parent });
+        },
+        .rename_group => |g| {
+            const name = cut(g.name, max_name_bytes);
+            if (name.len == 0) return error.Empty;
+            for (groups.items) |*have| {
+                if (have.id == g.id) {
+                    have.name = name;
+                    break;
+                }
+            } else return error.NotFound;
+        },
+        .remove_group => |id| {
+            const gone = p.group(id) orelse return error.NotFound;
+            var i: usize = 0;
+            while (i < groups.items.len) {
+                if (groups.items[i].id == id) {
+                    _ = groups.orderedRemove(i);
+                    continue;
+                }
+                if (groups.items[i].parent == id) groups.items[i].parent = gone.parent;
+                i += 1;
+            }
+            for (sources.items) |*s| if (s.group == id) {
+                s.group = gone.parent;
+            };
+        },
+        .add_source => |s| {
+            var new = tidy(s);
+            if (new.title.len == 0) new.title = new.cite;
+            if (new.title.len == 0) return error.Empty;
+            if (sources.items.len >= max_sources) return error.TooMany;
+            if (new.group != 0 and p.group(new.group) == null) new.group = 0;
+            p.last += 1;
+            new.id = p.last;
+            try sources.append(arena, new);
+        },
+        .edit_source => |e| {
+            for (sources.items) |*s| {
+                if (s.id != e.id) continue;
+                s.group = if (e.group != 0 and p.group(e.group) == null) s.group else e.group;
+                s.cite = cut(e.cite, max_name_bytes);
+                s.passage = cut(e.passage, max_text_bytes);
+                s.note = cut(e.note, max_text_bytes);
+                break;
+            } else return error.NotFound;
+        },
+        .remove_source => |id| {
+            for (sources.items, 0..) |s, i| {
+                if (s.id != id) continue;
+                _ = sources.orderedRemove(i);
+                break;
+            } else return error.NotFound;
+        },
+    }
+    p.groups = groups.items;
+    p.sources = sources.items;
+    return p;
+}
+
+pub const Store = struct {
+    io: Io,
+    /// `data_dir/projects`, or an account's folder in it.
+    dir: []const u8,
+    mutex: Io.Mutex = .init,
+    /// Used instead of `mutex` by stores made for one request.
+    shared: ?*Io.Mutex = null,
+
+    fn lock(self: *Store) *Io.Mutex {
+        const m = self.shared orelse &self.mutex;
+        m.lockUncancelable(self.io);
+        return m;
+    }
+
+    pub fn validId(id: []const u8) bool {
+        if (id.len != @sizeOf(Id)) return false;
+        for (id) |c| if (!(std.ascii.isDigit(c) or (c >= 'a' and c <= 'f'))) return false;
+        return true;
+    }
+
+    fn pathOf(self: *const Store, arena: Allocator, id: []const u8) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}/{s}.json", .{ self.dir, id });
+    }
+
+    fn read(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!?Project {
+        if (!validId(id)) return null;
+        const bytes = Io.Dir.cwd().readFileAlloc(self.io, try self.pathOf(arena, id), arena, .limited(max_file_bytes)) catch |e| {
+            return if (e == error.OutOfMemory) error.OutOfMemory else null;
+        };
+        return std.json.parseFromSliceLeaky(Project, arena, bytes, .{ .ignore_unknown_fields = true }) catch |e| {
+            return if (e == error.OutOfMemory) error.OutOfMemory else null;
+        };
+    }
+
+    /// Written whole to a new file and renamed over the old one.
+    fn write(self: *Store, arena: Allocator, id: []const u8, project: Project) Error!void {
+        const cwd = Io.Dir.cwd();
+        cwd.createDirPath(self.io, self.dir) catch return error.Io;
+        const path = try self.pathOf(arena, id);
+        const tmp = try std.fmt.allocPrint(arena, "{s}.tmp", .{path});
+        const bytes = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(project, .{})});
+        if (bytes.len > max_file_bytes) return error.TooMany;
+        {
+            const f = cwd.createFile(self.io, tmp, .{ .truncate = true, .permissions = Io.File.Permissions.fromMode(0o600) }) catch return error.Io;
+            defer f.close(self.io);
+            f.setPermissions(self.io, Io.File.Permissions.fromMode(0o600)) catch return error.Io;
+            f.writePositionalAll(self.io, bytes, 0) catch return error.Io;
+        }
+        cwd.rename(tmp, cwd, path, self.io) catch return error.Io;
+    }
+
+    pub fn load(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!?Project {
+        const held = self.lock();
+        defer held.unlock(self.io);
+        return self.read(arena, id);
+    }
+
+    /// Every project, the latest changed first.
+    pub fn list(self: *Store, arena: Allocator) Allocator.Error![]const Listed {
+        const held = self.lock();
+        defer held.unlock(self.io);
+        return self.listHeld(arena);
+    }
+
+    fn listHeld(self: *Store, arena: Allocator) Allocator.Error![]const Listed {
+        var out: std.ArrayList(Listed) = .empty;
+        var dir = Io.Dir.cwd().openDir(self.io, self.dir, .{ .iterate = true }) catch return &.{};
+        defer dir.close(self.io);
+        var it = dir.iterate();
+        while (it.next(self.io) catch null) |entry| {
+            if (!std.mem.endsWith(u8, entry.name, ".json")) continue;
+            const name = entry.name[0 .. entry.name.len - ".json".len];
+            const p = try self.read(arena, name) orelse continue;
+            var id: Id = undefined;
+            @memcpy(&id, name);
+            try out.append(arena, .{ .id = id, .title = p.title, .updated = p.updated, .sources = p.sources.len });
+        }
+        std.mem.sort(Listed, out.items, {}, struct {
+            fn later(_: void, a: Listed, b: Listed) bool {
+                return a.updated > b.updated;
+            }
+        }.later);
+        return out.items;
+    }
+
+    pub fn create(self: *Store, arena: Allocator, title: []const u8, now: i64) Error!Id {
+        const name = cut(title, max_name_bytes);
+        if (name.len == 0 or !std.unicode.utf8ValidateSlice(name)) return error.Empty;
+        const held = self.lock();
+        defer held.unlock(self.io);
+        // Nothing is removed to make room: research is not thrown away.
+        if ((try self.listHeld(arena)).len >= max_projects) return error.TooMany;
+        var fresh: [8]u8 = undefined;
+        self.io.randomSecure(&fresh) catch return error.Io;
+        const id = std.fmt.bytesToHex(fresh, .lower);
+        try self.write(arena, &id, .{ .title = name, .updated = now });
+        return id;
+    }
+
+    pub fn change(self: *Store, arena: Allocator, id: []const u8, what: Change, now: i64) Error!void {
+        const held = self.lock();
+        defer held.unlock(self.io);
+        const project = try self.read(arena, id) orelse return error.NotFound;
+        var next = try apply(arena, project, what);
+        next.updated = now;
+        try self.write(arena, id, next);
+    }
+
+    pub fn delete(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!bool {
+        if (!validId(id)) return false;
+        const held = self.lock();
+        defer held.unlock(self.io);
+        Io.Dir.cwd().deleteFile(self.io, try self.pathOf(arena, id)) catch return false;
+        return true;
+    }
+};
+
+/// The project as a Markdown file, to read or take elsewhere.
+pub fn markdown(arena: Allocator, project: Project) Allocator.Error![]const u8 {
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    write(&aw.writer, project) catch return error.OutOfMemory;
+    return aw.written();
+}
+
+fn write(w: *std.Io.Writer, p: Project) std.Io.Writer.Error!void {
+    try w.print("# {s}\n", .{p.title});
+    try writeSources(w, p, 0);
+    try writeGroups(w, p, 0, 2);
+}
+
+fn writeGroups(w: *std.Io.Writer, p: Project, parent: u32, level: usize) std.Io.Writer.Error!void {
+    // Bounded, in case a file edited by hand has groups inside each other.
+    if (level > max_groups) return;
+    for (p.groups) |g| {
+        if (g.parent != parent) continue;
+        try w.writeByte('\n');
+        for (0..@min(level, 6)) |_| try w.writeByte('#');
+        try w.print(" {s}\n", .{g.name});
+        try writeSources(w, p, g.id);
+        try writeGroups(w, p, g.id, level + 1);
+    }
+}
+
+fn writeSources(w: *std.Io.Writer, p: Project, group: u32) std.Io.Writer.Error!void {
+    for (p.sources) |s| {
+        if (s.group != group) continue;
+        try w.print("\n- **{s}**", .{if (s.cite.len > 0) s.cite else s.title});
+        if (s.cite.len > 0 and !std.mem.eql(u8, s.cite, s.title)) try w.print(": {s}", .{s.title});
+        if (s.href.len > 0) try w.print(" <{s}>", .{s.href});
+        try w.writeByte('\n');
+        if (s.passage.len > 0) {
+            try w.writeByte('\n');
+            var lines = std.mem.splitScalar(u8, s.passage, '\n');
+            while (lines.next()) |line| try w.print("  > {s}\n", .{std.mem.trimEnd(u8, line, "\r")});
+        }
+        if (s.note.len > 0) {
+            try w.writeByte('\n');
+            var lines = std.mem.splitScalar(u8, s.note, '\n');
+            while (lines.next()) |line| try w.print("  {s}\n", .{std.mem.trimEnd(u8, line, "\r")});
+        }
+    }
+}
+
+const max_excerpt_bytes = 2000;
+
+/// The passage that begins at `at`: up to the next numbered line (the next verse or paragraph) or two empty lines.
+pub fn excerpt(text: []const u8, at: usize) []const u8 {
+    if (at >= text.len) return "";
+    var end = at;
+    var empty: usize = 0;
+    var line = at;
+    while (line < text.len and line - at < max_excerpt_bytes) {
+        const stop = std.mem.indexOfScalarPos(u8, text, line, '\n') orelse text.len;
+        const s = std.mem.trim(u8, text[line..stop], " \t\r\x0c");
+        if (s.len == 0) {
+            empty += 1;
+            if (empty == 2) break;
+        } else {
+            if (line != at and std.ascii.isDigit(s[0])) break;
+            empty = 0;
+            end = stop;
+        }
+        line = stop + 1;
+    }
+    return cut(text[at..end], max_excerpt_bytes);
+}
+
+const testing = std.testing;
+
+test "a project keeps groups inside groups, and removing one keeps what was in it" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store: Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/projects", .{tmp.sub_path}) };
+    const id = try store.create(a, "  Right to travel ", 100);
+    try testing.expectError(error.Empty, store.create(a, "   ", 100));
+    try store.change(a, &id, .{ .add_group = .{ .name = "Michigan", .parent = 0 } }, 101);
+    try store.change(a, &id, .{ .add_group = .{ .name = "Appeals", .parent = 1 } }, 102);
+    try store.change(a, &id, .{ .add_source = .{ .id = 0, .group = 2, .title = "A case", .cite = "1 Mich. 1", .href = "javascript:alert(1)", .passage = "held\nthat", .note = "check" } }, 103);
+    try store.change(a, &id, .{ .remove_group = 1 }, 104);
+    const p = (try store.load(a, &id)).?;
+    try testing.expectEqualStrings("Right to travel", p.title);
+    try testing.expectEqual(@as(u32, 0), p.group(2).?.parent);
+    try testing.expectEqual(@as(u32, 2), p.sources[0].group);
+    try testing.expectEqualStrings("", p.sources[0].href);
+    const md = try markdown(a, p);
+    try testing.expect(std.mem.indexOf(u8, md, "## Appeals\n\n- **1 Mich. 1**: A case\n\n  > held\n  > that\n\n  check\n") != null);
+    try testing.expectError(error.NotFound, store.change(a, &id, .{ .remove_source = 99 }, 105));
+    try testing.expectError(error.NotFound, store.change(a, "../../etc/passwd", .{ .remove_source = 1 }, 105));
+    const st = try Io.Dir.cwd().statFile(testing.io, try store.pathOf(a, &id), .{});
+    try testing.expectEqual(@as(u32, 0), @as(u32, @intCast(st.permissions.toMode())) & 0o077);
+    try testing.expectEqual(@as(usize, 1), (try store.list(a)).len);
+    try testing.expect(try store.delete(a, &id));
+}
+
+test "a passage ends before the next verse or the footnotes" {
+    const text = "  16 For God so loved the world,\n  that he gave his Son.\n  17 For God sent not.\n";
+    try testing.expectEqualStrings("16 For God so loved the world,\n  that he gave his Son.", excerpt(text, 0));
+    try testing.expectEqualStrings("Held.\n\nSo ordered.", excerpt("Held.\n\nSo ordered.\n\n\nFootnotes", 0));
+    try testing.expectEqualStrings("", excerpt("x", 5));
+}

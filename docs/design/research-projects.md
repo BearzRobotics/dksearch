@@ -1,6 +1,6 @@
 # Research projects and relation charts
 
-Status: **proposed, not built.** The owner's idea, written down on 27 December 2026. It starts after answers from the
+Status: **the first part is built** (projects, groups, sources; docs/decisions/0116). Copies to mark up, relations, charts, writing and templates are proposed. The owner's idea, written down on 27 December 2026. It starts after answers from the
 chat are good enough: the chat is first of all a research tool.
 
 ## What it is for
@@ -37,13 +37,17 @@ against the account's space limit.
 
 ## Writing
 
-dksearch already opens documents in OnlyOffice and Collabora Online (`docserver`). A project could hold the draft being
-written, edited there, with its citations taken from the project.
+The owner's end goal (27 December 2026): research projects lead into writing, with the knowledge base at hand.
 
-## Templates
+- **Templates** for the document server: books, essays, legal pleadings and others. Also spreadsheets that lay a
+  project's sources out (one row a source: citation, what it holds, the person's note).
+- **Tables of authorities**, generated from the citations in a draft. Office suites other than Microsoft's do this
+  poorly. dksearch already reads citations (`src/cited.zig`), so it can find them without hand marking.
+- **The library while writing**: search, citations and project sources as an aid to documents, spreadsheets and
+  presentations.
 
-Ready-made starting points that help a person write their paper, or lay a project's sources out in a spreadsheet
-(for example one row a source: citation, what it holds, the person's note). Opened in the document server.
+dksearch already opens documents in OnlyOffice and Collabora Online (`docserver`). A project would hold the draft
+being written, edited there, with its citations taken from the project.
 
 ## Open questions
 
