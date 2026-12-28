@@ -133,3 +133,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0114 | A citation is taken to the document it names, or said to be missing |
 | 0115 | A peer may be asked where a citation is |
 | 0116 | Research projects keep cited passages and notes |
+| 0117 | A table of authorities from a PDF, by styles in TOML |

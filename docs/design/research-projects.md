@@ -41,7 +41,7 @@ The owner's end goal (27 December 2026): research projects lead into writing, wi
 
 - **Templates** for the document server: books, essays, legal pleadings and others. Also spreadsheets that lay a
   project's sources out (one row a source: citation, what it holds, the person's note).
-- **Tables of authorities**, generated from the citations in a draft. Office suites other than Microsoft's do this
+- **Tables of authorities** (built, docs/decisions/0117), generated from the citations in a draft. Office suites other than Microsoft's do this
   poorly. dksearch already reads citations (`src/cited.zig`), so it can find them without hand marking.
 - **The library while writing**: search, citations and project sources as an aid to documents, spreadsheets and
   presentations.

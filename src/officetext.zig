@@ -1134,7 +1134,7 @@ fn testExtract(arena: Allocator, kind: Kind, parts: []const [2][]const u8, budge
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var ar: ziparchive.Archive = undefined;
-    const file = try openFixture(&tmp, "t.zip", try ziparchive.testZip(arena, parts), &ar, arena);
+    const file = try openFixture(&tmp, "t.zip", try ziparchive.storedZip(arena, parts), &ar, arena);
     defer file.close(testing.io);
     return extractWithin(arena, &ar, kind, 1 << 20, budget);
 }

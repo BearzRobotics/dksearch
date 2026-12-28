@@ -1069,6 +1069,59 @@ A source is a copy: it stays if the library changes, and a passage can be read i
 
 Projects are one private JSON file each, in `data_dir/projects/` (an account's in `projects/users/NAME/`); removing an account removes them. Up to 500 projects, each of 500 groups and 2000 sources; a passage or note holds 12 KiB. Nothing is removed to make room. Relations between sources and charts are not built.
 
+# TABLE OF AUTHORITIES
+
+A signed-in account or the owner can make a table of authorities for a brief at `/authorities`, linked from the
+Projects page. Give the draft as a PDF saved from a word processor, say which sheet of the PDF is page 1 of the
+brief (sheets before it are not read), and choose a style. The draft is read with **pdftotext** (poppler-utils) and
+not kept. It may be up to 10 MB.
+
+What was found is listed, each entry with a link to read the authority in the library, and the table is shown as
+text to correct: one entry a line, `entry | pages`, under a `# Section` line. It is then downloaded as a Word file
+(`.docx`).
+
+Found: cases by volume, reporter and page (with the name, other reporters and year), short forms (`459 Mich at
+30`, `Smith, supra`), `Id.`, unpublished opinions with a docket number, the Michigan and United States
+constitutions, MCL, U.S.C., public laws and acts, C.F.R., the Michigan Administrative Code, and Michigan and
+federal court rules. **Citations are found by their form, so compare the table with the draft.** Books, articles
+and other secondary sources are found only if the style names them. A case named in the text without a citation is
+not counted. `Id.` counts for the citation just before it that was recognised.
+
+## Styles
+
+`michigan` follows MCR 7.212(C)(3): every page is listed. `indigo` uses `passim` from six pages and writes runs of
+pages as ranges; The Indigo Book itself does not lay out a table, so change these to suit the court. A citation is
+listed as the draft writes it; neither style rewrites it.
+
+A style of your own is a TOML file, edited on the same page (start from a built-in one) and saved with your
+projects:
+
+    name = "My court"
+    heading = "TABLE OF AUTHORITIES"
+    passim = 6              # 0: never
+    ranges = true           # 3-5
+    subsections = false     # true lists MCL 750.81(2) apart from MCL 750.81
+    case_names = "italic"   # italic, underline or plain
+    reporters = ["T.C."]    # reporters besides those known
+
+    [[section]]
+    title = "Cases"
+    holds = ["cases"]
+    [[section]]
+    title = "Other"
+    holds = ["constitutions", "statutes", "rules", "regulations", "other", "exhibits"]
+
+    [[authority]]
+    kind = "exhibits"
+    written = ["Exhibit", "Ex."]     # a number or capital letter follows
+
+    [[authority]]
+    kind = "other"
+    written = ["Black's Law Dictionary"]
+    numbered = false                 # the words themselves
+
+Sections appear in the order written; a kind that no section holds goes in the last.
+
 # LATER CASES THAT CITE A CASE
 
 The page of a court case (from a `caselaw` source) has a link, **Later cases that cite this**. It lists the cases on this server, decided in the same year or later, that cite it, with the words around each citation. Those with a word such as *overruled*, *abrogated*, *superseded*, *reversed* or *vacated* near the citation come first.

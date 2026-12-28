@@ -113,8 +113,8 @@ pub const Archive = struct {
 
 const testing = std.testing;
 
-/// A ZIP file of stored parts, for tests here and in the readers of documents.
-pub fn testZip(a: Allocator, parts: []const [2][]const u8) Allocator.Error![]const u8 {
+/// A ZIP file of stored (uncompressed) parts: the Word files dksearch writes, and test documents.
+pub fn storedZip(a: Allocator, parts: []const [2][]const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var central: std.ArrayList(u8) = .empty;
     const put = struct {
@@ -161,7 +161,7 @@ test "the budget bounds what all the parts read add up to" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var file = try writeTmp(&tmp, "b.zip", try testZip(a, &.{.{ "p", "0123456789" }}));
+    var file = try writeTmp(&tmp, "b.zip", try storedZip(a, &.{.{ "p", "0123456789" }}));
     defer file.close(testing.io);
     var ar: Archive = undefined;
     try ar.open(a, testing.io, file);

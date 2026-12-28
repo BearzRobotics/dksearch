@@ -12,6 +12,7 @@ const query = @import("query.zig");
 const multipart = @import("multipart.zig");
 const html = @import("html.zig");
 const projectspage = @import("projectspage.zig");
+const toapage = @import("toapage.zig");
 const citations = @import("citations.zig");
 const reader = @import("reader.zig");
 
@@ -73,7 +74,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, projects_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, projects_page, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -82,6 +83,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/chat/live")) return .chat_live;
     if (std.mem.eql(u8, path, "/chats")) return .chats_action;
     if (std.mem.eql(u8, path, "/projects")) return .projects_page;
+    if (std.mem.eql(u8, path, "/authorities")) return .authorities_page;
     if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
     if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
     if (std.mem.eql(u8, path, "/chat/file")) return .chat_file;
@@ -566,7 +568,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -677,6 +679,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .chat_live => try chatLive(arena, searcher, services, t.params),
         .chats_action => try chatsAction(arena, services, method, caller),
         .projects_page => try projectsPage(arena, searcher, services, method, caller, t.params),
+        .authorities_page => try authoritiesPage(arena, services, method, caller, t.params),
         .chat_attach => try chatAttach(arena, services, method, caller),
         .chat_keep => try chatKeep(arena, services, method, caller),
         .chat_file => try chatFile(arena, services, t.params),
@@ -4362,6 +4365,94 @@ fn projectsPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     return resp;
 }
 
+/// `/authorities`: a table of authorities from a draft (docs/decisions/0117). For those who may keep projects.
+fn authoritiesPage(arena: Allocator, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+    const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to make a table of authorities.");
+    const toa = dk.toa;
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    var style_id: []const u8 = params.get("style") orelse "michigan";
+    var notice: ?[]const u8 = null;
+    var typed: ?[]const u8 = null;
+    if (method == .POST) {
+        if (services.cross_site) return htmlError(arena, .forbidden, "Not allowed", "That form came from another site.");
+        if (multipart.boundaryOf(caller.content_type orelse "")) |boundary| {
+            const parts = try multipart.parts(arena, caller.body, boundary) orelse return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+            style_id = multipart.field(parts, "style") orelse "michigan";
+            const style = switch (try styleNamed(arena, store, style_id)) {
+                .style => |s| s,
+                .refused => |r| return r,
+            };
+            const data = for (parts) |part| {
+                if (std.mem.eql(u8, part.name, "file")) break part.data;
+            } else "";
+            if (!std.mem.startsWith(u8, data, "%PDF-")) return htmlError(arena, .bad_request, "Not a PDF", "Save the draft as a PDF and give that.");
+            const first = std.fmt.parseInt(usize, std.mem.trim(u8, multipart.field(parts, "first") orelse "1", " "), 10) catch 1;
+            const pages = toa.pdfPages(arena, store.io, store.dir, data) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Unreadable => htmlError(arena, .bad_request, "Not read", "The PDF could not be read: it may be damaged or locked, or pdftotext (poppler-utils) is not installed."),
+                error.Io => htmlError(arena, .service_unavailable, "Not read", "The draft could not be written to be read."),
+            };
+            const entries = try toa.table(arena, style, pages, first);
+            toapage.writeReview(&aw.writer, arena, style, style_id, entries, try toa.draftText(arena, style, entries)) catch return error.OutOfMemory;
+            var resp = htmlResponse(arena, .ok, aw.written());
+            resp.headers = headersWith(arena, &.{no_store});
+            return resp;
+        }
+        const form = query.parseForm(arena, std.mem.trimEnd(u8, caller.body, "\r\n")) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const action = form.get("action") orelse "";
+        const name = std.mem.trim(u8, form.get("name") orelse "", " ");
+        if (std.mem.eql(u8, action, "make")) {
+            const style = switch (try styleNamed(arena, store, form.get("style") orelse "")) {
+                .style => |s| s,
+                .refused => |r| return r,
+            };
+            var line: []const u8 = "";
+            const rows = toa.rowsOf(arena, style, form.get("table") orelse "", &line) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.BadLine => htmlError(arena, .bad_request, "Not made", try std.fmt.allocPrint(arena, "This line is under no section of the style; go back and put it under one: {s}", .{line})),
+            };
+            return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = try toa.docx(arena, style, rows), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = "attachment; filename=\"table-of-authorities.docx\"" }, no_store }) };
+        }
+        if (std.mem.eql(u8, action, "delete-style")) {
+            if (!try toa.deleteStyle(arena, store.io, store.dir, name)) return htmlError(arena, .not_found, "Not found", "No such style.");
+            return seeOther(arena, "/authorities");
+        }
+        if (!std.mem.eql(u8, action, "save-style")) return htmlError(arena, .bad_request, "Bad request", "Nothing to do.");
+        typed = form.get("toml") orelse "";
+        var why: []const u8 = "";
+        if (toa.parseStyle(arena, typed.?, &why)) |_| {
+            toa.saveStyle(arena, store.io, store.dir, name, typed.?) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.BadName => htmlError(arena, .bad_request, "Not saved", "A style's name is letters, numbers, spaces, - and _."),
+                error.TooMany => htmlError(arena, .payload_too_large, "Not saved", "The style is too long, or you have too many."),
+                error.Io => htmlError(arena, .service_unavailable, "Not saved", "The style could not be written."),
+            };
+            style_id = try std.fmt.allocPrint(arena, "own:{s}", .{name});
+            notice = "Saved. It is in the list of styles.";
+        } else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.BadStyle => notice = try std.fmt.allocPrint(arena, "Not saved: {s}", .{why}),
+        }
+    }
+    const text = typed orelse try toa.styleText(arena, store.io, store.dir, style_id) orelse toa.builtins[0].text;
+    toapage.writeStart(&aw.writer, try toa.listStyles(arena, store.io, store.dir), style_id, text, notice) catch return error.OutOfMemory;
+    var resp = htmlResponse(arena, .ok, aw.written());
+    resp.headers = headersWith(arena, &.{no_store});
+    return resp;
+}
+
+const Styled = union(enum) { style: dk.toa.Style, refused: Response };
+
+fn styleNamed(arena: Allocator, store: *dk.projects.Store, id: []const u8) error{OutOfMemory}!Styled {
+    const text = try dk.toa.styleText(arena, store.io, store.dir, id) orelse return .{ .refused = try htmlError(arena, .not_found, "Not found", "No such style.") };
+    var why: []const u8 = "";
+    const style = dk.toa.parseStyle(arena, text, &why) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadStyle => .{ .refused = try htmlError(arena, .bad_request, "Bad style", "The saved style can no longer be read.") },
+    };
+    return .{ .style = style };
+}
+
 fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Services, store: *dk.projects.Store, form: query.Params) error{OutOfMemory}!Response {
     const action = form.get("action") orelse "";
     var id = form.get("id") orelse "";
@@ -7300,4 +7391,29 @@ test "projects are the signed-in owner's: saved by citation, shown, downloaded, 
     try testing.expect(std.mem.indexOf(u8, page.body, "&lt;b&gt;") != null and std.mem.indexOf(u8, page.body, "<b>") == null);
     const md = handleSigned(a, fake.searcher(), services, .GET, try std.fmt.allocPrint(a, "{s}&format=md", .{to}), null, .{ .cookie = cookie });
     try testing.expect(std.mem.startsWith(u8, md.body, "# Travel\n"));
+}
+
+test "a table of authorities is for those signed in, takes a PDF, and is made from corrected lines" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store: dk.projects.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/projects", .{tmp.sub_path}) };
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var owner = try dk.owner.OwnerLogin.init(testing.allocator, testing.io, tmp.dir, 30);
+    defer owner.deinit();
+    try owner.setPassword("correct horse battery");
+    const services: Services = .{ .projects = &store, .owner = &owner };
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .GET, "/authorities", null, .{}).status);
+    const set = headerValue(handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = "credential=correct+horse+battery" }), "set-cookie").?;
+    const cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+    const upload = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"d.docx\"\r\n\r\nPK not a pdf\r\n--b--\r\n";
+    const refused = handleSigned(a, fake.searcher(), services, .POST, "/authorities", null, .{ .body = upload, .content_type = "multipart/form-data; boundary=b", .cookie = cookie });
+    try testing.expectEqual(http.Status.bad_request, refused.status);
+    const make = "action=make&style=michigan&table=%23+Statutes%0D%0AMCL+600.1+%7C+2";
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .POST, "/authorities", null, .{ .body = make, .cookie = cookie, .cross_site = true }).status);
+    const made = handleSigned(a, fake.searcher(), services, .POST, "/authorities", null, .{ .body = make, .cookie = cookie });
+    try testing.expectEqual(http.Status.ok, made.status);
+    try testing.expect(std.mem.indexOf(u8, made.body, "MCL 600.1") != null);
 }

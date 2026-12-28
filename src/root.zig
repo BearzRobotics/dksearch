@@ -18,6 +18,7 @@ pub const queryparse = @import("queryparse.zig");
 pub const citelink = @import("citelink.zig");
 pub const cited = @import("cited.zig");
 pub const projects = @import("projects.zig");
+pub const toa = @import("toa.zig");
 pub const docmeta = @import("docmeta.zig");
 pub const originals = @import("originals.zig");
 pub const avmeta = @import("avmeta.zig");
@@ -110,6 +111,7 @@ test {
     _ = citelink;
     _ = cited;
     _ = projects;
+    _ = toa;
     _ = docmeta;
     _ = originals;
     _ = avmeta;

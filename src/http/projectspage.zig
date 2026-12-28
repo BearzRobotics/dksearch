@@ -34,7 +34,7 @@ fn formStart(w: *Writer, id: []const u8, action: []const u8) Writer.Error!void {
 
 pub fn writeList(w: *Writer, projects: []const Listed) Writer.Error!void {
     try begin(w, "Projects");
-    try w.writeAll("<h2 class=\"doctitle\">Projects</h2>\n");
+    try w.writeAll("<h2 class=\"doctitle\">Projects</h2>\n<p><a href=\"/authorities\">Table of authorities</a> from a draft</p>\n");
     if (projects.len == 0) {
         try w.writeAll("<p class=\"muted\">No project yet. Start one here, or with <em>Save to a project</em> on a document.</p>");
     } else {

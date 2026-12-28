@@ -284,6 +284,8 @@ fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
     if (std.mem.eql(u8, target, "/settings") or std.mem.eql(u8, target, "/feedback")) return 48 * 1024;
     // A source of a project: a passage and a note, percent-encoded.
     if (std.mem.eql(u8, target, "/projects")) return 96 * 1024;
+    // A draft to make a table of authorities from, and the table sent back to be made.
+    if (std.mem.eql(u8, target, "/authorities")) return lim.upload_max_bytes;
     return 0;
 }
 
