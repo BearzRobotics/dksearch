@@ -74,6 +74,8 @@ pub const jurisdiction = @import("jurisdiction.zig");
 pub const material = @import("material.zig");
 pub const legaldl = @import("legaldl.zig");
 pub const usuarium = @import("usuarium.zig");
+pub const gabc = @import("gabc.zig");
+pub const engrave = @import("engrave.zig");
 pub const librarydl = @import("librarydl.zig");
 pub const ebooks = @import("ebooks.zig");
 pub const listfetch = @import("listfetch.zig");
@@ -169,6 +171,8 @@ test {
     _ = jurisdiction;
     _ = legaldl;
     _ = usuarium;
+    _ = gabc;
+    _ = engrave;
     _ = librarydl;
     _ = ebooks;
     _ = goodlaw;

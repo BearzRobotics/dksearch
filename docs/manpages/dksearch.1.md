@@ -290,6 +290,18 @@ Usage: dksearch check-config FILE
 
 Examples: dksearch check-config dksearch.toml
 
+## chant2musicxml
+
+Usage: dksearch chant2musicxml FILE.gabc [OUT.musicxml]
+
+Writes Gregorian chant as modern notation in MusicXML, which MuseScore opens: pitches, clefs, flats, the mora and the bars. Other rhythm signs, liquescence and adiastematic neumes are not carried over. A file that is there already is not written over.
+
+## score
+
+Usage: dksearch score [--columns N] [--paper letter|half|a4] [--out FOLDER] FILE...
+
+Sets chant (`.gabc`) or a score MuseScore opens (`.musicxml`, `.mxl`, `.mscz`) to the width of one to four columns, and writes `NAME-1.svg`, `NAME-2.svg` and so on, one a sheet, with `NAME.pdf`. It needs `lualatex`, `pdfinfo` and `pdftocairo`; Gregorio and GregorioTeX for chant; and for the rest MuseScore (a `MuseScore*.AppImage` in your home folder, or `mscore`), with `xvfb-run` where there is no display. A `.gabc` file can hold TeX of its own, which is run, with shell escape off: use files you trust.
+
 # OPTIONS
 
 
@@ -1216,7 +1228,7 @@ citation and the passage kept, one for the strongest objection, and the list of 
 
 **Service booklets** (half letter) give the order of the 1962 Latin Mass, the current Roman Mass, Roman Vespers, Prayer Book Evensong, the Divine Liturgy of St. John Chrysostom and Byzantine Great Vespers: the parts to fill in, with no translated texts. Check each against the book your church uses.
 
-**Music.** Chant templates (`.gabc`, for Gregorio; the melodies are invented, to be replaced) and a four-part hymn (`.musicxml`, for MuseScore). Two tools in `contrib/` go with them: `gabc2musicxml.py` turns chant into modern notation, and `score2svg.py [--columns N]` sets chant or a MuseScore score in one or more columns as SVG and PDF.
+**Music.** Chant templates (`.gabc`, for Gregorio; the melodies are invented, to be replaced) and a four-part hymn (`.musicxml`, for MuseScore). Two commands go with them: **dksearch chant2musicxml** turns chant into modern notation, and **dksearch score [--columns N]** sets chant or a MuseScore score in one or more columns as SVG and PDF.
 
 **The templates page** (`/templates`, or **Add from templates** on a project) shows them all with a search box. Tick several and **Add the ticked ones** to a project, or download one. **Add a template of your own** keeps a file for yourself; the owner, or an account that manages the server, can instead give it to everyone. Added templates are kept under `templates/` in the data directory, 100 at most in a folder, 20 MB each, and are copied as they are.
 

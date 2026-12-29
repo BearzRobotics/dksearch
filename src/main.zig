@@ -219,6 +219,8 @@ fn run(init: std.process.Init) u8 {
     if (eq(first, "api-key")) return apiKeyCmd(io, gpa, &args);
     if (eq(first, "models")) return modelsCmd(io, gpa, &args);
     if (eq(first, "download")) return downloadCmd(io, gpa, &args);
+    if (eq(first, "chant2musicxml")) return chantCmd(io, gpa, &args);
+    if (eq(first, "score")) return scoreCmd(io, gpa, init.environ_map, &args);
     if (eq(first, "fetch-banlist")) return fetchBanlistCmd(io, gpa, &args);
     if (eq(first, "find-image")) return findImageCmd(io, gpa, &args);
     if (eq(first, "export")) return exportCmd(io, gpa, &args);
@@ -1126,6 +1128,93 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
         return exit_failure;
     }
     out(io, "Done. Add a source to your configuration, then import it:\n\n    [[source]]\n    name = \"{s}\"\n    kind = \"{s}\"\n    path = \"{s}\"\n", .{ collection.name, collection.kind, folder });
+    return exit_ok;
+}
+
+fn chantCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
+    const in = args.next() orelse return usageError(io, "chant2musicxml needs a FILE.gabc");
+    const given = args.next();
+    if (args.next() != null) return usageError(io, "chant2musicxml takes a FILE.gabc and at most one output file");
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const stem = if (std.mem.endsWith(u8, in, ".gabc")) in[0 .. in.len - ".gabc".len] else in;
+    const path = given orelse std.mem.concat(arena, u8, &.{ stem, ".musicxml" }) catch return exit_failure;
+    const source = Io.Dir.cwd().readFileAlloc(io, in, arena, .limited(4 * 1024 * 1024)) catch |e| {
+        err(io, "cannot read {s}: {t}", .{ in, e });
+        return exit_io;
+    };
+    const xml = dk.gabc.musicXml(arena, source) catch |e| {
+        err(io, "{s}: {s}", .{ in, if (e == error.NotGabc) "no %% line: this does not look like a gabc file" else "out of memory" });
+        return exit_failure;
+    };
+    // Never over a file that is there already: it may have been worked on in MuseScore.
+    const file = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |e| {
+        err(io, "cannot write {s}: {t}", .{ path, e });
+        return exit_io;
+    };
+    defer file.close(io);
+    file.writeStreamingAll(io, xml) catch |e| {
+        err(io, "cannot write {s}: {t}", .{ path, e });
+        return exit_io;
+    };
+    out(io, "{s}\n", .{path});
+    return exit_ok;
+}
+
+fn scoreCmd(io: Io, gpa: std.mem.Allocator, environ: *const std.process.Environ.Map, args: anytype) u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var said: []const u8 = "";
+    var options: dk.engrave.Options = .{
+        .work_dir = "",
+        .home = environ.get("HOME"),
+        .display = if (environ.get("DISPLAY")) |d| d.len > 0 else false,
+        .said = &said,
+    };
+    var files: std.ArrayList([]const u8) = .empty;
+    while (args.next()) |a| {
+        if (eq(a, "--columns")) {
+            options.columns = std.fmt.parseInt(u8, args.next() orelse "", 10) catch 0;
+            if (options.columns < 1 or options.columns > 4) return usageError(io, "--columns is 1 to 4");
+        } else if (eq(a, "--paper")) {
+            options.paper = dk.engrave.paper(args.next() orelse "") orelse return usageError(io, "--paper is letter, half or a4");
+        } else if (eq(a, "--out")) {
+            options.out_dir = args.next() orelse return usageError(io, "--out needs a FOLDER");
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            err(io, "unknown option for score: {s}", .{a});
+            return exit_usage;
+        } else files.append(arena, a) catch return exit_failure;
+    }
+    if (files.items.len == 0) return usageError(io, "score needs at least one .gabc, .musicxml or .mscz file");
+    const cwd = Io.Dir.cwd();
+    for (files.items) |path| {
+        const source = cwd.readFileAlloc(io, path, arena, .limited(32 * 1024 * 1024)) catch |e| {
+            err(io, "cannot read {s}: {t}", .{ path, e });
+            return exit_io;
+        };
+        var random: [8]u8 = undefined;
+        io.random(&random);
+        options.work_dir = std.fmt.allocPrint(arena, "{s}/dksearch-score-{x}", .{ environ.get("TMPDIR") orelse "/tmp", random }) catch return exit_failure;
+        // Fails rather than use a folder that is there already.
+        cwd.createDir(io, options.work_dir, .fromMode(0o700)) catch |e| {
+            err(io, "cannot make {s}: {t}", .{ options.work_dir, e });
+            return exit_io;
+        };
+        defer cwd.deleteTree(io, options.work_dir) catch {};
+        const stem = std.fs.path.stem(path);
+        const sheets = dk.engrave.engrave(arena, io, source, stem, std.fs.path.extension(path), options) catch |e| {
+            switch (e) {
+                error.Missing => err(io, "{s} is not installed, and score needs it", .{said}),
+                error.NoMuseScore => err(io, "MuseScore was not found (a MuseScore*.AppImage in your home folder, or mscore on the path)", .{}),
+                error.NotAScore => err(io, "{s} is not a .gabc, .musicxml, .mxl or .mscz file", .{path}),
+                else => err(io, "{s}: {t}\n{s}", .{ path, e, said }),
+            }
+            return exit_failure;
+        };
+        for (1..sheets + 1) |n| out(io, "{s}/{s}-{d}.svg\n", .{ options.out_dir, stem, n });
+    }
     return exit_ok;
 }
 

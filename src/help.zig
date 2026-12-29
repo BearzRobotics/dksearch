@@ -123,6 +123,31 @@ pub const commands = [_]Command{
         ,
     },
     .{
+        .name = "chant2musicxml",
+        .synopsis = "chant2musicxml FILE.gabc [OUT.musicxml]",
+        .summary = "Write Gregorian chant as modern notation, for MuseScore",
+        .detail =
+        \\Reads chant in Gregorio's gabc and writes it as MusicXML: pitches, clefs, flats,
+        \\the mora and the bars. Other rhythm signs are not carried over, so check the result
+        \\against the chant. A file that is there already is not written over.
+        \\
+        ,
+    },
+    .{
+        .name = "score",
+        .synopsis = "score [--columns N] [--paper letter|half|a4] [--out FOLDER] FILE...",
+        .summary = "Set chant or a MuseScore score in columns, as SVG and PDF",
+        .detail =
+        \\Gives FOLDER/NAME-1.svg, NAME-2.svg ... one a sheet, and NAME.pdf. The music is set
+        \\to the width of a column (1 to 4) and fills the columns from the left. Needs
+        \\lualatex, pdfinfo and pdftocairo, gregorio for .gabc and MuseScore for .musicxml,
+        \\.mxl and .mscz. A .gabc file can hold TeX of its own, which is run: use files you
+        \\trust (shell escape is off).
+        \\Example: score --columns 2 --out sheets antiphon.gabc
+        \\
+        ,
+    },
+    .{
         .name = "fetch-banlist",
         .synopsis = "fetch-banlist --url URL --out FILE --yes",
         .summary = "Download a list of banned domains from an address you name",

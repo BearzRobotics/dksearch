@@ -149,3 +149,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0130 | Service booklets and music |
 | 0131 | A page of templates, and templates people add |
 | 0132 | The Usuarium catalogue |
+| 0133 | The chant and score tools are subcommands |
