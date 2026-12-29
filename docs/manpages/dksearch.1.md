@@ -1203,10 +1203,13 @@ boxes becomes a relation *relies on*, pointing the way its arrowhead does. Check
 
 # TEMPLATES
 
-A project offers Word files to start writing from: a Michigan pleading (the caption of MCR 2.113(C), 12-point on
+A project offers files to start writing from. There are Word files: a Michigan pleading (the caption of MCR 2.113(C), 12-point on
 8½ by 11 paper; check the current rule and your court's own requirements before filing), an essay with a
 bibliography of the project's sources, and a 6 by 9 inch book with chapter headings. What you must fill in is in
 square brackets.
+
+**A presentation** (`.pptx`) has a title slide, a slide for the question, one for each source (up to 40) with its
+citation and the passage kept, one for the strongest objection, and the list of sources.
 
 **The sources as a spreadsheet** (`.xlsx`) lists them a row each: citation, title, group, what it holds (the passage
 kept), your note, what it relies on, the library it came from and where it opens. The heading row stays in view and
@@ -1216,17 +1219,19 @@ which a spreadsheet cannot open by itself.
 
 # WRITING A DRAFT
 
-With an OnlyOffice document server that has a JWT secret (see SETTING UP A DOCUMENT SERVER), a Word file in a project can be written in the browser. On the project page, the buttons under **Start writing** keep a Word template in the project; any `.docx` added to it will do as well. The file's page then has **Write in the document server**. Collabora cannot be used for this yet, and without a secret nothing is offered.
+With an OnlyOffice document server that has a JWT secret, or a Collabora server (see SETTING UP A DOCUMENT SERVER), documents, spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) in a project can be written in the browser. On the project page, the buttons under **Start writing** keep a template in the project; any such file added to it will do as well. The file's page then has **Write in the document server**. An OnlyOffice server without a secret is not offered for writing.
 
-The document server sends the file back to `/draft-server` on the public address, which it must be able to reach (`public_url`). dksearch takes a save only when it carries a token made for that file, which works for a day, and the document server's signature; the saved file is fetched only from the configured document server, whatever address the message names. Pressing Ctrl+S saves at once. Otherwise the save arrives when the last editor has closed the page, about a minute later.
+OnlyOffice sends the file back to `/draft-server` on the public address, which it must be able to reach (`public_url`). dksearch takes a save only when it carries a token made for that file, which works for a day, and the document server's signature; the saved file is fetched only from the configured document server, whatever address the message names. Pressing Ctrl+S saves at once. Otherwise the save arrives when the last editor has closed the page, about a minute later.
+
+Collabora asks for the file and sends it back at `/wopi/drafts/` on the public address, each request carrying a token made for that file, good for a day; a file of up to 32 MiB is taken. It saves by itself now and then, so earlier versions are kept at least ten minutes apart. The tokens are made from a key in `draft.key` in the data directory. Its first visit shows Collabora's own welcome and tour, to be closed before writing.
 
 Each save keeps the state before it, up to 10, listed on the file's page as **Earlier versions**. A save is never refused for lack of space; an account over its allowance keeps only one earlier version.
 
 The words and citations of a draft are read like those of any project file: project search finds them and chat can read them.
 
-**The library beside the draft.** A panel named *Library* opens with the editor (it is also under *Plugins*). It first lists the project's sources. Its box takes words, a citation or a Scripture reference (`Ps 50:9`), and answers as the quote page does, from the sources your account may see. Each result has **Cite** (the citation at the cursor), **Footnote** (the citation as a footnote there), **Quote** (the words in quotation marks and the citation) and **Read** (the document, in a new tab). Italics in a citation are not carried over, and what the library does not record (an author, a year, a page) is said, so check each citation. The panel is an OnlyOffice plugin served by dksearch; the editor page loads it for that draft only, and nothing is installed in the document server.
+**The library beside the draft.** A panel named *Library* opens with the editor (in OnlyOffice it is also under *Plugins*; with Collabora it stands to the left). It first lists the project's sources. Its box takes words, a citation or a Scripture reference (`Ps 50:9`), and answers as the quote page does, from the sources your account may see. Each result has **Cite** (the citation at the cursor), **Footnote** (the citation as a footnote there, in a document), **Quote** (the words in quotation marks and the citation) and **Read** (the document, in a new tab). Italics in a citation are not carried over, and what the library does not record (an author, a year, a page) is said, so check each citation. In a spreadsheet the words go into the chosen cell; on a slide, put the cursor in a text box first. In OnlyOffice the panel is a plugin served by dksearch; with Collabora it is part of dksearch's page. Either way nothing is installed in the document server.
 
-The panel's address holds a token that lets its holder search that account's library for a day. It is made with another key than the one saves are signed with, but it is part of the editor page, so the document server's own scripts can see it: use a document server you trust with the library.
+The panel's address holds a token that lets its holder search that account's library for a day. It is made with another key than the one saves are signed with, but in OnlyOffice it is part of the editor page, so the document server's own scripts can see it: use a document server you trust with the library.
 
 # TITLES
 
@@ -1642,11 +1647,12 @@ One started without it makes its own: look for `services.CoAuthoring.secret` in 
 
     sudo docker run -d --name collabora --restart unless-stopped \
       -p 127.0.0.1:9980:9980 \
-      -e 'extra_params=--o:ssl.enable=false --o:storage.wopi.host[0]=host.docker.internal:8080' \
+      -e aliasgroup1=http://host.docker.internal:8080 \
+      -e 'extra_params=--o:ssl.enable=false --o:net.frame_ancestors=127.0.0.1:8080' \
       --add-host host.docker.internal:host-gateway \
       collabora/code
 
-The test then only checks that dksearch reaches it.
+`aliasgroup1` is dksearch as Collabora reaches it (`public_url`). `net.frame_ancestors` is dksearch as your **browser** reaches it: the writing page holds the editor in a frame, and Collabora refuses a page not named there. Add `-e username=admin -e password=…` for Collabora's own administration page, which dksearch does not use. The test only checks that dksearch reaches it.
 
 # REPLICATING A PEER'S DOCUMENTS
 
@@ -1841,7 +1847,7 @@ dksearch: cannot listen on ADDRESS:PORT: REASON
 
 # SECURITY CONSIDERATIONS
 
-The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. The one address there that writes a file for a caller who has not signed in is `/draft-server`, and only when an OnlyOffice server with a JWT secret is configured (see WRITING A DRAFT). The same configuration serves the editor's library panel at `/draft-library/`, which reads and never writes, to whoever holds the token in an editor page. It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
+The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. The one address there that writes a file for a caller who has not signed in is `/draft-server`, and only when an OnlyOffice server with a JWT secret is configured (see WRITING A DRAFT). With Collabora configured instead, `/wopi/drafts/` writes a file for whoever holds a draft's token, and a request body of up to 32 MiB is read there before the token is checked. The same configuration serves the editor's library panel at `/draft-library/`, which reads and never writes, to whoever holds the token in an editor page. It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
 
 The administration interface is a separate listener (default 127.0.0.1:8081) and separate code; nothing on the public listener reaches it. Everything on it except the sign-in page and the style sheet needs a credential: a bearer token (for scripts) or a session obtained by signing in with the password or the token.
 

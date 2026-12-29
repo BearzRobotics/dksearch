@@ -50,6 +50,8 @@ pub const Limits = struct {
     /// Largest body a document server may send to say a draft was saved. It has no cookie: the handler checks its token
     /// and signature. Zero: none.
     draft_max_bytes: u32 = 0,
+    /// The most a Collabora server may send to `/wopi/drafts/`; 0 when none writes here.
+    wopi_max_bytes: u32 = 0,
     /// On a graceful stop, how long requests already being handled may take.
     shutdown_grace_ms: u32 = 5_000,
 };
@@ -452,6 +454,8 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
                 most = @max(most, signedBodyBytes(lim, req.head.target));
             };
             if (std.mem.startsWith(u8, req.head.target, "/draft-server?")) most = @max(most, lim.draft_max_bytes);
+            // Collabora sends the whole file it saves; the token in the address is what the handler checks.
+            if (std.mem.startsWith(u8, req.head.target, "/wopi/drafts/")) most = @max(most, lim.wopi_max_bytes);
         }
         const too_big = clen > most or req.head.transfer_encoding != .none or req.head.expect != null;
         if (too_big) {

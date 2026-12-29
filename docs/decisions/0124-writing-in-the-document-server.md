@@ -19,7 +19,7 @@ project's sources at hand. Until now the document server only viewed (0113).
   the path and query taken from the message; redirects are not followed.
 - Each save keeps the state before it, up to 10.
 - That one path reads bodies up to 256 KiB without a cookie.
-- Collabora (saving over WOPI) later.
+- Collabora (saving over WOPI) later. (Built: 0128.)
 
 ## Consequences
 

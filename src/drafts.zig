@@ -139,16 +139,17 @@ pub fn sessionKey(arena: Allocator, user: []const u8, project: []const u8, file:
 
 /// The editor page: OnlyOffice in edit mode, told where to fetch the draft and where to send it back.
 pub fn editorPage(arena: Allocator, s: docserver.Settings, file_url: []const u8, callback_url: []const u8, session: []const u8, name: []const u8, user: []const u8, panel: []const u8) Allocator.Error!docserver.EditorPage {
+    const format = docserver.formatOf(name) orelse docserver.formats[0];
     const who = if (user.len > 0) user else "owner";
     const cfg = .{
         .document = .{
-            .fileType = "docx",
+            .fileType = format.ext,
             .key = session,
             .title = name,
             .url = file_url,
             .permissions = .{ .edit = true, .download = true, .print = true, .copy = true, .comment = true },
         },
-        .documentType = "word",
+        .documentType = format.doc_type,
         .editorConfig = .{ .mode = "edit", .lang = "en", .callbackUrl = callback_url, .user = .{ .id = who, .name = who }, .customization = .{ .compactHeader = true, .forcesave = true } },
         .width = "100%",
         .height = "100%",
@@ -156,6 +157,40 @@ pub fn editorPage(arena: Allocator, s: docserver.Settings, file_url: []const u8,
     // The panel's address is on this server as the browser knows it, which only the page itself can say.
     const setup = try std.fmt.allocPrint(arena, "c.editorConfig.plugins={{autostart:[\"{s}\"],pluginsData:[location.origin+\"{s}\"]}};", .{ panel_guid, panel });
     return docserver.onlyofficePageWith(arena, s, try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(cfg, .{})}), name, setup);
+}
+
+/// The editor page for Collabora: the library panel beside its editor, and between them a script that hands what the
+/// panel is asked to insert to the editor, by the messages Collabora takes from the page around it.
+pub fn collaboraPage(arena: Allocator, s: docserver.Settings, file_id: []const u8, token: []const u8, panel: []const u8, name: []const u8) Allocator.Error!docserver.EditorPage {
+    const origin = originOf(s.url) orelse s.url;
+    const script = try std.fmt.allocPrint(arena,
+        \\var office={f},editor=document.getElementById("editor"),panel=document.getElementById("panel");
+        \\var source={f}+"?origin="+encodeURIComponent(location.origin);
+        \\editor.src={f}+"/browser/dist/cool.html?WOPISrc="+encodeURIComponent(source)+"&access_token="+{f}+"&permission=edit";
+        \\function send(id,values){{editor.contentWindow.postMessage(JSON.stringify({{MessageId:id,SendTime:Date.now(),Values:values}}),office)}}
+        \\function write(text){{send("Action_Paste",{{Mimetype:"text/plain;charset=utf-8",Data:text}})}}
+        \\addEventListener("message",function(e){{
+        \\if(e.source===editor.contentWindow&&e.origin===office){{var m;try{{m=JSON.parse(e.data)}}catch(x){{return}}
+        \\if(m.MessageId==="App_LoadingStatus")send("Host_PostmessageReady",{{}})}}
+        \\else if(e.source===panel.contentWindow&&e.origin===location.origin&&e.data&&typeof e.data.text==="string"){{
+        \\if(e.data.dk==="insert")write(e.data.text);
+        \\if(e.data.dk==="footnote"){{send("Send_UNO_Command",{{Command:".uno:InsertFootnote"}});setTimeout(function(){{write(e.data.text)}},500)}}}}}});
+    , .{
+        std.json.fmt(origin, .{}),
+        std.json.fmt(try std.fmt.allocPrint(arena, "{s}/wopi/drafts/{s}", .{ s.public_url, file_id }), .{}),
+        std.json.fmt(s.url, .{}),
+        std.json.fmt(token, .{}),
+    });
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(script, &digest, .{});
+    var hash: [44]u8 = undefined;
+    _ = std.base64.standard.Encoder.encode(&hash, &digest);
+    var title: std.ArrayList(u8) = .empty;
+    for (name) |c| if (c != '<' and c != '&') try title.append(arena, c);
+    // The token and the panel's address are of this server's making: nothing in them can end an attribute.
+    const html = try std.fmt.allocPrint(arena, "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{s}</title><style>html,body{{height:100%;margin:0}}body{{display:flex}}iframe{{border:0;height:100%}}#panel{{width:300px;border-right:1px solid #ccc}}#editor{{flex:1}}</style></head><body><iframe id=\"panel\" title=\"Library\" src=\"{s}\"></iframe><iframe id=\"editor\" title=\"Editor\" allow=\"clipboard-read; clipboard-write; fullscreen\"></iframe><script>{s}</script></body></html>\n", .{ title.items, panel, script });
+    const policy = try std.fmt.allocPrint(arena, "default-src 'none'; script-src 'sha256-{s}'; frame-src 'self' {s}; style-src 'unsafe-inline'; base-uri 'none'", .{ hash, origin });
+    return .{ .html = html, .csp = policy };
 }
 
 const testing = std.testing;

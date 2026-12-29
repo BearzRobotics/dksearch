@@ -167,6 +167,9 @@ pub const FileKind = enum {
     /// Spreadsheets: kept and read, not edited here.
     xlsx,
     ods,
+    /// Presentations.
+    pptx,
+    odp,
 
     pub fn contentType(self: FileKind) []const u8 {
         return switch (self) {
@@ -180,7 +183,14 @@ pub const FileKind = enum {
             .odt => "application/vnd.oasis.opendocument.text",
             .xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             .ods => "application/vnd.oasis.opendocument.spreadsheet",
+            .pptx => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            .odp => "application/vnd.oasis.opendocument.presentation",
         };
+    }
+
+    /// Whether a document server writes it here.
+    pub fn isWritable(self: FileKind) bool {
+        return self == .docx or self == .xlsx or self == .pptx;
     }
 
     pub fn isPicture(self: FileKind) bool {
@@ -206,7 +216,7 @@ fn fits(kind: FileKind, data: []const u8) bool {
         .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
         .xcf => std.mem.startsWith(u8, data, "gimp xcf"),
         // All zip files.
-        .kra, .fcstd, .docx, .odt, .xlsx, .ods => std.mem.startsWith(u8, data, "PK\x03\x04"),
+        .kra, .fcstd, .docx, .odt, .xlsx, .ods, .pptx, .odp => std.mem.startsWith(u8, data, "PK\x03\x04"),
         // Plain, or compressed with zstd or gzip as Blender saves it.
         .blend => std.mem.startsWith(u8, data, "BLENDER") or std.mem.startsWith(u8, data, "\x28\xb5\x2f\xfd") or std.mem.startsWith(u8, data, "\x1f\x8b"),
     };
@@ -615,16 +625,17 @@ pub const Store = struct {
 
     /// A draft as the document server saved it. What was there is kept beside it. A save is not refused for lack of
     /// space, since the work would be lost; over `space`, only the one state before this is kept. `ended` when every
-    /// editor has left.
-    pub fn saveDraft(self: *Store, arena: Allocator, id: []const u8, n: u32, data: []const u8, space: u64, ended: bool, now: i64) AddError!void {
+    /// editor has left. With `apart`, a state younger than that many seconds past the last one kept is not kept too:
+    /// an editor that saves by itself every few minutes would otherwise leave nothing old.
+    pub fn saveDraft(self: *Store, arena: Allocator, id: []const u8, n: u32, data: []const u8, space: u64, ended: bool, apart: i64, now: i64) AddError!void {
         if (data.len > max_file_upload) return error.TooLarge;
-        if (!fits(.docx, data)) return error.Unsupported;
+        if (!fits(.docx, data)) return error.Unsupported; // any office file: a zip
         const held = self.lock();
         defer held.unlock(self.io);
         var project = try self.read(arena, id) orelse return error.NotFound;
         const files = try arena.dupe(File, project.files);
         const file = for (files) |*f| {
-            if (f.id == n and fileKind(f.name) == .docx) break f;
+            if (f.id == n and (fileKind(f.name) orelse FileKind.txt).isWritable()) break f;
         } else return error.NotFound;
         const cwd = Io.Dir.cwd();
         const path = try self.filePath(arena, id, n);
@@ -638,9 +649,15 @@ pub const Store = struct {
                 defer f.close(self.io);
                 f.writePositionalAll(self.io, data, 0) catch return error.Io;
             }
-            cwd.rename(path, cwd, try self.versionPath(arena, id, n, file.version), self.io) catch return error.Io;
+            const young = apart > 0 and file.version > 0 and blk: {
+                const kept = cwd.statFile(self.io, try self.versionPath(arena, id, n, file.version - 1), .{}) catch break :blk false;
+                break :blk now - kept.mtime.toSeconds() < apart;
+            };
+            if (!young) {
+                cwd.rename(path, cwd, try self.versionPath(arena, id, n, file.version), self.io) catch return error.Io;
+                file.version += 1;
+            }
             cwd.rename(tmp, cwd, path, self.io) catch return error.Io;
-            file.version += 1;
             const over = try self.usedHeld(arena) -| file.size +| data.len > space;
             const keep: u32 = if (over) 1 else max_versions;
             var v = file.version -| (max_versions + 1);

@@ -57,7 +57,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
     }
     try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
     try esc(w, id);
-    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.pptx,.odp,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
 }
 
 pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
@@ -77,7 +77,7 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
     try w.print("</h2><p><a href=\"/projects/file?id={s}&amp;n={d}&amp;download=1\">Download</a> · <a href=\"/projects/file?id={s}&amp;n={d}\">Open</a> <span class=\"muted\">", .{ id, f.id, id, f.id });
     try writeSize(w, f.size);
     try w.writeAll("</span></p>");
-    if (kind == .docx) {
+    if (kind.isWritable()) {
         if (can_write) try w.print("<p><a class=\"btn\" href=\"/projects/file?id={s}&amp;n={d}&amp;write=1\">Write in the document server</a></p>", .{ id, f.id });
         if (f.version > 0) {
             try w.writeAll("<p class=\"muted small\">Earlier versions:");
@@ -450,11 +450,11 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
     try writeGroup(w, id, p, 0, 0);
     try writeFiles(w, id, p);
     try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
-    try w.writeAll("<p>Start writing (Word files):");
-    for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
+    try w.writeAll("<p>Start writing:");
+    for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
     try w.print("</p><p><a href=\"/projects/template?id={s}&amp;kind=sources\">The sources as a spreadsheet</a></p>", .{id});
-    try w.writeAll("<p class=\"muted small\">Or keep a Word file in the project, to write here:</p><p>");
-    for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| {
+    try w.writeAll("<p class=\"muted small\">Or keep one in the project, to write here:</p><p>");
+    for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides, .sources }) |kind| {
         try formStart(w, id, "new-draft");
         try w.print("<input type=\"hidden\" name=\"kind\" value=\"{t}\"><button type=\"submit\" class=\"btn small\">{s}</button></form> ", .{ kind, kind.title() });
     }

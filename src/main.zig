@@ -35,6 +35,23 @@ fn onImportSignal(_: std.posix.SIG) callconv(.c) void {
     import_control.cancel();
 }
 
+/// `key` as kept in `data_dir/draft.key`; when there is none yet, the one given is written there.
+fn keepKey(io: std.Io, gpa: std.mem.Allocator, data_dir: []const u8, key: *[32]u8) !void {
+    const path = try std.fmt.allocPrint(gpa, "{s}/draft.key", .{data_dir});
+    defer gpa.free(path);
+    const cwd = std.Io.Dir.cwd();
+    var kept: [32]u8 = undefined;
+    if (cwd.readFile(io, path, &kept)) |read| {
+        if (read.len == kept.len) {
+            key.* = kept;
+            return;
+        }
+    } else |e| if (e != error.FileNotFound) return e;
+    const file = try cwd.createFile(io, path, .{ .truncate = true, .permissions = std.Io.File.Permissions.fromMode(0o600) });
+    defer file.close(io);
+    try file.writePositionalAll(io, key, 0);
+}
+
 fn installSignalHandlers(handler: std.posix.Sigaction.handler_fn) void {
     const act: std.posix.Sigaction = .{
         .handler = .{ .handler = handler },
@@ -1790,6 +1807,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         .max_body_bytes = dkhttp.server.public_form_body_bytes, // the safe-search PIN form
         .upload_max_bytes = dk.attachments.max_bytes + 64 * 1024,
         .draft_max_bytes = 256 * 1024,
+        .wopi_max_bytes = if (cfg.docserver) |d| (if (std.mem.eql(u8, d.kind, "collabora")) 32 * 1024 * 1024 else 0) else 0,
     };
     var stats: dkhttp.server.Stats = .{};
     var admin_stats: dkhttp.server.Stats = .{};
@@ -1982,6 +2000,11 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         }) catch |e| {
             std.debug.print("dksearch: cannot set up the document server links: {t}\n", .{e});
             return 1;
+        };
+        // Collabora signs nothing, so drafts' tokens are made from a key of this server's own, kept so that an editor
+        // left open can still save after a restart.
+        if (std.mem.eql(u8, d.kind, "collabora")) keepKey(io, gpa, cfg.data_dir, &doc_service.?.secret) catch |e| {
+            std.debug.print("dksearch: the draft key in the data directory cannot be read or made: {t}\n", .{e});
         };
     }
     var embed_client: ?*dk.embed.Client = null;

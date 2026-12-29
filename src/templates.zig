@@ -13,13 +13,23 @@ pub const Kind = enum {
     book,
     /// A spreadsheet, one row a source.
     sources,
+    /// A presentation: a title, a slide a source and the list of them.
+    slides,
 
     pub fn extension(self: Kind) []const u8 {
-        return if (self == .sources) "xlsx" else "docx";
+        return switch (self) {
+            .sources => "xlsx",
+            .slides => "pptx",
+            .pleading, .essay, .book => "docx",
+        };
     }
 
     pub fn contentType(self: Kind) []const u8 {
-        return if (self == .sources) "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        return switch (self) {
+            .sources => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            .slides => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            .pleading, .essay, .book => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        };
     }
 
     pub fn title(self: Kind) []const u8 {
@@ -28,6 +38,7 @@ pub const Kind = enum {
             .essay => "Essay",
             .book => "Book",
             .sources => "Sources spreadsheet",
+            .slides => "Presentation",
         };
     }
 };
@@ -71,7 +82,7 @@ fn styles(arena: Allocator, kind: Kind) Allocator.Error![]const u8 {
     const body_paragraph = switch (kind) {
         .pleading, .essay => double ++ "<w:ind w:firstLine=\"720\"/>",
         .book => "<w:spacing w:line=\"264\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"360\"/><w:jc w:val=\"both\"/>",
-        .sources => unreachable, // a spreadsheet
+        .sources, .slides => unreachable, // not word processing
     };
     try style(arena, &out, font, "Normal", "Normal", "", "");
     try style(arena, &out, font, "Body", "Body Text", body_paragraph, "");
@@ -214,10 +225,11 @@ fn spreadsheet(arena: Allocator, project: ?projects.Project) Allocator.Error![]c
 /// The document as the bytes of a `.docx`, or of an `.xlsx` for the spreadsheet.
 pub fn make(arena: Allocator, kind: Kind, project: ?projects.Project) Allocator.Error![]const u8 {
     if (kind == .sources) return spreadsheet(arena, project);
+    if (kind == .slides) return @import("slides.zig").make(arena, project);
     var d: Doc = .{ .arena = arena };
     const name = if (project) |p| p.title else "";
     switch (kind) {
-        .sources => unreachable,
+        .sources, .slides => unreachable,
         .pleading => try pleading(&d, ""),
         .essay => {
             try d.p("Title", if (name.len > 0) name else "[Title]");
