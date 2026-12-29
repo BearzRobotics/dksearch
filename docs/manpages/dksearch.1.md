@@ -1212,6 +1212,12 @@ square brackets.
 **A presentation** (`.pptx`) has a title slide, a slide for the question, one for each source (up to 40) with its
 citation and the passage kept, one for the strongest objection, and the list of sources.
 
+**Service booklets** (half letter) give the order of the 1962 Latin Mass, the current Roman Mass, Roman Vespers, Prayer Book Evensong, the Divine Liturgy of St. John Chrysostom and Byzantine Great Vespers: the parts to fill in, with no translated texts. Check each against the book your church uses.
+
+**Music.** Chant templates (`.gabc`, for Gregorio; the melodies are invented, to be replaced) and a four-part hymn (`.musicxml`, for MuseScore). Two tools in `contrib/` go with them: `gabc2musicxml.py` turns chant into modern notation, and `score2svg.py [--columns N]` sets chant or a MuseScore score in one or more columns as SVG and PDF.
+
+**The templates page** (`/templates`, or **Add from templates** on a project) shows them all with a search box. Tick several and **Add the ticked ones** to a project, or download one. **Add a template of your own** keeps a file for yourself; the owner, or an account that manages the server, can instead give it to everyone. Added templates are kept under `templates/` in the data directory, 100 at most in a folder, 20 MB each, and are copied as they are.
+
 **The sources as a spreadsheet** (`.xlsx`) lists them a row each: citation, title, group, what it holds (the passage
 kept), your note, what it relies on, the library it came from and where it opens. The heading row stays in view and
 can be filtered. It is a copy made when you download it: changes in the spreadsheet do not come back into the project,

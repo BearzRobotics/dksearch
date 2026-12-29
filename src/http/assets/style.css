@@ -627,3 +627,8 @@ body.chat main { max-width: 52rem; }
 }
 .chat-menu { margin: 0; }
 .chat-side li > .muted { display: block; }
+
+ul.cards.templates { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.6rem; }
+ul.cards.templates > li { margin: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 0.8rem; align-items: center; justify-content: space-between; }
+ul.cards.templates > li[hidden] { display: none; }
+ul.cards.templates label { flex-basis: 100%; }

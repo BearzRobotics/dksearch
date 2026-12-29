@@ -146,3 +146,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0127 | Titles that are file names are tidied as they are shown |
 | 0128 | Writing with Collabora, and presentations |
 | 0129 | Spelling suggestions from a word list |
+| 0130 | Service booklets and music |
+| 0131 | A page of templates, and templates people add |

@@ -291,6 +291,7 @@ fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
     if (std.mem.eql(u8, target, "/projects")) return 96 * 1024;
     // A poster or a chart added to a project.
     if (std.mem.eql(u8, target, "/projects/file")) return dk.projects.max_file_upload + 64 * 1024;
+    if (std.mem.eql(u8, target, "/templates")) return dk.templatestore.max_bytes + 64 * 1024;
     // A draft to make a table of authorities from, and the table sent back to be made.
     if (std.mem.eql(u8, target, "/authorities")) return lim.upload_max_bytes;
     // A chart moved about and brought back.

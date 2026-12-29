@@ -401,6 +401,23 @@
   });
 })();
 
+// A list with a search box (the templates page): what does not match is hidden as one types.
+"use strict";
+(function () {
+  var box = document.querySelector("input[data-filter]");
+  if (!box) return;
+  box.addEventListener("input", function () {
+    var words = box.value.toLowerCase().split(/\s+/);
+    Array.prototype.forEach.call(document.querySelectorAll("li[data-name]"), function (li) {
+      var name = li.getAttribute("data-name").toLowerCase();
+      li.hidden = !words.every(function (w) { return name.indexOf(w) >= 0; });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("section"), function (s) {
+      if (s.querySelector("li[data-name]")) s.hidden = !s.querySelector("li[data-name]:not([hidden])");
+    });
+  });
+})();
+
 // Spelling suggestions under the search box and the chat's question box, when the server has a word list
 // (search.spelling_file). The tick box turns them off in this browser. Choosing a word puts it in the box.
 "use strict";

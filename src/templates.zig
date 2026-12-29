@@ -6,6 +6,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const ziparchive = @import("ziparchive.zig");
 const projects = @import("projects.zig");
+const liturgy = @import("liturgy.zig");
 
 pub const Kind = enum {
     pleading,
@@ -15,12 +16,32 @@ pub const Kind = enum {
     sources,
     /// A presentation: a title, a slide a source and the list of them.
     slides,
+    // Service booklets.
+    latin_mass,
+    roman_mass,
+    roman_vespers,
+    evensong,
+    divine_liturgy,
+    great_vespers,
+
+    /// The order of service a booklet lays out, or null for the other templates.
+    pub fn order(self: Kind) ?[]const u8 {
+        return switch (self) {
+            .latin_mass => liturgy.latin_mass,
+            .roman_mass => liturgy.roman_mass,
+            .roman_vespers => liturgy.roman_vespers,
+            .evensong => liturgy.evensong,
+            .divine_liturgy => liturgy.divine_liturgy,
+            .great_vespers => liturgy.great_vespers,
+            .pleading, .essay, .book, .sources, .slides => null,
+        };
+    }
 
     pub fn extension(self: Kind) []const u8 {
         return switch (self) {
             .sources => "xlsx",
             .slides => "pptx",
-            .pleading, .essay, .book => "docx",
+            else => "docx",
         };
     }
 
@@ -28,7 +49,7 @@ pub const Kind = enum {
         return switch (self) {
             .sources => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             .slides => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            .pleading, .essay, .book => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            else => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         };
     }
 
@@ -39,6 +60,12 @@ pub const Kind = enum {
             .book => "Book",
             .sources => "Sources spreadsheet",
             .slides => "Presentation",
+            .latin_mass => "Latin Mass (1962)",
+            .roman_mass => "Roman Mass (current order)",
+            .roman_vespers => "Roman Vespers",
+            .evensong => "Evensong (Prayer Book)",
+            .divine_liturgy => "Divine Liturgy (St. John Chrysostom)",
+            .great_vespers => "Great Vespers (Byzantine)",
         };
     }
 };
@@ -76,12 +103,14 @@ fn style(arena: Allocator, out: *std.ArrayList(u8), font: []const u8, id: []cons
 
 fn styles(arena: Allocator, kind: Kind) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    const font = if (kind == .book) "EB Garamond" else "Times New Roman";
-    try out.print(arena, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"{s}\" w:hAnsi=\"{s}\" w:cs=\"{s}\"/><w:sz w:val=\"{d}\"/></w:rPr></w:rPrDefault></w:docDefaults>", .{ font, font, font, @as(u32, if (kind == .book) 22 else 24) });
+    const booklet = kind.order() != null;
+    const font = if (kind == .book or booklet) "EB Garamond" else "Times New Roman";
+    try out.print(arena, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"{s}\" w:hAnsi=\"{s}\" w:cs=\"{s}\"/><w:sz w:val=\"{d}\"/></w:rPr></w:rPrDefault></w:docDefaults>", .{ font, font, font, @as(u32, if (kind == .book or booklet) 22 else 24) });
     const double = "<w:spacing w:line=\"480\" w:lineRule=\"auto\"/>";
     const body_paragraph = switch (kind) {
         .pleading, .essay => double ++ "<w:ind w:firstLine=\"720\"/>",
         .book => "<w:spacing w:line=\"264\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"360\"/><w:jc w:val=\"both\"/>",
+        .latin_mass, .roman_mass, .roman_vespers, .evensong, .divine_liturgy, .great_vespers => "<w:spacing w:after=\"120\"/>",
         .sources, .slides => unreachable, // not word processing
     };
     try style(arena, &out, font, "Normal", "Normal", "", "");
@@ -93,6 +122,7 @@ fn styles(arena: Allocator, kind: Kind) Allocator.Error![]const u8 {
     try style(arena, &out, font, "Caption", "Court Caption", "<w:tabs><w:tab w:val=\"left\" w:pos=\"720\"/><w:tab w:val=\"left\" w:pos=\"5040\"/></w:tabs>", "");
     try style(arena, &out, font, "Numbered", "Numbered Allegation", double ++ "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>", "");
     try style(arena, &out, font, "Entry", "Bibliography", "<w:spacing w:after=\"240\"/><w:ind w:left=\"720\" w:hanging=\"720\"/>", "");
+    try style(arena, &out, font, "Rubric", "Rubric", "<w:spacing w:after=\"120\"/>", "<w:i/><w:color w:val=\"B00000\"/><w:sz w:val=\"20\"/>");
     try out.appendSlice(arena, "</w:styles>");
     return out.items;
 }
@@ -230,6 +260,23 @@ pub fn make(arena: Allocator, kind: Kind, project: ?projects.Project) Allocator.
     const name = if (project) |p| p.title else "";
     switch (kind) {
         .sources, .slides => unreachable,
+        .latin_mass, .roman_mass, .roman_vespers, .evensong, .divine_liturgy, .great_vespers => {
+            try d.p("Title", kind.title());
+            try d.p("Centre", "[Parish or community]");
+            try d.p("Centre", "[Day and date]");
+            var lines = std.mem.splitScalar(u8, kind.order().?, '\n');
+            while (lines.next()) |line| {
+                if (line.len == 0) continue;
+                if (line[0] == '#') {
+                    try d.p("Heading1", line[1..]);
+                } else if (line[0] == '*') {
+                    try d.p("Rubric", line[1..]);
+                } else {
+                    try d.p("Heading2", line);
+                    try d.p("Body", "[Words, or the chant placed here as a picture]");
+                }
+            }
+        },
         .pleading => try pleading(&d, ""),
         .essay => {
             try d.p("Title", if (name.len > 0) name else "[Title]");
@@ -262,8 +309,8 @@ pub fn make(arena: Allocator, kind: Kind, project: ?projects.Project) Allocator.
             try sources(&d, "Sources", project);
         },
     }
-    // Letter paper with inch margins; a book at 6 by 9 inches.
-    const page = if (kind == .book) "<w:pgSz w:w=\"8640\" w:h=\"12960\"/><w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" w:left=\"1080\" w:footer=\"720\"/>" else "<w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:footer=\"720\"/>";
+    // Letter paper with inch margins; a book at 6 by 9 inches; a service booklet at half letter.
+    const page = if (kind.order() != null) "<w:pgSz w:w=\"7920\" w:h=\"12240\"/><w:pgMar w:top=\"720\" w:right=\"720\" w:bottom=\"720\" w:left=\"720\" w:footer=\"360\"/>" else if (kind == .book) "<w:pgSz w:w=\"8640\" w:h=\"12960\"/><w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" w:left=\"1080\" w:footer=\"720\"/>" else "<w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:footer=\"720\"/>";
     const document = try std.mem.concat(arena, u8, &.{
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>",
         d.body.items,
@@ -294,6 +341,24 @@ test "each template is a Word file, filled from the project" {
         try std.testing.expect(std.mem.indexOf(u8, file, "<rights>") == null);
     }
     try std.testing.expect(std.mem.indexOf(u8, try make(a, .pleading, null), "STATE OF MICHIGAN") != null);
+}
+
+test "each service booklet holds its order of service" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (std.enums.values(Kind)) |kind| {
+        const order = kind.order() orelse continue;
+        const file = try make(a, kind, null);
+        var lines = std.mem.splitScalar(u8, order, '\n');
+        while (lines.next()) |line| {
+            if (line[0] == '#' or line[0] == '*') continue;
+            var d: Doc = .{ .arena = a };
+            try d.text(line);
+            try std.testing.expect(std.mem.indexOf(u8, file, d.body.items) != null);
+        }
+        try std.testing.expect(std.mem.indexOf(u8, file, "w:w=\"7920\"") != null);
+    }
 }
 
 test "the spreadsheet has a row a source, and its words are only words" {

@@ -75,7 +75,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_spelling, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, wopi_draft, draft, draft_library, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, templates_page, authorities_page, api_answer, api_suggest, api_spelling, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, wopi_draft, draft, draft_library, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -88,6 +88,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/projects/chart")) return .project_chart;
     if (std.mem.eql(u8, path, "/quote")) return .quote_page;
     if (std.mem.eql(u8, path, "/projects/file")) return .project_file;
+    if (std.mem.eql(u8, path, "/templates")) return .templates_page;
     if (std.mem.eql(u8, path, "/draft-server")) return .draft;
     if (std.mem.startsWith(u8, path, "/wopi/drafts/")) return .wopi_draft;
     if (std.mem.startsWith(u8, path, "/draft-library/")) return .draft_library;
@@ -585,7 +586,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .project_file or r == .project_chart or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page or r == .draft or r == .wopi_draft) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .project_file or r == .project_chart or r == .templates_page or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page or r == .draft or r == .wopi_draft) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -706,6 +707,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .project_chart => try projectChart(arena, searcher, services, method, caller, t.params),
         .project_template => try projectTemplate(arena, services, t.params),
         .project_file => try projectFile(arena, services, method, caller, t.params),
+        .templates_page => try templatesPage(arena, services, method, caller, t.params),
         .authorities_page => try authoritiesPage(arena, services, method, caller, t.params),
         .chat_attach => try chatAttach(arena, services, method, caller),
         .chat_keep => try chatKeep(arena, services, method, caller),
@@ -4576,6 +4578,115 @@ fn editorFor(services: Services) ?Editing {
     return if (may) services.editor else null;
 }
 
+/// Every template this caller may choose: dksearch's own, the system's and their own.
+fn templateList(arena: Allocator, io: std.Io, system_dir: []const u8, own_dir: []const u8) error{OutOfMemory}![]const projectspage.Template {
+    var out: std.ArrayList(projectspage.Template) = .empty;
+    for (std.enums.values(dk.templates.Kind)) |kind| {
+        const group: []const u8 = if (kind.order() != null) "Service booklets" else "Documents, sheets and slides";
+        try out.append(arena, .{ .key = try std.fmt.allocPrint(arena, "k:{t}", .{kind}), .title = kind.title(), .group = group, .file = try std.fmt.allocPrint(arena, "{t}.{s}", .{ kind, kind.extension() }) });
+    }
+    for (dk.scores.all) |s| try out.append(arena, .{ .key = try std.fmt.allocPrint(arena, "b:{s}", .{s.name}), .title = s.title, .group = "Music", .file = s.name });
+    for (try dk.templatestore.list(arena, io, system_dir)) |name| try out.append(arena, .{ .key = try std.fmt.allocPrint(arena, "s:{s}", .{name}), .title = name, .group = "Added for everyone", .file = name, .added = .system });
+    for (try dk.templatestore.list(arena, io, own_dir)) |name| try out.append(arena, .{ .key = try std.fmt.allocPrint(arena, "m:{s}", .{name}), .title = name, .group = "Yours", .file = name, .added = .mine });
+    return out.items;
+}
+
+/// The bytes of the template `key` names, built for `project`.
+fn templateBytes(arena: Allocator, io: std.Io, system_dir: []const u8, own_dir: []const u8, key: []const u8, project: ?dk.projects.Project) error{OutOfMemory}!?[]const u8 {
+    if (key.len < 3 or key[1] != ':') return null;
+    const name = key[2..];
+    switch (key[0]) {
+        'k' => {
+            const kind = std.meta.stringToEnum(dk.templates.Kind, name) orelse return null;
+            return try dk.templates.make(arena, kind, project);
+        },
+        'b' => for (dk.scores.all) |s| {
+            if (std.mem.eql(u8, s.name, name)) return s.data;
+        },
+        's' => return try dk.templatestore.read(arena, io, system_dir, name),
+        'm' => return try dk.templatestore.read(arena, io, own_dir, name),
+        else => {},
+    }
+    return null;
+}
+
+/// `/templates`: all the templates, with a box to search them; the chosen ones are added to a project, and a person
+/// keeps their own here. Only the owner, or an account that manages the server, changes the ones for everyone.
+fn templatesPage(arena: Allocator, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+    const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to use the templates.");
+    const data_dir = services.data_dir orelse return htmlError(arena, .not_found, "Not found", "This server keeps no templates.");
+    const system_dir = try std.fmt.allocPrint(arena, "{s}/templates/system", .{data_dir});
+    // An account's name has only letters, digits and a few signs, so it is safe as a folder; the owner's is one no account can have.
+    const own_dir = try std.fmt.allocPrint(arena, "{s}/templates/users/{s}", .{ data_dir, if (services.user) |u| u.name else "_owner" });
+    const can_system = if (services.user) |u| u.manages() else services.is_owner;
+    const now = std.Io.Clock.real.now(store.io).toSeconds();
+    var notice: ?[]const u8 = null;
+    var id = params.get("id") orelse "";
+    var search = params.get("q") orelse "";
+
+    if (method == .POST) {
+        if (multipart.boundaryOf(caller.content_type orelse "")) |boundary| {
+            const parts = try multipart.parts(arena, caller.body, boundary) orelse return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+            id = multipart.field(parts, "id") orelse "";
+            const everyone = std.mem.eql(u8, multipart.field(parts, "scope") orelse "", "system");
+            if (everyone and !can_system) return htmlError(arena, .forbidden, "Not added", "Only an administrator adds templates for everyone.");
+            for (parts) |part| {
+                if (!std.mem.eql(u8, part.name, "file")) continue;
+                const name = part.filename orelse continue;
+                notice = if (dk.templatestore.add(arena, store.io, if (everyone) system_dir else own_dir, name, part.data)) |_| "The template is added." else |e| switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.BadName => "That file name cannot be used.",
+                    error.Unsupported => "That kind of file cannot be a template.",
+                    error.TooLarge => "A template may be 20 MB at most.",
+                    error.TooMany => "There is room for no more templates.",
+                    error.Io => "The template could not be saved.",
+                };
+            }
+        } else {
+            const target = try std.fmt.allocPrint(arena, "/?{s}", .{std.mem.trimEnd(u8, caller.body, "\r\n")});
+            const form = (query.parseTarget(arena, target) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.")).params;
+            id = form.get("id") orelse "";
+            if (form.get("remove")) |key| {
+                if (std.mem.startsWith(u8, key, "m:")) try dk.templatestore.remove(arena, store.io, own_dir, key[2..]);
+                if (std.mem.startsWith(u8, key, "s:")) {
+                    if (!can_system) return htmlError(arena, .forbidden, "Not removed", "Only an administrator removes templates for everyone.");
+                    try dk.templatestore.remove(arena, store.io, system_dir, key[2..]);
+                }
+                notice = "The template is removed.";
+            } else {
+                const project = try store.load(arena, id) orelse return htmlError(arena, .bad_request, "Choose a project", "Choose which project to add them to.");
+                var added: u32 = 0;
+                for (try templateList(arena, store.io, system_dir, own_dir)) |t| {
+                    if (form.get(try std.fmt.allocPrint(arena, "t-{s}", .{t.key})) == null) continue;
+                    const bytes = try templateBytes(arena, store.io, system_dir, own_dir, t.key, project) orelse continue;
+                    _ = store.addFile(arena, id, t.file, bytes, projectSpace(services), now) catch |e| return switch (e) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        error.TooMany => htmlError(arena, .payload_too_large, "Not added", "Your project files would take more space than your account allows."),
+                        else => htmlError(arena, .service_unavailable, "Not added", "A template could not be added."),
+                    };
+                    added += 1;
+                }
+                if (added > 0) return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{id}));
+                notice = "Tick the templates to add first.";
+            }
+        }
+        search = "";
+    } else if (params.get("get")) |key| {
+        const project = try store.load(arena, id);
+        for (try templateList(arena, store.io, system_dir, own_dir)) |t| {
+            if (!std.mem.eql(u8, t.key, key)) continue;
+            const bytes = try templateBytes(arena, store.io, system_dir, own_dir, key, project) orelse break;
+            const kind = dk.projects.fileKind(t.file) orelse break;
+            return .{ .status = .ok, .content_type = kind.contentType(), .body = bytes, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"{s}\"", .{t.file}) }, .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
+        }
+        return htmlError(arena, .not_found, "Not found", "No such template.");
+    }
+
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    projectspage.writeTemplates(&aw.writer, try store.list(arena), id, try templateList(arena, store.io, system_dir, own_dir), search, can_system, notice) catch return error.OutOfMemory;
+    return htmlResponse(arena, .ok, aw.written());
+}
+
 fn projectSpace(services: Services) u64 {
     return if (services.user) |u| @as(u64, u.max_mb) * 1024 * 1024 else 2 * 1024 * 1024 * 1024;
 }
@@ -4584,7 +4695,7 @@ fn projectSpace(services: Services) u64 {
 fn fileWords(arena: Allocator, kind: dk.projects.FileKind, data: []const u8) error{OutOfMemory}![]const u8 {
     const words: []const u8 = switch (kind) {
         .svg => try dk.svgtext.extract(arena, data),
-        .md, .txt => data,
+        .md, .txt, .gabc => data,
         else => "",
     };
     // What is read for references, searched and shown: a longer file is read this far.
@@ -4602,8 +4713,8 @@ fn projectWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: 
         .ods => .ods,
         .pptx => .pptx,
         .odp => .odp,
-        .svg, .md, .txt => return fileWords(arena, kind, try store.readFile(arena, id, n) orelse return ""),
-        .png, .jpg, .pdf, .xcf, .kra, .blend, .fcstd => return "",
+        .svg, .md, .txt, .gabc => return fileWords(arena, kind, try store.readFile(arena, id, n) orelse return ""),
+        .png, .jpg, .pdf, .xcf, .kra, .blend, .fcstd, .musicxml, .mscz => return "",
     };
     // An office file is unpacked from where it is kept.
     var file = std.Io.Dir.cwd().openFile(store.io, try store.filePath(arena, id, n), .{}) catch return "";
@@ -8360,6 +8471,43 @@ test "the library panel answers only its own token, shows the project's sources 
     const gone = try dk.drafts.makeToken(a, &library, .{ .user = "nobody", .project = &id, .file = 1, .expires = later });
     try testing.expectEqual(http.Status.not_found, handleSigned(a, fake.searcher(), services, .GET, try at.path(a, gone, "find?q="), null, .{}).status);
     try testing.expectEqual(http.Status.method_not_allowed, handleSigned(a, fake.searcher(), services, .POST, try at.path(a, token, "find"), null, .{}).status);
+}
+
+test "the templates page adds the ticked ones to a project, and only the owner changes those for everyone" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var store: dk.projects.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, "{s}/projects", .{dir}) };
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var owner = try dk.owner.OwnerLogin.init(testing.allocator, testing.io, tmp.dir, 30);
+    defer owner.deinit();
+    try owner.setPassword("correct horse battery");
+    const services: Services = .{ .projects = &store, .owner = &owner, .data_dir = dir };
+    const id = try store.create(a, "Feast", 1);
+    const set = headerValue(handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = "credential=correct+horse+battery" }), "set-cookie").?;
+    const cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .GET, "/templates", null, .{}).status);
+    const page = handleSigned(a, fake.searcher(), services, .GET, "/templates?q=vespers", null, .{ .cookie = cookie }).body;
+    try testing.expect(std.mem.indexOf(u8, page, "Great Vespers") != null);
+    try testing.expect(std.mem.indexOf(u8, page, "Michigan pleading") == null);
+
+    const body = try std.fmt.allocPrint(a, "id={s}&t-k%3Aevensong=1&t-b%3Ahymn.gabc=1", .{&id});
+    const added = handleSigned(a, fake.searcher(), services, .POST, "/templates", null, .{ .cookie = cookie, .body = body });
+    try testing.expectEqual(http.Status.see_other, added.status);
+    const project = (try store.load(a, &id)).?;
+    try testing.expectEqual(@as(usize, 2), project.files.len);
+    try testing.expectEqualStrings("evensong.docx", project.files[0].name);
+    try testing.expectEqualStrings("hymn.gabc", project.files[1].name);
+
+    const form = "--b\r\nContent-Disposition: form-data; name=\"scope\"\r\n\r\nsystem\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ours.md\"\r\n\r\nwords\r\n--b--\r\n";
+    const up = handleSigned(a, fake.searcher(), services, .POST, "/templates", null, .{ .cookie = cookie, .body = form, .content_type = "multipart/form-data; boundary=b" });
+    try testing.expect(std.mem.indexOf(u8, up.body, "Added for everyone") != null);
+    const gone = handleSigned(a, fake.searcher(), services, .POST, "/templates", null, .{ .cookie = cookie, .body = "remove=s%3Aours.md" });
+    try testing.expect(std.mem.indexOf(u8, gone.body, "Added for everyone") == null);
 }
 
 test "a draft is written back only by a signed document server, from its own address, and what was there is kept" {

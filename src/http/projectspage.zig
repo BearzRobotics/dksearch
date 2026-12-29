@@ -57,7 +57,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
     }
     try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
     try esc(w, id);
-    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.pptx,.odp,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".gabc,.musicxml,.mscz,.svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.pptx,.odp,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
 }
 
 pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
@@ -463,14 +463,7 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
     try writeGroupChoice(w, p, "parent", 0);
     try w.writeAll("</label><button type=\"submit\" class=\"btn\">Add group</button></div></form></details>");
 
-    try w.writeAll("<h3>Write</h3><p class=\"muted small\">Start one in the project, to write here:</p><div class=\"row\">");
-    for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides, .sources }) |kind| {
-        try formStart(w, id, "new-draft");
-        try w.print("<input type=\"hidden\" name=\"kind\" value=\"{t}\"><button type=\"submit\" class=\"btn small\">{s}</button></form>", .{ kind, kind.title() });
-    }
-    try w.writeAll("</div><p class=\"muted small\">Or download one:");
-    for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a> \u{b7}", .{ id, kind, kind.title() });
-    try w.print(" <a href=\"/projects/template?id={s}&amp;kind=sources\">The sources as a spreadsheet</a></p>", .{id});
+    try w.print("<h3>Write</h3><p class=\"row\"><a class=\"btn\" href=\"/templates?id={s}\">Add from templates</a> <span class=\"muted small\">Documents, presentations, service booklets and music.</span></p>", .{id});
     try writeFiles(w, id, p);
     try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
     try w.writeAll("<details><summary class=\"muted small\">Rename or delete this project</summary>");
@@ -481,6 +474,76 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
     try formStart(w, id, "delete");
     try w.writeAll("<label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete the project and everything saved in it</label><button type=\"submit\" class=\"btn danger small\">Delete</button></form></details>");
     try end(w);
+}
+
+pub const Template = struct { key: []const u8, title: []const u8, group: []const u8, file: []const u8, added: enum { no, mine, system } = .no };
+
+/// Every template, grouped, with a box to search them, to tick and add to a project.
+pub fn writeTemplates(w: *Writer, projects: []const Listed, chosen: []const u8, templates: []const Template, search: []const u8, can_system: bool, notice: ?[]const u8) Writer.Error!void {
+    try begin(w, "Templates");
+    try w.writeAll("<p><a href=\"/projects\">&larr; Projects</a></p><h2 class=\"doctitle\">Templates</h2>\n");
+    if (notice) |n| {
+        try w.writeAll("<p class=\"notice\">");
+        try esc(w, n);
+        try w.writeAll("</p>");
+    }
+    try w.writeAll("<form action=\"/templates\" method=\"get\" role=\"search\"><input type=\"hidden\" name=\"id\" value=\"");
+    try esc(w, chosen);
+    try w.writeAll("\"><div class=\"row\"><input type=\"search\" name=\"q\" maxlength=\"100\" data-filter aria-label=\"Search the templates\" placeholder=\"Search the templates\" value=\"");
+    try esc(w, search);
+    try w.writeAll("\"> <button type=\"submit\" class=\"btn secondary\">Search</button></div></form>\n");
+    try w.writeAll("<form action=\"/templates\" method=\"post\"><div class=\"row\"><label class=\"inline\">Add to <select name=\"id\">");
+    for (projects) |p| {
+        try w.print("<option value=\"{s}\"{s}>", .{ &p.id, if (std.mem.eql(u8, &p.id, chosen)) " selected" else "" });
+        try esc(w, p.title);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("</select></label> <button type=\"submit\" class=\"btn\">Add the ticked ones</button></div>");
+    if (projects.len == 0) try w.writeAll("<p class=\"muted small\">There is no project yet: <a href=\"/projects\">start one</a> first. Templates can still be downloaded.</p>");
+    var group: []const u8 = "";
+    for (templates) |t| {
+        // Every word of the search is in the title or the group.
+        var words = std.mem.tokenizeScalar(u8, search, ' ');
+        const found = while (words.next()) |word| {
+            if (std.ascii.findIgnoreCase(t.title, word) == null and std.ascii.findIgnoreCase(t.group, word) == null) break false;
+        } else true;
+        if (!found) continue;
+        if (!std.mem.eql(u8, group, t.group)) {
+            if (group.len > 0) try w.writeAll("</ul></section>");
+            group = t.group;
+            try w.print("<section><h3>{s}</h3><ul class=\"cards templates\">", .{group});
+        }
+        try w.writeAll("<li data-name=\"");
+        try esc(w, t.title);
+        try w.writeByte(' ');
+        try esc(w, t.group);
+        try w.writeAll("\"><label><input type=\"checkbox\" name=\"t-");
+        try esc(w, t.key);
+        try w.writeAll("\" value=\"1\"> ");
+        try esc(w, t.title);
+        try w.writeAll("</label> <a class=\"muted small\" href=\"/templates?id=");
+        try esc(w, chosen);
+        try w.writeAll("&amp;get=");
+        try writeQueryValue(w, t.key);
+        try w.writeAll("\">Download</a>");
+        if (t.added == .mine or (t.added == .system and can_system)) {
+            try w.writeAll(" <button type=\"submit\" class=\"btn danger small\" name=\"remove\" value=\"");
+            try esc(w, t.key);
+            try w.writeAll("\">Remove</button>");
+        }
+        try w.writeAll("</li>");
+    }
+    if (group.len > 0) try w.writeAll("</ul></section>") else try w.writeAll("<p class=\"muted\">No template matches.</p>");
+    try w.writeAll("</form>\n<details><summary>Add a template of your own</summary><form action=\"/templates\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
+    try esc(w, chosen);
+    try w.writeAll("\"><div class=\"row\"><input type=\"file\" name=\"file\" required aria-label=\"Template file\">");
+    if (can_system) try w.writeAll("<label class=\"inline\">For <select name=\"scope\"><option value=\"mine\">me</option><option value=\"system\">everyone</option></select></label>");
+    try w.writeAll("<button type=\"submit\" class=\"btn\">Add</button></div><p class=\"muted small\">Word, spreadsheet, presentation, chant (.gabc), MuseScore (.mscz, .musicxml) or any other file a project takes, up to 20 MB.</p></form></details>\n");
+    try end(w);
+}
+
+fn writeQueryValue(w: *Writer, s: []const u8) Writer.Error!void {
+    for (s) |c| if (std.ascii.isAlphanumeric(c) or c == '.' or c == '-' or c == '_') try w.writeByte(c) else try w.print("%{X:0>2}", .{c});
 }
 
 /// What the save form starts with.

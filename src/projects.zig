@@ -170,6 +170,10 @@ pub const FileKind = enum {
     /// Presentations.
     pptx,
     odp,
+    /// Music: Gregorian chant for Gregorio, and scores for MuseScore.
+    gabc,
+    musicxml,
+    mscz,
 
     pub fn contentType(self: FileKind) []const u8 {
         return switch (self) {
@@ -177,7 +181,9 @@ pub const FileKind = enum {
             .png => "image/png",
             .jpg => "image/jpeg",
             .pdf => "application/pdf",
-            .md, .txt => "text/plain; charset=utf-8",
+            .md, .txt, .gabc => "text/plain; charset=utf-8",
+            .musicxml => "application/vnd.recordare.musicxml+xml",
+            .mscz => "application/octet-stream",
             .xcf, .kra, .blend, .fcstd => "application/octet-stream",
             .docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             .odt => "application/vnd.oasis.opendocument.text",
@@ -207,16 +213,18 @@ pub fn fileKind(name: []const u8) ?FileKind {
 }
 
 /// Whether `data` is what its name says it is.
-fn fits(kind: FileKind, data: []const u8) bool {
+pub fn fits(kind: FileKind, data: []const u8) bool {
     return switch (kind) {
         .png => std.mem.startsWith(u8, data, "\x89PNG"),
         .jpg => std.mem.startsWith(u8, data, "\xff\xd8\xff"),
         .pdf => std.mem.startsWith(u8, data, "%PDF-"),
         .svg => std.mem.indexOf(u8, data[0..@min(data.len, 64 * 1024)], "<svg") != null and std.unicode.utf8ValidateSlice(data),
         .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
+        .gabc => std.unicode.utf8ValidateSlice(data) and std.mem.indexOf(u8, data, "%%") != null,
+        .musicxml => std.unicode.utf8ValidateSlice(data) and std.mem.indexOf(u8, data[0..@min(data.len, 64 * 1024)], "<score-") != null,
         .xcf => std.mem.startsWith(u8, data, "gimp xcf"),
         // All zip files.
-        .kra, .fcstd, .docx, .odt, .xlsx, .ods, .pptx, .odp => std.mem.startsWith(u8, data, "PK\x03\x04"),
+        .mscz, .kra, .fcstd, .docx, .odt, .xlsx, .ods, .pptx, .odp => std.mem.startsWith(u8, data, "PK\x03\x04"),
         // Plain, or compressed with zstd or gzip as Blender saves it.
         .blend => std.mem.startsWith(u8, data, "BLENDER") or std.mem.startsWith(u8, data, "\x28\xb5\x2f\xfd") or std.mem.startsWith(u8, data, "\x1f\x8b"),
     };
