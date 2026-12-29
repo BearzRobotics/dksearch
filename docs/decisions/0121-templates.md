@@ -11,3 +11,5 @@ rules on this date.
 ## Consequences
 
 A court's local forms are not covered. The wording and look are a first proposal for the owner to correct.
+
+Added 2026-12-28: a spreadsheet of a project's sources (`.xlsx`), written the same way. Its cells are text, never formulas.

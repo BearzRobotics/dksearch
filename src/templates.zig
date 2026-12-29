@@ -1,5 +1,6 @@
-//! Starting documents (docs/decisions/0121), as Word files dksearch writes itself: a Michigan pleading, an essay and
-//! a book. What a person must fill in stands in square brackets. A project gives the title and the list of sources.
+//! Starting documents (docs/decisions/0121), as office files dksearch writes itself: a Michigan pleading, an essay and
+//! a book for word processing, and a spreadsheet of a project's sources. What a person must fill in stands in square
+//! brackets. A project gives the title and the list of sources.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -10,12 +11,23 @@ pub const Kind = enum {
     pleading,
     essay,
     book,
+    /// A spreadsheet, one row a source.
+    sources,
+
+    pub fn extension(self: Kind) []const u8 {
+        return if (self == .sources) "xlsx" else "docx";
+    }
+
+    pub fn contentType(self: Kind) []const u8 {
+        return if (self == .sources) "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    }
 
     pub fn title(self: Kind) []const u8 {
         return switch (self) {
             .pleading => "Michigan pleading",
             .essay => "Essay",
             .book => "Book",
+            .sources => "Sources spreadsheet",
         };
     }
 };
@@ -59,6 +71,7 @@ fn styles(arena: Allocator, kind: Kind) Allocator.Error![]const u8 {
     const body_paragraph = switch (kind) {
         .pleading, .essay => double ++ "<w:ind w:firstLine=\"720\"/>",
         .book => "<w:spacing w:line=\"264\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"360\"/><w:jc w:val=\"both\"/>",
+        .sources => unreachable, // a spreadsheet
     };
     try style(arena, &out, font, "Normal", "Normal", "", "");
     try style(arena, &out, font, "Body", "Body Text", body_paragraph, "");
@@ -118,11 +131,93 @@ fn pleading(d: *Doc, name: []const u8) Allocator.Error!void {
     try d.p("Normal", "                                                           [Name, bar number]");
 }
 
-/// The document as the bytes of a `.docx`.
+/// A cell's words as XML. They are written as text, never as a formula, whatever they begin with.
+fn cell(arena: Allocator, out: *std.ArrayList(u8), words: []const u8, look: u8) Allocator.Error!void {
+    // A cell holds 32,767 characters at most.
+    var end = @min(words.len, 32_000);
+    while (end > 0 and end < words.len and (words[end] & 0xC0) == 0x80) end -= 1;
+    try out.print(arena, "<c t=\"inlineStr\" s=\"{d}\"><is><t xml:space=\"preserve\">", .{look});
+    for (words[0..end]) |c| switch (c) {
+        '&' => try out.appendSlice(arena, "&amp;"),
+        '<' => try out.appendSlice(arena, "&lt;"),
+        '>' => try out.appendSlice(arena, "&gt;"),
+        '\t', '\n' => try out.append(arena, c),
+        0...8, 11...0x1f => {},
+        else => try out.append(arena, c),
+    };
+    try out.appendSlice(arena, "</t></is></c>");
+}
+
+/// The group `id` with those it is inside, outermost first.
+fn groupName(arena: Allocator, p: projects.Project, id: u32) Allocator.Error![]const u8 {
+    var name: []const u8 = "";
+    var at = id;
+    var steps: usize = 0;
+    while (steps <= p.groups.len) : (steps += 1) {
+        const g = p.group(at) orelse break;
+        name = if (name.len == 0) g.name else try std.fmt.allocPrint(arena, "{s} / {s}", .{ g.name, name });
+        at = g.parent;
+    }
+    return name;
+}
+
+/// What the source `id` relies on, or is otherwise tied to, a line each.
+fn relationsOf(arena: Allocator, p: projects.Project, id: u32) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (p.relations) |r| {
+        if (r.from != id) continue;
+        const to = p.source(r.to) orelse continue;
+        if (out.items.len > 0) try out.append(arena, '\n');
+        try out.print(arena, "{s} {s}", .{ r.label, if (to.cite.len > 0) to.cite else to.title });
+    }
+    return out.items;
+}
+
+const columns = [_]struct { name: []const u8, width: u8 }{
+    .{ .name = "Citation", .width = 28 },
+    .{ .name = "Title", .width = 34 },
+    .{ .name = "Group", .width = 16 },
+    .{ .name = "What it holds", .width = 60 },
+    .{ .name = "Note", .width = 40 },
+    .{ .name = "Relations", .width = 30 },
+    .{ .name = "From", .width = 14 },
+    .{ .name = "Where it opens", .width = 30 },
+};
+
+/// A project's sources as the bytes of an `.xlsx`: a heading row that stays in view, and a row a source.
+fn spreadsheet(arena: Allocator, project: ?projects.Project) Allocator.Error![]const u8 {
+    var sheet: std.ArrayList(u8) = .empty;
+    try sheet.appendSlice(arena, "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><cols>");
+    for (columns, 1..) |c, i| try sheet.print(arena, "<col min=\"{d}\" max=\"{d}\" width=\"{d}\" customWidth=\"1\"/>", .{ i, i, c.width });
+    try sheet.appendSlice(arena, "</cols><sheetData><row>");
+    for (columns) |c| try cell(arena, &sheet, c.name, 1);
+    try sheet.appendSlice(arena, "</row>");
+    var rows: usize = 1;
+    if (project) |p| for (p.sources) |s| {
+        rows += 1;
+        try sheet.appendSlice(arena, "<row>");
+        for ([columns.len][]const u8{ s.cite, s.title, try groupName(arena, p, s.group), s.passage, s.note, try relationsOf(arena, p, s.id), s.from, s.href }) |words| try cell(arena, &sheet, words, 0);
+        try sheet.appendSlice(arena, "</row>");
+    };
+    try sheet.print(arena, "</sheetData><autoFilter ref=\"A1:H{d}\"/><pageMargins left=\"0.5\" right=\"0.5\" top=\"0.5\" bottom=\"0.5\" header=\"0.3\" footer=\"0.3\"/><pageSetup orientation=\"landscape\" fitToHeight=\"0\"/></worksheet>", .{rows});
+    return ziparchive.storedZip(arena, &.{
+        .{ "[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>" },
+        .{ "_rels/.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>" },
+        .{ "xl/workbook.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sources\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>" },
+        .{ "xl/_rels/workbook.xml.rels", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>" },
+        // Two looks: words wrapped from the top of the cell, and the same in bold for the heading.
+        .{ "xl/styles.xml", "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border/></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"2\"><xf applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf><xf fontId=\"1\" applyFont=\"1\" applyAlignment=\"1\"><alignment vertical=\"top\" wrapText=\"1\"/></xf></cellXfs></styleSheet>" },
+        .{ "xl/worksheets/sheet1.xml", sheet.items },
+    });
+}
+
+/// The document as the bytes of a `.docx`, or of an `.xlsx` for the spreadsheet.
 pub fn make(arena: Allocator, kind: Kind, project: ?projects.Project) Allocator.Error![]const u8 {
+    if (kind == .sources) return spreadsheet(arena, project);
     var d: Doc = .{ .arena = arena };
     const name = if (project) |p| p.title else "";
     switch (kind) {
+        .sources => unreachable,
         .pleading => try pleading(&d, ""),
         .essay => {
             try d.p("Title", if (name.len > 0) name else "[Title]");
@@ -187,4 +282,19 @@ test "each template is a Word file, filled from the project" {
         try std.testing.expect(std.mem.indexOf(u8, file, "<rights>") == null);
     }
     try std.testing.expect(std.mem.indexOf(u8, try make(a, .pleading, null), "STATE OF MICHIGAN") != null);
+}
+
+test "the spreadsheet has a row a source, and its words are only words" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p: projects.Project = .{
+        .title = "t",
+        .groups = &.{ .{ .id = 1, .name = "Roads", .parent = 0 }, .{ .id = 2, .name = "Early", .parent = 1 } },
+        .sources = &.{ .{ .id = 3, .group = 2, .title = "Ash v. Elm", .cite = "1 U.S. 1", .note = "=1+1 <b>" }, .{ .id = 4, .title = "Oak", .cite = "2 U.S. 2" } },
+        .relations = &.{.{ .from = 3, .to = 4, .label = "relies on" }},
+    };
+    const file = try make(a, .sources, p);
+    for ([_][]const u8{ ">Roads / Early<", ">=1+1 &lt;b&gt;<", ">relies on 2 U.S. 2<", "<autoFilter ref=\"A1:H3\"/>" }) |part| try std.testing.expect(std.mem.indexOf(u8, file, part) != null);
+    try std.testing.expect(std.mem.indexOf(u8, file, "<f>") == null);
 }

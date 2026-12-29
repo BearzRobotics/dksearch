@@ -57,7 +57,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
     }
     try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
     try esc(w, id);
-    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
 }
 
 pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
@@ -452,7 +452,8 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
     try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
     try w.writeAll("<p>Start writing (Word files):");
     for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
-    try w.writeAll("</p><p class=\"muted small\">Or keep one in the project, to write here:</p><p>");
+    try w.print("</p><p><a href=\"/projects/template?id={s}&amp;kind=sources\">The sources as a spreadsheet</a></p>", .{id});
+    try w.writeAll("<p class=\"muted small\">Or keep a Word file in the project, to write here:</p><p>");
     for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| {
         try formStart(w, id, "new-draft");
         try w.print("<input type=\"hidden\" name=\"kind\" value=\"{t}\"><button type=\"submit\" class=\"btn small\">{s}</button></form> ", .{ kind, kind.title() });

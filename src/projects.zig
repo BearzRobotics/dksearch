@@ -164,6 +164,9 @@ pub const FileKind = enum {
     /// Word processing: a docx can be written in the document server.
     docx,
     odt,
+    /// Spreadsheets: kept and read, not edited here.
+    xlsx,
+    ods,
 
     pub fn contentType(self: FileKind) []const u8 {
         return switch (self) {
@@ -175,6 +178,8 @@ pub const FileKind = enum {
             .xcf, .kra, .blend, .fcstd => "application/octet-stream",
             .docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             .odt => "application/vnd.oasis.opendocument.text",
+            .xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            .ods => "application/vnd.oasis.opendocument.spreadsheet",
         };
     }
 
@@ -201,7 +206,7 @@ fn fits(kind: FileKind, data: []const u8) bool {
         .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
         .xcf => std.mem.startsWith(u8, data, "gimp xcf"),
         // All zip files.
-        .kra, .fcstd, .docx, .odt => std.mem.startsWith(u8, data, "PK\x03\x04"),
+        .kra, .fcstd, .docx, .odt, .xlsx, .ods => std.mem.startsWith(u8, data, "PK\x03\x04"),
         // Plain, or compressed with zstd or gzip as Blender saves it.
         .blend => std.mem.startsWith(u8, data, "BLENDER") or std.mem.startsWith(u8, data, "\x28\xb5\x2f\xfd") or std.mem.startsWith(u8, data, "\x1f\x8b"),
     };

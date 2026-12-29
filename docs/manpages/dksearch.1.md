@@ -1208,9 +1208,15 @@ A project offers Word files to start writing from: a Michigan pleading (the capt
 bibliography of the project's sources, and a 6 by 9 inch book with chapter headings. What you must fill in is in
 square brackets.
 
+**The sources as a spreadsheet** (`.xlsx`) lists them a row each: citation, title, group, what it holds (the passage
+kept), your note, what it relies on, the library it came from and where it opens. The heading row stays in view and
+can be filtered. It is a copy made when you download it: changes in the spreadsheet do not come back into the project,
+though you can add the file to the project to keep it there. A page of this server is written as its path (`/doc/…`),
+which a spreadsheet cannot open by itself.
+
 # WRITING A DRAFT
 
-With an OnlyOffice document server that has a JWT secret (see SETTING UP A DOCUMENT SERVER), a Word file in a project can be written in the browser. On the project page, the buttons under **Start writing** keep a template in the project; any `.docx` added to it will do as well. The file's page then has **Write in the document server**. Collabora cannot be used for this yet, and without a secret nothing is offered.
+With an OnlyOffice document server that has a JWT secret (see SETTING UP A DOCUMENT SERVER), a Word file in a project can be written in the browser. On the project page, the buttons under **Start writing** keep a Word template in the project; any `.docx` added to it will do as well. The file's page then has **Write in the document server**. Collabora cannot be used for this yet, and without a secret nothing is offered.
 
 The document server sends the file back to `/draft-server` on the public address, which it must be able to reach (`public_url`). dksearch takes a save only when it carries a token made for that file, which works for a day, and the document server's signature; the saved file is fetched only from the configured document server, whatever address the message names. Pressing Ctrl+S saves at once. Otherwise the save arrives when the last editor has closed the page, about a minute later.
 

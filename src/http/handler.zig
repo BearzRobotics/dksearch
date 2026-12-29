@@ -4254,9 +4254,8 @@ fn projectPassages(arena: Allocator, searcher: dk.search.Searcher, services: Ser
     for (project.files) |f| {
         if (files == 2) break;
         const kind = dk.projects.fileKind(f.name) orelse continue;
-        if (kind != .svg and kind != .md and kind != .txt) continue;
-        const data = try store.readFile(arena, id, f.id) orelse continue;
-        const said = if (kind == .docx) try draftWords(arena, store, id, f.id) else try fileWords(arena, kind, data);
+        const said = try projectWords(arena, store, id, f.id, kind);
+        if (said.len == 0) continue;
         if (dk.projects.matching(said, words) == 0 and dk.projects.matching(f.name, words) == 0) continue;
         files += 1;
         try out.append(arena, .{ .title = f.name, .source = from, .origin = "mine", .view_url = try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, f.id }), .text = try dk.attachments.excerpt(arena, said, question) });
@@ -4280,9 +4279,8 @@ fn findInProject(arena: Allocator, store: *dk.projects.Store, id: []const u8, pr
     }
     for (project.files) |f| {
         const kind = dk.projects.fileKind(f.name) orelse continue;
-        if (kind != .svg and kind != .md and kind != .txt) continue;
-        const data = try store.readFile(arena, id, f.id) orelse continue;
-        const said = if (kind == .docx) try draftWords(arena, store, id, f.id) else try fileWords(arena, kind, data);
+        const said = try projectWords(arena, store, id, f.id, kind);
+        if (said.len == 0) continue;
         if (dk.projects.matching(said, words.items) != words.items.len) continue;
         try out.append(arena, .{ .name = f.name, .href = try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, f.id }), .snippet = around(said, words.items[0]) });
     }
@@ -4579,13 +4577,22 @@ fn fileWords(arena: Allocator, kind: dk.projects.FileKind, data: []const u8) err
     return words[0..end];
 }
 
-/// The words of a word-processing file of a project, read from where it is kept.
-fn draftWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: u32) error{OutOfMemory}![]const u8 {
+/// The words of a project's file of any kind that has words; "" of the others.
+fn projectWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: u32, kind: dk.projects.FileKind) error{OutOfMemory}![]const u8 {
+    const office: dk.officetext.Kind = switch (kind) {
+        .docx => .docx,
+        .odt => .odt,
+        .xlsx => .xlsx,
+        .ods => .ods,
+        .svg, .md, .txt => return fileWords(arena, kind, try store.readFile(arena, id, n) orelse return ""),
+        .png, .jpg, .pdf, .xcf, .kra, .blend, .fcstd => return "",
+    };
+    // An office file is unpacked from where it is kept.
     var file = std.Io.Dir.cwd().openFile(store.io, try store.filePath(arena, id, n), .{}) catch return "";
     defer file.close(store.io);
     var archive: dk.ziparchive.Archive = undefined;
     archive.open(arena, store.io, file) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
-    const got = dk.officetext.extract(arena, &archive, .docx, 512 * 1024) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
+    const got = dk.officetext.extract(arena, &archive, office, 512 * 1024) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
     return got.text;
 }
 
@@ -4852,7 +4859,7 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
     }
     const data = try store.readFile(arena, id, n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
     if (params.get("view") != null) {
-        const words = if (kind == .docx) try draftWords(arena, store, id, file.id) else try fileWords(arena, kind, data);
+        const words = try projectWords(arena, store, id, file.id, kind);
         var aw: std.Io.Writer.Allocating = .init(arena);
         const douay = std.mem.eql(u8, params.get("num") orelse "", "douay");
         var cites = try citationsIn(arena, words);
@@ -5045,7 +5052,7 @@ fn projectTemplate(arena: Allocator, services: Services, params: query.Params) e
     const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to use the templates.");
     const kind = std.meta.stringToEnum(dk.templates.Kind, params.get("kind") orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "No such template.");
     const project = try store.load(arena, params.get("id") orelse "");
-    return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = try dk.templates.make(arena, kind, project), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"{t}.docx\"", .{kind}) }, no_store }) };
+    return .{ .status = .ok, .content_type = kind.contentType(), .body = try dk.templates.make(arena, kind, project), .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"{t}.{s}\"", .{ kind, kind.extension() }) }, no_store }) };
 }
 
 /// A Dia chart added to a project: each box a source, cited by the first of its lines that holds a reference.
@@ -5107,6 +5114,8 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
     if (std.mem.eql(u8, action, "new-draft")) {
         const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
         const kind = std.meta.stringToEnum(dk.templates.Kind, form.get("kind") orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "No such template.");
+        // Only word processing can be written here.
+        if (kind == .sources) return htmlError(arena, .bad_request, "Bad request", "The spreadsheet can only be downloaded.");
         const n = store.addFile(arena, id, try std.fmt.allocPrint(arena, "{t}.docx", .{kind}), try dk.templates.make(arena, kind, project), projectSpace(services), now) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return htmlError(arena, .bad_request, "No draft", "The draft could not be saved: there may be no room for it."),
@@ -8161,6 +8170,36 @@ fn fakeDraftFetch(arena: Allocator, io: std.Io, url: []const u8) error{OutOfMemo
     _ = io;
     if (!std.mem.startsWith(u8, url, "http://127.0.0.1:8090/cache/")) return null;
     return try std.fmt.allocPrint(arena, "PK\x03\x04{s}", .{url[url.len - 3 ..]});
+}
+
+test "project search reads office files, and the sources download as a spreadsheet" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store: dk.projects.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/projects", .{tmp.sub_path}) };
+    const id = try store.create(a, "Lanterns", 1);
+    try store.change(a, &id, .{ .add_source = .{ .id = 0, .title = "Ash v. Elm", .cite = "1 U.S. 1" } }, 2);
+    const project = (try store.load(a, &id)).?;
+    const essay = try store.addFile(a, &id, "essay.docx", try dk.templates.make(a, .essay, project), 1 << 20, 3);
+    const sheet = try store.addFile(a, &id, "sources.xlsx", try dk.templates.make(a, .sources, project), 1 << 20, 4);
+    try testing.expect(std.mem.indexOf(u8, try projectWords(a, &store, &id, essay, .docx), "The strongest objection") != null);
+    try testing.expect(std.mem.indexOf(u8, try projectWords(a, &store, &id, sheet, .xlsx), "What it holds") != null);
+    const found = try findInProject(a, &store, &id, (try store.load(a, &id)).?, "strongest objection");
+    try testing.expectEqual(@as(usize, 1), found.len);
+    try testing.expectEqualStrings("essay.docx", found[0].name);
+
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var owner = try dk.owner.OwnerLogin.init(testing.allocator, testing.io, tmp.dir, 30);
+    defer owner.deinit();
+    try owner.setPassword("correct horse battery");
+    const services: Services = .{ .projects = &store, .owner = &owner };
+    const set = headerValue(handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = "credential=correct+horse+battery" }), "set-cookie").?;
+    const cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+    const got = handleSigned(a, fake.searcher(), services, .GET, try std.fmt.allocPrint(a, "/projects/template?id={s}&kind=sources", .{&id}), null, .{ .cookie = cookie });
+    try testing.expectEqualStrings("attachment; filename=\"sources.xlsx\"", headerValue(got, "content-disposition").?);
+    try testing.expect(std.mem.indexOf(u8, got.body, "1 U.S. 1") != null);
 }
 
 test "the library panel answers only its own token, shows the project's sources and changes nothing" {
