@@ -485,7 +485,8 @@ pub const Library = struct {
 
     fn run(self: Library, words: []const u8, arena: Allocator) Allocator.Error![]const search.Hit {
         var q = self.base;
-        q.text = words;
+        // A picture out of a book carries the book's title, and is not what a citation of it means.
+        q.text = try std.fmt.allocPrint(arena, "{s} -tag:image", .{words});
         q.limit = 100;
         q.offset = 0;
         q.after = null;

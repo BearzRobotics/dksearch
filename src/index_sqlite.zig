@@ -19,6 +19,7 @@
 //! them is a later optimization once there are measurements.
 
 const std = @import("std");
+const readable = @import("titles.zig");
 const Allocator = std.mem.Allocator;
 const sqlite = @import("sqlite.zig");
 const c = sqlite.c;
@@ -566,7 +567,7 @@ pub const SqliteIndex = struct {
                 .id = id,
                 .connector = try arena.dupe(u8, st.colText(1) orelse ""),
                 .url = try dupeOpt(arena, st.colText(2)),
-                .title = try dupeOpt(arena, st.colText(3)),
+                .title = try shownTitle(arena, st.colText(3), st.colText(2)),
                 .distance = @intCast(st.colInt(4)),
             });
         }
@@ -965,6 +966,12 @@ pub const SqliteIndex = struct {
         return st.step() catch |e| return searchError(e);
     }
 
+    /// A title as it is shown: see titles.zig.
+    fn shownTitle(arena: Allocator, title: ?[]const u8, url: ?[]const u8) Allocator.Error!?[]const u8 {
+        const stored = title orelse return null;
+        return try readable.tidy(arena, try arena.dupe(u8, stored), url orelse "");
+    }
+
     pub fn infoImpl(ptr: *anyopaque, arena: Allocator, id: doc.Id) search.Error!?search.Hit {
         const self: *SqliteIndex = @ptrCast(@alignCast(ptr));
         const columns = if (self.has_meta)
@@ -993,7 +1000,7 @@ pub const SqliteIndex = struct {
             .id = id,
             .connector = try arena.dupe(u8, st.colText(1) orelse ""),
             .url = try dupeOpt(arena, st.colText(2)),
-            .title = try dupeOpt(arena, st.colText(3)),
+            .title = try shownTitle(arena, st.colText(3), st.colText(2)),
             .snippet = try dupeOpt(arena, st.colText(4)),
             .score = st.colFloat(5),
             .language = try dupeOpt(arena, st.colText(6)),

@@ -2042,7 +2042,7 @@ test "images = true: pictures are found by their folders and names, with size, o
     const fp = dk_image.toHex(try dk_image.dhash(a, png));
     const near = try e.idx.imageSearcher().near(e.arena.allocator(), try dk_image.dhash(a, png), 2, 10);
     try testing.expectEqual(@as(usize, 1), near.hits.len);
-    try testing.expectEqualStrings("Blue_Sky-01", near.hits[0].title.?);
+    try testing.expectEqualStrings("Blue Sky-01", near.hits[0].title.?);
     _ = fp;
     // EXIF text reaches the words (the description of the test photo).
     const exif_hits = try e.hits("Canon");

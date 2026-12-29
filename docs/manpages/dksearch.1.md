@@ -1228,6 +1228,13 @@ The words and citations of a draft are read like those of any project file: proj
 
 The panel's address holds a token that lets its holder search that account's library for a day. It is made with another key than the one saves are signed with, but it is part of the editor page, so the document server's own scripts can see it: use a document server you trust with the library.
 
+# TITLES
+
+A document converted from a file is often titled by the file's name. Such a title is shown readably: `_` as a space
+(or a colon before a space), empty `[]` and a trailing `.pdf` left off. Titles from anywhere else are not changed, and
+nothing stored is. Labels you put in square brackets stay in results; a citation and a new project source leave them
+off. Sources already saved in a project keep their titles.
+
 # QUOTING
 
 `/quote` gives a passage of Scripture by its reference (`Ps 50:9`, `John 3:16-17`) in each Bible installed, or finds

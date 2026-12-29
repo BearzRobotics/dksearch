@@ -4398,7 +4398,7 @@ fn sourceFromCitation(arena: Allocator, searcher: dk.search.Searcher, services: 
         const targets = try citedTargets(arena, searcher, services, q, c);
         if (targets.len > 0) {
             const t = targets[0];
-            source.title = t.hit.title orelse typed;
+            source.title = dk.titles.forCitation(t.hit.title orelse typed);
             source.href = try citedHref(arena, t);
             source.from = t.hit.connector;
             if (t.at) |at| source.passage = dk.projects.excerpt(documentText(arena, services, t.hit.id), at);
@@ -4929,7 +4929,7 @@ fn quoted(arena: Allocator, searcher: dk.search.Searcher, services: Services, pa
         }
         if (items.items.len == 0 and page.notice.len == 0) page.notice = "No verse holds those words together.";
     } else if (page.words.len > 0 and !services.scope.none()) {
-        var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\"", .{page.words}), .limit = 15 };
+        var q: dk.search.Query = .{ .text = try std.fmt.allocPrint(arena, "\"{s}\" -tag:image", .{page.words}), .limit = 15 };
         try limitQuery(arena, &q, services);
         const found = searcher.search(arena, q) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -4948,7 +4948,7 @@ fn quoted(arena: Allocator, searcher: dk.search.Searcher, services: Services, pa
             try items.append(arena, .{
                 .heading = title,
                 .text = quote.text,
-                .cite = try dk.quoting.citation(arena, page.style, .{ .title = title, .author = info.author, .year = year }, quote.page),
+                .cite = try dk.quoting.citation(arena, page.style, .{ .title = dk.titles.forCitation(title), .author = info.author, .year = year }, quote.page),
                 .href = try std.fmt.allocPrint(arena, "/doc/{s}?at={d}", .{ &std.fmt.bytesToHex(hit.id, .lower), quote.at }),
                 .note = if (missing.items.len == 0) "" else try std.fmt.allocPrint(arena, "Not recorded for this copy, so fill it in yourself: {s}. A page given is the page of the file, which may differ from the printed number.", .{try std.mem.join(arena, ", ", missing.items)}),
             });
@@ -5254,7 +5254,7 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
         break :blk .{ .add_source = .{
             .id = 0,
             .group = number(form, "group"),
-            .title = hit.title orelse hit.url orelse "(untitled)",
+            .title = dk.titles.forCitation(hit.title orelse hit.url orelse "(untitled)"),
             .cite = form.get("cite") orelse "",
             .href = if (at > 0) try std.fmt.allocPrint(arena, "/doc/{s}?at={d}", .{ hex, at }) else try std.fmt.allocPrint(arena, "/doc/{s}", .{hex}),
             .from = hit.connector,

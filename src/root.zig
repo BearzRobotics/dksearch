@@ -22,6 +22,7 @@ pub const svgtext = @import("svgtext.zig");
 pub const scripture = @import("scripture.zig");
 pub const quoting = @import("quoting.zig");
 pub const chart = @import("chart.zig");
+pub const titles = @import("titles.zig");
 pub const editing = @import("editing.zig");
 pub const diaimport = @import("diaimport.zig");
 pub const drafts = @import("drafts.zig");
