@@ -2,6 +2,12 @@
 
 dksearch-api - HTTP interface of dksearch: JSON API version 1 and the HTML search page
 
+# SPELLING
+
+    GET /api/v1/spelling?q=teh+lantern
+
+With `search.spelling_file` set (see **dksearch**(1)): `{"words":[{"word":"teh","suggestions":["the"]}]}`, the words of `q` that are not in the list and have a listed word one edit away, at most eight, three suggestions each. Without a list: 404.
+
 # SYNOPSIS
 
     GET /api/v1/search?q=TEXT[&language=L][&content_type=T][&connector=C][&source=S]...[&filter=F]...[&sort=ORDER][&explain=1][&limit=N][&offset=N][&regex=PATTERN[&regex_flags=i][&regex_dialect=perl|ere]]

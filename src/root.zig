@@ -62,6 +62,7 @@ pub const accounts = @import("accounts.zig");
 pub const chats = @import("chats.zig");
 pub const vindex = @import("vindex.zig");
 pub const snippets = @import("snippets.zig");
+pub const spelling = @import("spelling.zig");
 pub const similar = @import("similar.zig");
 pub const domainlist = @import("domainlist.zig");
 pub const safetags = @import("safetags.zig");

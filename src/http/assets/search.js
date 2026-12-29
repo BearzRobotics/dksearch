@@ -400,3 +400,67 @@
       .catch(function () { p.setAttribute("data-failed", "1"); });
   });
 })();
+
+// Spelling suggestions under the search box and the chat's question box, when the server has a word list
+// (search.spelling_file). The tick box turns them off in this browser. Choosing a word puts it in the box.
+"use strict";
+(function () {
+  var area = document.querySelector('form.search [name="q"], form.ask textarea[name="q"]');
+  if (!area || !window.fetch) return;
+  function get(text) {
+    return fetch("/api/v1/spelling?q=" + encodeURIComponent(text), { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { return null; });
+  }
+  get("").then(function (there) {
+    if (!there) return;
+    var on = true;
+    try { on = localStorage.getItem("dk-spelling") !== "off"; } catch (e) {}
+    var bar = document.createElement("div"), label = document.createElement("label"), tick = document.createElement("input"), list = document.createElement("span");
+    bar.className = "spelling muted small";
+    tick.type = "checkbox";
+    tick.checked = on;
+    label.appendChild(tick);
+    label.appendChild(document.createTextNode(" Spelling"));
+    list.setAttribute("aria-live", "polite");
+    bar.appendChild(label);
+    bar.appendChild(list);
+    if (area.form.classList.contains("ask")) area.parentNode.insertAdjacentElement("afterend", bar);
+    else area.form.appendChild(bar);
+    var timer = 0, asked = 0;
+    function show(words) {
+      list.textContent = "";
+      words.forEach(function (w) {
+        var one = document.createElement("span");
+        one.appendChild(document.createTextNode(w.word + " \u2192 "));
+        w.suggestions.forEach(function (s) {
+          var b = document.createElement("button");
+          b.type = "button";
+          // Keep a capital the person typed.
+          var put = w.word[0] !== w.word[0].toLowerCase() ? s[0].toUpperCase() + s.slice(1) : s;
+          b.textContent = put;
+          b.addEventListener("click", function () {
+            var at = area.value.indexOf(w.word);
+            if (at < 0) return;
+            area.value = area.value.slice(0, at) + put + area.value.slice(at + w.word.length);
+            area.dispatchEvent(new Event("input"));
+            area.focus();
+          });
+          one.appendChild(b);
+        });
+        list.appendChild(one);
+      });
+    }
+    function look() {
+      var mine = ++asked;
+      if (!tick.checked || !area.value.trim()) { show([]); return; }
+      get(area.value.slice(0, 1000)).then(function (answer) { if (mine === asked && answer) show(answer.words); });
+    }
+    area.addEventListener("input", function () { clearTimeout(timer); timer = setTimeout(look, 500); });
+    tick.addEventListener("change", function () {
+      try { localStorage.setItem("dk-spelling", tick.checked ? "on" : "off"); } catch (e) {}
+      look();
+    });
+    look();
+  });
+})();

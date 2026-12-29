@@ -18,7 +18,7 @@ fn begin(w: *Writer, title: []const u8) Writer.Error!void {
     try html.writeHead(w, title);
     try w.writeAll("<body>");
     try html.writeTopBar(w, .all);
-    try w.writeAll("<main class=\"docpage settings\">");
+    try w.writeAll("<main class=\"docpage settings projects\">");
 }
 
 fn end(w: *Writer) Writer.Error!void {
@@ -312,20 +312,20 @@ pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, d
 
 pub fn writeList(w: *Writer, projects: []const Listed) Writer.Error!void {
     try begin(w, "Projects");
-    try w.writeAll("<h2 class=\"doctitle\">Projects</h2>\n<p><a href=\"/quote\">Quote a passage</a> · <a href=\"/authorities\">Table of authorities</a> from a draft</p>\n");
+    try w.writeAll("<h2 class=\"doctitle\">Projects</h2>\n<p class=\"row\"><a class=\"btn secondary small\" href=\"/quote\">Quote a passage</a> <a class=\"btn secondary small\" href=\"/authorities\">Table of authorities from a draft</a></p>\n");
+    try formStart(w, "", "create");
+    try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"title\" maxlength=\"200\" required aria-label=\"New project\" placeholder=\"Name a new project\"> <button type=\"submit\" class=\"btn\">Start</button></div></form>\n");
     if (projects.len == 0) {
         try w.writeAll("<p class=\"muted\">No project yet. Start one here, or with <em>Save to a project</em> on a document.</p>");
     } else {
-        try w.writeAll("<ul>");
+        try w.writeAll("<ul class=\"cards\">");
         for (projects) |p| {
             try w.print("<li><a href=\"/projects?id={s}\">", .{&p.id});
             try esc(w, p.title);
-            try w.print("</a> <span class=\"muted\">{d} {s}</span></li>", .{ p.sources, if (p.sources == 1) "source" else "sources" });
+            try w.print("</a> <span class=\"muted small\">{d} {s}</span></li>", .{ p.sources, if (p.sources == 1) "source" else "sources" });
         }
         try w.writeAll("</ul>");
     }
-    try formStart(w, "", "create");
-    try w.writeAll("<label>New project <input type=\"text\" name=\"title\" maxlength=\"200\" required></label> <button type=\"submit\" class=\"btn\">Start</button></form>\n");
     try end(w);
 }
 
@@ -398,7 +398,7 @@ fn writeSource(w: *Writer, id: []const u8, p: Project, s: dk.projects.Source) Wr
 
 fn writeGroup(w: *Writer, id: []const u8, p: Project, group: u32, depth: usize) Writer.Error!void {
     if (depth > 20) return;
-    try w.writeAll("<ul class=\"project-sources\">");
+    try w.writeAll("<ul class=\"project-sources cards\">");
     for (p.sources) |s| if (s.group == group) try writeSource(w, id, p, s);
     try w.writeAll("</ul>");
     for (p.groups) |g| {
@@ -423,15 +423,24 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
     try begin(w, p.title);
     try w.writeAll("<p><a href=\"/projects\">&larr; Projects</a></p><h2 class=\"doctitle\">");
     try esc(w, p.title);
-    try w.print("</h2>\n<p><a class=\"button\" href=\"/projects?id={s}&amp;format=md\">Download as text (Markdown)</a></p>\n", .{id});
+    try w.print("</h2>\n<p class=\"row\"><a class=\"btn secondary small\" href=\"/projects?id={s}&amp;format=md\">Download as text (Markdown)</a>", .{id});
+    if (p.sources.len > 1) try w.print(" <a class=\"btn secondary small\" href=\"/projects/chart?id={s}&amp;view=1\">Relations and chart</a>", .{id});
+    try w.writeAll("</p>\n");
     if (notice) |n| {
         try w.writeAll("<p class=\"notice\">");
         try esc(w, n);
         try w.writeAll("</p>");
     }
-    try w.print("<form action=\"/projects\" method=\"get\" role=\"search\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"search\" name=\"find\" maxlength=\"200\" aria-label=\"Search this project\" placeholder=\"Search this project\" value=\"", .{id});
+    try w.writeAll("<h3>Sources</h3>");
+    try formStart(w, id, "add-cite");
+    try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"cite\" maxlength=\"200\" aria-label=\"Citation\" placeholder=\"Add a source: MCL 566.108, John 3:16, or any citation\" required> <button type=\"submit\" class=\"btn\">Add</button></div>" ++
+        "<details><summary class=\"muted small\">Group and note</summary><label>Group ");
+    try writeGroupChoice(w, p, "group", 0);
+    try w.writeAll("</label><label>Note<textarea name=\"note\" rows=\"2\"></textarea></label>" ++
+        "<p class=\"muted small\">A citation that is found here or at a peer is linked. One that is not (a book on your shelf) is kept as you typed it.</p></details></form>");
+    try w.print("<form action=\"/projects\" method=\"get\" role=\"search\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><div class=\"row\"><input type=\"search\" name=\"find\" maxlength=\"200\" aria-label=\"Search this project\" placeholder=\"Search this project\" value=\"", .{id});
     try esc(w, find);
-    try w.writeAll("\"> <button type=\"submit\" class=\"btn\">Search</button></form>");
+    try w.writeAll("\"> <button type=\"submit\" class=\"btn secondary\">Search</button></div></form>");
     if (find.len > 0) {
         if (found.len == 0) try w.writeAll("<p class=\"muted\">Nothing in this project holds all those words.</p>") else {
             try w.writeAll("<ul>");
@@ -448,32 +457,22 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
         }
     }
     try writeGroup(w, id, p, 0, 0);
-    try writeFiles(w, id, p);
-    try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
-    try w.writeAll("<p>Start writing:");
-    for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
-    try w.print("</p><p><a href=\"/projects/template?id={s}&amp;kind=sources\">The sources as a spreadsheet</a></p>", .{id});
-    try w.writeAll("<p class=\"muted small\">Or keep one in the project, to write here:</p><p>");
+    try w.writeAll("<details><summary>Add a group</summary>");
+    try formStart(w, id, "add-group");
+    try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"title\" maxlength=\"200\" aria-label=\"Name\" placeholder=\"Group name\" required><label class=\"inline\">Inside ");
+    try writeGroupChoice(w, p, "parent", 0);
+    try w.writeAll("</label><button type=\"submit\" class=\"btn\">Add group</button></div></form></details>");
+
+    try w.writeAll("<h3>Write</h3><p class=\"muted small\">Start one in the project, to write here:</p><div class=\"row\">");
     for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides, .sources }) |kind| {
         try formStart(w, id, "new-draft");
-        try w.print("<input type=\"hidden\" name=\"kind\" value=\"{t}\"><button type=\"submit\" class=\"btn small\">{s}</button></form> ", .{ kind, kind.title() });
+        try w.print("<input type=\"hidden\" name=\"kind\" value=\"{t}\"><button type=\"submit\" class=\"btn small\">{s}</button></form>", .{ kind, kind.title() });
     }
-    try w.writeAll("</p>");
-    if (p.sources.len > 1) try w.print("<p><a href=\"/projects/chart?id={s}&amp;view=1\">Relations and chart</a></p>", .{id});
-
-    try w.writeAll("<fieldset><legend>Add a source</legend>");
-    try formStart(w, id, "add-cite");
-    try w.writeAll("<label>Citation <input type=\"text\" name=\"cite\" maxlength=\"200\" placeholder=\"MCL 566.108, John 3:16, or any citation\" required></label><label>Group ");
-    try writeGroupChoice(w, p, "group", 0);
-    try w.writeAll("</label><label>Note<textarea name=\"note\" rows=\"2\"></textarea></label><button type=\"submit\" class=\"btn\">Add</button></form>" ++
-        "<p class=\"muted small\">A citation that is found here or at a peer is linked. One that is not (a book on your shelf) is kept as you typed it.</p></fieldset>");
-
-    try w.writeAll("<fieldset><legend>Add a group</legend>");
-    try formStart(w, id, "add-group");
-    try w.writeAll("<label>Name <input type=\"text\" name=\"title\" maxlength=\"200\" required></label><label>Inside ");
-    try writeGroupChoice(w, p, "parent", 0);
-    try w.writeAll("</label><button type=\"submit\" class=\"btn\">Add group</button></form></fieldset>");
-
+    try w.writeAll("</div><p class=\"muted small\">Or download one:");
+    for ([_]dk.templates.Kind{ .pleading, .essay, .book, .slides }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a> \u{b7}", .{ id, kind, kind.title() });
+    try w.print(" <a href=\"/projects/template?id={s}&amp;kind=sources\">The sources as a spreadsheet</a></p>", .{id});
+    try writeFiles(w, id, p);
+    try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
     try w.writeAll("<details><summary class=\"muted small\">Rename or delete this project</summary>");
     try formStart(w, id, "rename");
     try w.writeAll("<input type=\"text\" name=\"title\" maxlength=\"200\" required aria-label=\"Project name\" value=\"");

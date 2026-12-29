@@ -504,16 +504,16 @@ fn writeChatSide(w: *Writer, c: Chat) Writer.Error!void {
         const day = seconds.getEpochDay().calculateYearDay();
         const month = day.calculateMonthDay();
         const current = if (c.talk) |talk| std.mem.eql(u8, talk, p.id) else false;
-        try w.writeAll(if (current) "<li class=\"current\"><a aria-current=\"page\" href=\"/chat?talk=" else "<li><a href=\"/chat?talk=");
+        try w.writeAll(if (current) "<li class=\"current\"><a class=\"chat-title\" aria-current=\"page\" href=\"/chat?talk=" else "<li><a class=\"chat-title\" href=\"/chat?talk=");
         try writeEscaped(w, p.id);
         try w.writeAll("#latest\">");
         try writeEscaped(w, p.title);
-        try w.print("</a> <span class=\"muted small\">{d}-{d:0>2}-{d:0>2}</span><details><summary>Edit</summary>", .{ day.year, month.month.numeric(), month.day_index + 1 });
+        try w.print("</a> <span class=\"muted small\">{d}-{d:0>2}-{d:0>2}</span><details class=\"chat-menu\"><summary aria-label=\"Rename or delete this chat\" title=\"Rename or delete\">&#8943;</summary>", .{ day.year, month.month.numeric(), month.day_index + 1 });
         try w.writeAll("<form action=\"/chats\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"");
         try writeEscaped(w, p.id);
         try w.writeAll("\"><input type=\"text\" name=\"title\" maxlength=\"80\" aria-label=\"New name\" value=\"");
         try writeEscaped(w, p.title);
-        try w.writeAll("\"><button type=\"submit\" name=\"action\" value=\"rename\">Rename</button><button type=\"submit\" name=\"action\" value=\"delete\">Delete</button></form></details></li>");
+        try w.writeAll("\"><button type=\"submit\" name=\"action\" value=\"rename\">Rename</button><button type=\"submit\" name=\"action\" value=\"delete\" class=\"delete\">Delete chat</button></form></details></li>");
     }
     try w.writeAll("</ul></details>");
     if (c.has_settings) try w.writeAll("<a class=\"settings-link\" href=\"/settings\"><span aria-hidden=\"true\">&#9881;</span> Settings</a>");

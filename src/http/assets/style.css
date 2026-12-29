@@ -585,3 +585,45 @@ details.picker > summary { cursor: pointer; padding: 0.4rem 0.7rem; border: 1px 
 .marks .fb-good.on { border-color: #15803d; color: #15803d; font-weight: 600; }
 .marks .fb-bad.on { border-color: #c2410c; color: #c2410c; font-weight: 600; }
 .marks[data-failed]::after { content: "not saved"; color: #c2410c; }
+
+/* Spelling suggestions under a search or question box. */
+.spelling { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; text-align: left; }
+.spelling button { font: inherit; padding: 0 0.4rem; margin-left: 0.25rem; }
+
+/* Chat list: the title, its date, and a menu at the corner to rename or delete. */
+.chat-side li { position: relative; padding: 0.45rem 2.2rem 0.45rem 0.6rem; line-height: 1.35; }
+.chat-side li:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.chat-side .chat-title { display: block; text-decoration: none; color: var(--fg); }
+.chat-menu > summary { position: absolute; top: 0.35rem; right: 0.35rem; list-style: none; cursor: pointer; width: 1.6rem; text-align: center; border-radius: 0.4rem; font-weight: 700; }
+.chat-menu > summary::-webkit-details-marker { display: none; }
+.chat-menu > summary:hover, .chat-menu[open] > summary { background: color-mix(in srgb, var(--fg) 12%, transparent); }
+.chat-menu form { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem; }
+.chat-menu input[type="text"] { flex: 1 1 100%; }
+.chat-menu button.delete { color: #b91c1c; margin-left: auto; }
+
+/* The projects pages. */
+main.projects { max-width: 52rem; margin: 0 auto; }
+.projects .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
+.projects .row form { margin: 0; }
+.projects .row > input[type="text"], .projects .row > input[type="search"] { flex: 1 1 14rem; }
+.projects input[type="text"], .projects input[type="search"], .projects textarea, .projects select { font: inherit; padding: 0.45rem 0.7rem; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 0.45rem; }
+.projects textarea { display: block; width: 100%; box-sizing: border-box; }
+.projects label.inline { display: inline-flex; gap: 0.4rem; align-items: center; margin: 0; }
+.projects h3 { margin-top: 1.8rem; border-bottom: 1px solid var(--border); padding-bottom: 0.3rem; }
+ul.cards { list-style: none; padding: 0; }
+ul.cards > li { border: 1px solid var(--border); border-radius: 0.6rem; padding: 0.7rem 1rem; margin: 0.6rem 0; background: var(--card); }
+ul.cards:empty { display: none; }
+
+/* Spelling suggestions, small and quiet (the search form styles its own buttons larger). */
+.spelling > span > span { margin-right: 0.8rem; white-space: nowrap; }
+form.search .spelling button, form.ask .spelling button, .spelling button { font: inherit; min-height: 0; padding: 0.05rem 0.6rem; margin-left: 0.3rem; border: 1px solid var(--border); border-radius: 1rem; background: var(--card); color: var(--accent); cursor: pointer; font-weight: 400; }
+
+/* Wide screens: the chat uses more of its room, and moves aside for the sources panel instead of going under it. */
+body.chat main { max-width: 52rem; }
+@media (min-width: 70rem) {
+  body.chat:has(aside.facts) { --sources: min(36rem, 38vw); }
+  body.chat aside.facts { width: var(--sources); }
+  body.chat:has(aside.facts:target), body.chat:has(aside.facts :target) { padding-right: var(--sources); }
+}
+.chat-menu { margin: 0; }
+.chat-side li > .muted { display: block; }

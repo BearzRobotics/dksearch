@@ -1665,6 +1665,19 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         }
     }
     const lexicon_ptr: ?*const dk.lexicon.Lexicon = if (lexicon.isEmpty()) null else &lexicon;
+    var spelling: ?dk.spelling.Dictionary = null;
+    defer if (spelling) |*d| d.deinit();
+    if (cfg.search.spelling_file) |path| {
+        const text = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(128 * 1024 * 1024)) catch |e| {
+            err(io, "cannot read search.spelling_file {s}: {t}", .{ path, e });
+            return exit_config;
+        };
+        defer gpa.free(text);
+        spelling = dk.spelling.Dictionary.load(gpa, text) catch {
+            err(io, "out of memory", .{});
+            return exit_config;
+        };
+    }
     if (pool) |*p| p.setLexicon(lexicon_ptr);
     index.setLexicon(lexicon_ptr);
     // Domain lists: the blocklist, the demotion list and, with safe search on, the ban lists. Read once now; an
@@ -2070,7 +2083,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     var throttle: dkhttp.handler.Throttle = .{ .per_minute = cfg.access.anonymous_costly_per_minute, .io = io };
     var chat_store: dk.chats.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.chats.dir_name }) catch return exit_io, .max = dk.chats.max_owner_chats };
     var project_store: dk.projects.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.projects.dir_name }) catch return exit_io };
-    var public_services: dkhttp.handler.Services = .{ .data_dir = cfg.data_dir, .editor = if (cfg.editor) |e| .{ .url = e.url, .folder = e.folder orelse std.fmt.allocPrint(arena_state.allocator(), "{s}/editing", .{cfg.data_dir}) catch return exit_io } else null, .projects = &project_store, .library_folder = cfg.answers.library_folder, .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store };
+    var public_services: dkhttp.handler.Services = .{ .data_dir = cfg.data_dir, .editor = if (cfg.editor) |e| .{ .url = e.url, .folder = e.folder orelse std.fmt.allocPrint(arena_state.allocator(), "{s}/editing", .{cfg.data_dir}) catch return exit_io } else null, .projects = &project_store, .library_folder = cfg.answers.library_folder, .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .spelling = if (spelling) |*d| d else null, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store };
     if (admin_listener != null) {
         admin_app.public_port = cfg.server.port;
         admin_app.public.store(&public_services, .release);
@@ -2109,9 +2122,9 @@ fn startProblem(ctx: *anyopaque, arena: std.mem.Allocator, next: *const dk.confi
         var listener = dkhttp.server.listen(io, address) catch |e| return try std.fmt.allocPrint(arena, "{s}: cannot listen on {s}:{d}: {t}", .{ p.name, p.address, p.port, e });
         listener.deinit(io);
     }
-    for ([_]?[]const u8{ next.search.stop_words_file, next.search.synonyms_file, if (next.docserver) |d| d.jwt_secret_file else null }) |maybe| {
+    for ([_]?[]const u8{ next.search.stop_words_file, next.search.synonyms_file, next.search.spelling_file, if (next.docserver) |d| d.jwt_secret_file else null }) |maybe| {
         const path = maybe orelse continue;
-        _ = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4 * 1024 * 1024)) catch |e| switch (e) {
+        _ = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(128 * 1024 * 1024)) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return try std.fmt.allocPrint(arena, "the file {s} cannot be read: {t}", .{ path, e }),
         };

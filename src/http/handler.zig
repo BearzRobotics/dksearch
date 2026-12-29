@@ -75,7 +75,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, wopi_draft, draft, draft_library, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_spelling, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, wopi_draft, draft, draft_library, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -114,6 +114,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/feedback")) return .feedback_action;
     if (std.mem.eql(u8, path, "/suggest")) return .suggest_action;
     if (std.mem.eql(u8, path, "/api/v1/suggest")) return .api_suggest;
+    if (std.mem.eql(u8, path, "/api/v1/spelling")) return .api_spelling;
     if (std.mem.eql(u8, path, "/api/v1/similar")) return .api_similar;
     if (std.mem.eql(u8, path, "/api/v1/export")) return .api_export;
     if (std.mem.eql(u8, path, "/api/v1/peers")) return .api_peers;
@@ -204,6 +205,8 @@ pub const Services = struct {
     answer_only: ?[]const []const u8 = null,
     /// `search.translate_url`: the translation service linked from web results.
     translate_url: ?[]const u8 = null,
+    /// The word list spelling suggestions come from (`search.spelling_file`).
+    spelling: ?*const dk.spelling.Dictionary = null,
     /// A document server that office files can be opened in (`[docserver]`).
     docserver: ?*const dk.docserver.Service = null,
     /// How a saved draft is fetched from the document server; tests put their own here.
@@ -683,6 +686,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .api_cite => try apiCite(arena, searcher, services, t.params),
         .api_answer => try apiAnswer(arena, searcher, services, t.params),
         .api_suggest => try apiSuggest(arena, searcher, services, t.params),
+        .api_spelling => try apiSpelling(arena, services, t.params),
         .unlock_page => try unlockPage(arena, services, method, caller),
         .login_page => try loginPage(arena, services, method, caller),
         .register_page => registerPage(arena, services, method, caller),
@@ -2143,6 +2147,16 @@ fn apiSuggest(arena: Allocator, searcher: dk.search.Searcher, services: Services
         }
     }
     var resp = try jsonResponse(arena, .ok, .{ .query = q, .suggestions = out.items });
+    resp.headers = headersWith(arena, &.{no_store});
+    return resp;
+}
+
+/// Spelling suggestions for the words of `q`, from the operator's word list: nothing of the index is in them.
+fn apiSpelling(arena: Allocator, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    const dictionary = services.spelling orelse return plain(.not_found, "no word list on this server\n");
+    const q = params.get("q") orelse "";
+    const words: []const dk.spelling.Wrong = if (q.len <= 4000 and std.unicode.utf8ValidateSlice(q)) try dk.spelling.check(arena, dictionary, q) else &.{};
+    var resp = try jsonResponse(arena, .ok, .{ .words = words });
     resp.headers = headersWith(arena, &.{no_store});
     return resp;
 }
@@ -8029,6 +8043,20 @@ test "cited-by: later cases that cite a case, a warning first; not for other doc
     try testing.expect(std.mem.indexOf(u8, handleServices(a, s, .{ .content = mem.store() }, .GET, try std.fmt.allocPrint(a, "/doc/{s}", .{hex})).body, "Later cases that cite this") != null);
     const notes = std.fmt.bytesToHex(docs[4].id(), .lower);
     try testing.expectEqual(http.Status.not_found, handleServices(a, s, .{ .content = mem.store() }, .GET, try std.fmt.allocPrint(a, "/doc/{s}/cited-by", .{notes})).status);
+}
+
+test "spelling suggestions come from the word list, and there are none without one" {
+    var f: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    try testing.expectEqual(http.Status.not_found, run(&f, .GET, "/api/v1/spelling?q=teh", &ar).status);
+
+    var d = try dk.spelling.Dictionary.load(testing.allocator, "the\nlantern\n");
+    defer d.deinit();
+    const r = handleServices(a, f.searcher(), .{ .spelling = &d }, .GET, "/api/v1/spelling?q=teh+lantern");
+    try testing.expectEqual(http.Status.ok, r.status);
+    try testing.expectEqualStrings("{\"words\":[{\"word\":\"teh\",\"suggestions\":[\"the\"]}]}", std.mem.trimEnd(u8, r.body, "\n"));
 }
 
 test "suggestions show only words the caller's own search would find" {

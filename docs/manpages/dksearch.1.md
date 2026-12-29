@@ -435,6 +435,7 @@ Nothing is asked of the library until Show is pressed. Links to library.kiwix.or
 | search.body_weight | Integer | 1 | The same for a match in the body (1-1000). |
 | search.recency_boost | Integer | 0 | Newer documents rank up to this many percent higher, 0-1000 (0 = off). A document's date is when it was modified or published, otherwise when it was indexed. The boost shrinks smoothly with age: it halves for every `search.recency_half_life_days`. |
 | search.recency_half_life_days | Integer | 365 | Age in days at which the newer-first boost has halved, 1-36500. |
+| search.spelling_file | String | none | A word list, one word a line (lines starting with `#` are comments), the everyday words first. When set, the search and chat boxes offer spellings for words not in the list; see SPELLING SUGGESTIONS. Read at start. |
 | search.stop_words_file | String | none | A file of stop words: one word per line (or several separated by spaces or commas; lines starting with `#` are comments). These words are left out of searches (`the history of Rome` searches `history` and `Rome`) unless the search would be left with nothing; words inside quotes are never dropped. It is applied when a search is read, not to the index, so changing the file needs only a restart, not a rebuild. Letter case is ignored for ASCII letters. |
 | search.synonyms_file | String | none | A file of synonym groups: one group per line, members separated by commas (`car, auto, motor car`). A plain word of a search then also matches the other members of its groups (a member of several words matches as a phrase). Applied when a search is read, so no rebuild is needed. A line with fewer than two members, or a quote in a member, stops the server at start with the line number. |
 | search.default_collection | String | (none) | A collection the search page searches when the visitor has ticked no source; the page says so and links to *Search all sources* (`sources=all`, kept when paging). Ignored for a visitor who cannot see all of it. The API is not affected (it searches every source the caller may see unless `source` is given). Must name a defined collection. Read at start. |
@@ -1219,7 +1220,7 @@ which a spreadsheet cannot open by itself.
 
 # WRITING A DRAFT
 
-With an OnlyOffice document server that has a JWT secret, or a Collabora server (see SETTING UP A DOCUMENT SERVER), documents, spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) in a project can be written in the browser. On the project page, the buttons under **Start writing** keep a template in the project; any such file added to it will do as well. The file's page then has **Write in the document server**. An OnlyOffice server without a secret is not offered for writing.
+With an OnlyOffice document server that has a JWT secret, or a Collabora server (see SETTING UP A DOCUMENT SERVER), documents, spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) in a project can be written in the browser. On the project page, the buttons under **Write** keep a template in the project; any such file added to it will do as well. The file's page then has **Write in the document server**. An OnlyOffice server without a secret is not offered for writing.
 
 OnlyOffice sends the file back to `/draft-server` on the public address, which it must be able to reach (`public_url`). dksearch takes a save only when it carries a token made for that file, which works for a day, and the document server's signature; the saved file is fetched only from the configured document server, whatever address the message names. Pressing Ctrl+S saves at once. Otherwise the save arrives when the last editor has closed the page, about a minute later.
 
@@ -1239,6 +1240,14 @@ A document converted from a file is often titled by the file's name. Such a titl
 (or a colon before a space), empty `[]` and a trailing `.pdf` left off. Titles from anywhere else are not changed, and
 nothing stored is. Labels you put in square brackets stay in results; a citation and a new project source leave them
 off. Sources already saved in a project keep their titles.
+
+# SPELLING SUGGESTIONS
+
+With `search.spelling_file` set, a word typed into the search box or the chat's question box that is not in the list, and is one letter or one swap of letters from a word that is, is shown under the box with up to three spellings; choosing one puts it in the box. Nothing is changed unasked. The **Spelling** tick box turns it off in that browser. It needs the page's script.
+
+The list is yours: any mix of languages, one word a line (Greek and Hebrew words are offered Greek and Hebrew spellings). Words of fewer than three letters, words with digits and field filters are not questioned, and letter case is ignored for ASCII letters. The browser's own red underlining is separate and uses the dictionaries installed in the browser.
+
+`GET /api/v1/spelling?q=...` answers with the words and their spellings, from the list alone and never from the index.
 
 # QUOTING
 
