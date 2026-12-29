@@ -23,6 +23,16 @@ pub fn key(jwt_secret: []const u8) [32]u8 {
     return out;
 }
 
+/// The key of the library panel's tokens: another than the one the document server's own requests are signed with.
+pub fn libraryKey(jwt_secret: []const u8) [32]u8 {
+    var out: [32]u8 = undefined;
+    Hmac.create(&out, "dksearch draft library", jwt_secret);
+    return out;
+}
+
+/// The name the panel is known to the editor by.
+pub const panel_guid = "asc.{6f0c1d3e-9a2b-4c57-8e41-7b2d5a90c1f4}";
+
 fn encode(arena: Allocator, bytes: []const u8) Allocator.Error![]const u8 {
     const out = try arena.alloc(u8, b64.Encoder.calcSize(bytes.len));
     return b64.Encoder.encode(out, bytes);
@@ -111,7 +121,7 @@ pub fn rebase(arena: Allocator, configured: []const u8, given: []const u8) Alloc
     return try std.fmt.allocPrint(arena, "{s}{s}", .{ origin, rest });
 }
 
-fn originOf(url: []const u8) ?[]const u8 {
+pub fn originOf(url: []const u8) ?[]const u8 {
     const scheme: usize = if (std.mem.startsWith(u8, url, "http://")) 7 else if (std.mem.startsWith(u8, url, "https://")) 8 else return null;
     const end = std.mem.indexOfAnyPos(u8, url, scheme, "/?#") orelse url.len;
     return if (end == scheme) null else url[0..end];
@@ -128,7 +138,7 @@ pub fn sessionKey(arena: Allocator, user: []const u8, project: []const u8, file:
 }
 
 /// The editor page: OnlyOffice in edit mode, told where to fetch the draft and where to send it back.
-pub fn editorPage(arena: Allocator, s: docserver.Settings, file_url: []const u8, callback_url: []const u8, session: []const u8, name: []const u8, user: []const u8) Allocator.Error!docserver.EditorPage {
+pub fn editorPage(arena: Allocator, s: docserver.Settings, file_url: []const u8, callback_url: []const u8, session: []const u8, name: []const u8, user: []const u8, panel: []const u8) Allocator.Error!docserver.EditorPage {
     const who = if (user.len > 0) user else "owner";
     const cfg = .{
         .document = .{
@@ -143,7 +153,9 @@ pub fn editorPage(arena: Allocator, s: docserver.Settings, file_url: []const u8,
         .width = "100%",
         .height = "100%",
     };
-    return docserver.onlyofficePage(arena, s, try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(cfg, .{})}), name);
+    // The panel's address is on this server as the browser knows it, which only the page itself can say.
+    const setup = try std.fmt.allocPrint(arena, "c.editorConfig.plugins={{autostart:[\"{s}\"],pluginsData:[location.origin+\"{s}\"]}};", .{ panel_guid, panel });
+    return docserver.onlyofficePageWith(arena, s, try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(cfg, .{})}), name, setup);
 }
 
 const testing = std.testing;

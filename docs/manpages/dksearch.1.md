@@ -1218,6 +1218,10 @@ Each save keeps the state before it, up to 10, listed on the file's page as **Ea
 
 The words and citations of a draft are read like those of any project file: project search finds them and chat can read them.
 
+**The library beside the draft.** A panel named *Library* opens with the editor (it is also under *Plugins*). It first lists the project's sources. Its box takes words, a citation or a Scripture reference (`Ps 50:9`), and answers as the quote page does, from the sources your account may see. Each result has **Cite** (the citation at the cursor), **Footnote** (the citation as a footnote there), **Quote** (the words in quotation marks and the citation) and **Read** (the document, in a new tab). Italics in a citation are not carried over, and what the library does not record (an author, a year, a page) is said, so check each citation. The panel is an OnlyOffice plugin served by dksearch; the editor page loads it for that draft only, and nothing is installed in the document server.
+
+The panel's address holds a token that lets its holder search that account's library for a day. It is made with another key than the one saves are signed with, but it is part of the editor page, so the document server's own scripts can see it: use a document server you trust with the library.
+
 # QUOTING
 
 `/quote` gives a passage of Scripture by its reference (`Ps 50:9`, `John 3:16-17`) in each Bible installed, or finds
@@ -1824,7 +1828,7 @@ dksearch: cannot listen on ADDRESS:PORT: REASON
 
 # SECURITY CONSIDERATIONS
 
-The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. The one address there that writes a file for a caller who has not signed in is `/draft-server`, and only when an OnlyOffice server with a JWT secret is configured (see WRITING A DRAFT). It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
+The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. The one address there that writes a file for a caller who has not signed in is `/draft-server`, and only when an OnlyOffice server with a JWT secret is configured (see WRITING A DRAFT). The same configuration serves the editor's library panel at `/draft-library/`, which reads and never writes, to whoever holds the token in an editor page. It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
 
 The administration interface is a separate listener (default 127.0.0.1:8081) and separate code; nothing on the public listener reaches it. Everything on it except the sign-in page and the style sheet needs a credential: a bearer token (for scripts) or a session obtained by signing in with the password or the token.
 

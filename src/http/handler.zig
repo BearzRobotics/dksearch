@@ -75,7 +75,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, draft, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, draft, draft_library, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -89,6 +89,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/quote")) return .quote_page;
     if (std.mem.eql(u8, path, "/projects/file")) return .project_file;
     if (std.mem.eql(u8, path, "/draft-server")) return .draft;
+    if (std.mem.startsWith(u8, path, "/draft-library/")) return .draft_library;
     if (std.mem.eql(u8, path, "/authorities")) return .authorities_page;
     if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
     if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
@@ -594,6 +595,8 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
     if (r == .wopi) return wopiPage(arena, searcher, services, t.path, t.params);
     // So is a document server saving a draft: its token and its signature are the authorization.
     if (r == .draft) return draftServer(arena, services, method, authorization, caller, t.params);
+    // And the library panel beside a draft, whose address holds a token of its own.
+    if (r == .draft_library) return draftLibrary(arena, searcher, services, t.path, t.params);
 
     // Who is asking, and what they may see. Pages that show no documents need no key.
     switch (try scopeFor(arena, services_in, authorization, caller, method, target)) {
@@ -707,7 +710,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .sources_page => try sourcesPage(arena, searcher, services),
         .document => try documentPage(arena, searcher, services, t.path, t.params),
         .zim => try zimPage(arena, services, t.path),
-        .wopi, .draft => unreachable, // answered above
+        .wopi, .draft, .draft_library => unreachable, // answered above
         .other => unreachable,
     };
 }
@@ -4602,7 +4605,11 @@ fn writeDraft(arena: Allocator, services: Services, id: []const u8, file: dk.pro
     const token = try dk.drafts.makeToken(arena, &key, .{ .user = user, .project = id, .file = file.id, .expires = now + dk.drafts.token_ttl_seconds });
     const address = try std.fmt.allocPrint(arena, "{s}/draft-server?t={s}", .{ s.public_url, token });
     const session = try dk.drafts.sessionKey(arena, user, id, file.id, file.added, file.round);
-    const page = try dk.drafts.editorPage(arena, s, address, address, session, file.name, user);
+    // The library panel's token is its own: the document server is given the other one, and that one searches nothing.
+    const library_key = dk.drafts.libraryKey(s.jwt_secret.?);
+    const library_token = try dk.drafts.makeToken(arena, &library_key, .{ .user = user, .project = id, .file = file.id, .expires = now + dk.drafts.token_ttl_seconds });
+    const panel = try std.fmt.allocPrint(arena, "/draft-library/{s}/config.json", .{library_token});
+    const page = try dk.drafts.editorPage(arena, s, address, address, session, file.name, user, panel);
     var r = htmlResponse(arena, .ok, page.html);
     const headers = try arena.alloc(Header, 4);
     headers[0] = .{ .name = "content-security-policy", .value = page.csp };
@@ -4672,6 +4679,123 @@ fn draftServer(arena: Allocator, services: Services, method: http.Method, author
         else => return answer(arena, false),
     };
     return answer(arena, true);
+}
+
+/// `/draft-library/TOKEN/…` (docs/decisions/0126): the panel beside a draft. The token names the account whose library
+/// and project are searched; nothing here changes anything.
+fn draftLibrary(arena: Allocator, searcher: dk.search.Searcher, services_in: Services, path: []const u8, params: query.Params) error{OutOfMemory}!Response {
+    const gone = struct {
+        fn page(a: Allocator) error{OutOfMemory}!Response {
+            return htmlError(a, .not_found, "Not found", "That page does not exist.");
+        }
+    }.page;
+    const s = draftSettings(services_in) orelse return gone(arena);
+    const rest = path["/draft-library/".len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return gone(arena);
+    const name = rest[slash + 1 ..];
+    const now = services_in.docserver.?.now();
+    const key = dk.drafts.libraryKey(s.jwt_secret.?);
+    const target = try dk.drafts.checkToken(arena, &key, rest[0..slash], now) orelse
+        return apiError(arena, .unauthorized, "invalid_token", "the token is missing, expired or wrong");
+
+    var services = services_in;
+    if (target.user.len == 0) {
+        services.is_owner = true;
+        services.keyed = true;
+        services.scope = .{};
+        services.safe = false;
+    } else {
+        const accounts = services.accounts orelse return gone(arena);
+        const user = (try accounts.load(arena)).find(target.user) orelse return gone(arena);
+        if (!user.enabled or user.pending) return gone(arena);
+        services.user = user;
+        services.keyed = true;
+        services.scope = .{ .sources = if (user.allSources()) null else user.sources };
+        services.safe = services.safe_default and !user.adult;
+    }
+
+    const origin = dk.drafts.originOf(s.url) orelse return gone(arena);
+    const policy = try std.fmt.allocPrint(arena, "default-src 'none'; script-src 'self' 'unsafe-eval' {s}; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; frame-ancestors 'self' {s}", .{ origin, origin });
+    // The document server's plugin script makes its functions with eval; the panel's own puts library words only as text.
+    // Framed by the editor, and its configuration read by the editor from the document server's own address.
+    const headers = try arena.dupe(Header, &.{
+        .{ .name = "content-security-policy", .value = policy },
+        .{ .name = "access-control-allow-origin", .value = origin },
+        .{ .name = "referrer-policy", .value = "no-referrer" },
+        .{ .name = "x-content-type-options", .value = "nosniff" },
+        no_store,
+    });
+    var response: Response = .{ .status = .ok, .content_type = "application/json", .body = "", .headers = headers };
+    if (std.mem.eql(u8, name, "config.json")) {
+        response.body = try std.fmt.allocPrint(arena, "{{\"name\":\"Library\",\"guid\":\"{s}\",\"version\":\"1.0.0\",\"baseUrl\":\"\",\"variations\":[{{\"url\":\"index.html\",\"type\":\"panel\",\"icons\":[\"icon.svg\",\"icon.svg\"],\"isViewer\":false,\"EditorsSupport\":[\"word\"],\"isVisual\":true,\"isModal\":false,\"isInsideMode\":true,\"initDataType\":\"none\",\"initData\":\"\",\"buttons\":[]}}]}}", .{dk.drafts.panel_guid});
+    } else if (std.mem.eql(u8, name, "index.html")) {
+        response.content_type = "text/html; charset=utf-8";
+        response.body = try std.mem.replaceOwned(u8, arena, @embedFile("draftpanel/panel.html"), "@DOCSERVER@", s.url);
+    } else if (std.mem.eql(u8, name, "panel.js")) {
+        response.content_type = "text/javascript; charset=utf-8";
+        response.body = @embedFile("draftpanel/panel.js");
+    } else if (std.mem.eql(u8, name, "panel.css")) {
+        response.content_type = css_ct;
+        response.body = @embedFile("draftpanel/panel.css");
+    } else if (std.mem.eql(u8, name, "icon.svg")) {
+        response.content_type = "image/svg+xml";
+        response.body = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"#444\" stroke-width=\"1.5\"><path d=\"M3 4h4v13H3zM8 4h4v13H8zM13 5l3-1 3 12-3 1z\"/></svg>";
+    } else if (std.mem.eql(u8, name, "find")) {
+        response.body = try libraryFind(arena, searcher, services, target, std.mem.trim(u8, params.get("q") orelse "", " \t\r\n\""));
+    } else return gone(arena);
+    return response;
+}
+
+/// What the panel shows for `words`, as JSON: with none, the project's sources; else the Scripture or the document a
+/// reference names, and the passages of works that hold the words.
+fn libraryFind(arena: Allocator, searcher: dk.search.Searcher, services: Services, target: dk.drafts.Target, words: []const u8) error{OutOfMemory}![]const u8 {
+    var items: std.ArrayList(quotepage.Item) = .empty;
+    var notice: []const u8 = "";
+    if (words.len == 0) {
+        const store = try projectStore(arena, services) orelse return "{\"notice\":\"No project.\",\"items\":[]}";
+        if (try store.load(arena, target.project)) |project| for (project.sources) |source| {
+            const both = source.cite.len > 0 and source.title.len > 0 and !std.mem.eql(u8, source.cite, source.title);
+            try items.append(arena, .{
+                .heading = if (source.title.len > 0) source.title else source.cite,
+                .text = source.passage,
+                // A case is cited by its name and where it is; anything else by where it is.
+                .cite = if (both and dk.chart.caseName(source.title)) try std.fmt.allocPrint(arena, "{s}, {s}", .{ source.title, source.cite }) else if (source.cite.len > 0) source.cite else source.title,
+                .href = source.href,
+                .note = source.note,
+            });
+        };
+        if (items.items.len == 0) notice = "This project has no sources yet. Search the library above.";
+    } else if (words.len > 200) {
+        notice = "That is too long.";
+    } else if ((try bibles(arena, services)).any() and try dk.scripture.parseRef(arena, words) != null) {
+        var page: quotepage.Page = .{ .ref = words };
+        try quoted(arena, searcher, services, &page);
+        try items.appendSlice(arena, page.items);
+        notice = page.notice;
+    } else {
+        // The document a citation names comes first.
+        if (!services.scope.none()) if (try dk.cited.parse(arena, words)) |c| {
+            var q: dk.search.Query = .{ .text = "" };
+            try limitQuery(arena, &q, services);
+            const label = try dk.cited.label(arena, c, words);
+            for (try citedTargets(arena, searcher, services, q, c)) |found| {
+                if (items.items.len == 5) break;
+                try items.append(arena, .{
+                    .heading = found.hit.title orelse label,
+                    .text = if (found.at) |at| dk.projects.excerpt(documentText(arena, services, found.hit.id), at) else "",
+                    .cite = label,
+                    .href = try citedHref(arena, found),
+                });
+            }
+        };
+        var page: quotepage.Page = .{ .words = words, .works = true };
+        try quoted(arena, searcher, services, &page);
+        try items.appendSlice(arena, page.items);
+        if (items.items.len == 0) notice = page.notice;
+    }
+    // Citations mark italics with `*`, which the editor would take as written.
+    for (items.items) |*item| item.cite = try std.mem.replaceOwned(u8, arena, item.cite, "*", "");
+    return std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .notice = notice, .items = items.items }, .{})});
 }
 
 /// The authorities a file names, for adding to the project's sources.
@@ -4765,16 +4889,8 @@ fn bibles(arena: Allocator, services: Services) error{OutOfMemory}!dk.scripture.
     return dk.scripture.Library.load(arena, store.io, dir);
 }
 
-/// `/quote` (docs/decisions/0119).
-fn quotePage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
-    var page: quotepage.Page = .{
-        .ref = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n"),
-        .words = std.mem.trim(u8, params.get("w") orelse "", " \t\r\n\""),
-        .works = std.mem.eql(u8, params.get("in") orelse "", "works"),
-        .style = std.meta.stringToEnum(dk.quoting.Style, params.get("style") orelse "") orelse .chicago,
-    };
-    if (page.ref.len > 100 or page.words.len > 200) return htmlError(arena, .bad_request, "Bad request", "That is too long.");
-    if (try projectStore(arena, services)) |store| page.projects = try store.list(arena);
+/// What `page` asks to have quoted, put into its items, or a notice saying why there is none.
+fn quoted(arena: Allocator, searcher: dk.search.Searcher, services: Services, page: *quotepage.Page) error{OutOfMemory}!void {
     var items: std.ArrayList(quotepage.Item) = .empty;
     const library = try bibles(arena, services);
     const no_bibles = "No Bible is installed: put douay.txt, vulgate.txt or kjv.txt in the bibles folder of the data directory.";
@@ -4833,6 +4949,19 @@ fn quotePage(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         if (items.items.len == 0) page.notice = "No work was found holding those words together.";
     }
     page.items = items.items;
+}
+
+/// `/quote` (docs/decisions/0119).
+fn quotePage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    var page: quotepage.Page = .{
+        .ref = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n"),
+        .words = std.mem.trim(u8, params.get("w") orelse "", " \t\r\n\""),
+        .works = std.mem.eql(u8, params.get("in") orelse "", "works"),
+        .style = std.meta.stringToEnum(dk.quoting.Style, params.get("style") orelse "") orelse .chicago,
+    };
+    if (page.ref.len > 100 or page.words.len > 200) return htmlError(arena, .bad_request, "Bad request", "That is too long.");
+    if (try projectStore(arena, services)) |store| page.projects = try store.list(arena);
+    try quoted(arena, searcher, services, &page);
     var aw: std.Io.Writer.Allocating = .init(arena);
     quotepage.write(&aw.writer, page) catch return error.OutOfMemory;
     var resp = htmlResponse(arena, .ok, aw.written());
@@ -8032,6 +8161,44 @@ fn fakeDraftFetch(arena: Allocator, io: std.Io, url: []const u8) error{OutOfMemo
     _ = io;
     if (!std.mem.startsWith(u8, url, "http://127.0.0.1:8090/cache/")) return null;
     return try std.fmt.allocPrint(arena, "PK\x03\x04{s}", .{url[url.len - 3 ..]});
+}
+
+test "the library panel answers only its own token, shows the project's sources and changes nothing" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store: dk.projects.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/projects", .{tmp.sub_path}) };
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var office = try dk.docserver.Service.init(testing.io, .{ .kind = .onlyoffice, .url = "http://127.0.0.1:8090/office", .public_url = "http://172.17.0.1:8080", .jwt_secret = "s3cret" });
+    const services: Services = .{ .projects = &store, .docserver = &office };
+    const id = try store.create(a, "Travel", 1);
+    try store.change(a, &id, .{ .add_source = .{ .id = 0, .title = "Ash v. Elm", .cite = "1 U.S. 1", .passage = "A road <is> open." } }, 2);
+    const later = office.now() + 100;
+    const library = dk.drafts.libraryKey("s3cret");
+    const token = try dk.drafts.makeToken(a, &library, .{ .user = "", .project = &id, .file = 1, .expires = later });
+    const at = struct {
+        fn path(arena: Allocator, t: []const u8, name: []const u8) ![]const u8 {
+            return std.fmt.allocPrint(arena, "/draft-library/{s}/{s}", .{ t, name });
+        }
+    };
+    const found = handleSigned(a, fake.searcher(), services, .GET, try at.path(a, token, "find?q="), null, .{});
+    try testing.expectEqual(http.Status.ok, found.status);
+    try testing.expect(std.mem.indexOf(u8, found.body, "\"cite\":\"Ash v. Elm, 1 U.S. 1\"") != null and std.mem.indexOf(u8, found.body, "A road <is> open.") != null);
+    // The panel is framed by the document server and nobody else, and its configuration may be read from there.
+    const frame = handleSigned(a, fake.searcher(), services, .GET, try at.path(a, token, "index.html"), null, .{});
+    try testing.expect(std.mem.indexOf(u8, frame.body, "http://127.0.0.1:8090/office/sdkjs-plugins/v1/plugins.js") != null);
+    try testing.expectEqualStrings("http://127.0.0.1:8090", headerValue(frame, "access-control-allow-origin").?);
+    try testing.expect(std.mem.endsWith(u8, headerValue(frame, "content-security-policy").?, "frame-ancestors 'self' http://127.0.0.1:8090"));
+    // The token the document server is sent opens nothing here, and the other way round.
+    const saving = dk.drafts.key("s3cret");
+    const other = try dk.drafts.makeToken(a, &saving, .{ .user = "", .project = &id, .file = 1, .expires = later });
+    try testing.expectEqual(http.Status.unauthorized, handleSigned(a, fake.searcher(), services, .GET, try at.path(a, other, "find?q="), null, .{}).status);
+    try testing.expectEqual(http.Status.unauthorized, handleSigned(a, fake.searcher(), services, .GET, try std.fmt.allocPrint(a, "/draft-server?t={s}", .{token}), null, .{}).status);
+    const gone = try dk.drafts.makeToken(a, &library, .{ .user = "nobody", .project = &id, .file = 1, .expires = later });
+    try testing.expectEqual(http.Status.not_found, handleSigned(a, fake.searcher(), services, .GET, try at.path(a, gone, "find?q="), null, .{}).status);
+    try testing.expectEqual(http.Status.method_not_allowed, handleSigned(a, fake.searcher(), services, .POST, try at.path(a, token, "find"), null, .{}).status);
 }
 
 test "a draft is written back only by a signed document server, from its own address, and what was there is kept" {

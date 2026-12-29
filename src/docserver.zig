@@ -186,6 +186,11 @@ pub fn onlyofficeConfig(arena: Allocator, s: Settings, hex: []const u8, token: [
 pub const EditorPage = struct { html: []const u8, csp: []const u8 };
 
 pub fn onlyofficePage(arena: Allocator, s: Settings, config_json: []const u8, title: []const u8) Allocator.Error!EditorPage {
+    return onlyofficePageWith(arena, s, config_json, title, "");
+}
+
+/// Like `onlyofficePage`, with `setup`: script that completes the configuration `c` in the browser.
+pub fn onlyofficePageWith(arena: Allocator, s: Settings, config_json: []const u8, title: []const u8, setup: []const u8) Allocator.Error!EditorPage {
     // The configuration is JSON in a script: keep it from ending the script or opening a comment.
     var safe: std.ArrayList(u8) = .empty;
     for (config_json) |b| switch (b) {
@@ -200,7 +205,7 @@ pub fn onlyofficePage(arena: Allocator, s: Settings, config_json: []const u8, ti
         const token = try jwt(arena, secret, config_json);
         signed = try std.fmt.allocPrint(arena, "{s},\"token\":\"{s}\"}}", .{ safe.items[0 .. safe.items.len - 1], token });
     }
-    const script = try std.fmt.allocPrint(arena, "new DocsAPI.DocEditor(\"editor\", {s});", .{signed});
+    const script = try std.fmt.allocPrint(arena, "var c={s};{s}new DocsAPI.DocEditor(\"editor\", c);", .{ signed, setup });
     var digest: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(script, &digest, .{});
     var b64: [44]u8 = undefined;

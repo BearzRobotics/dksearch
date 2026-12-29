@@ -1,0 +1,8 @@
+body { font: 13px/1.4 sans-serif; margin: 8px; color: #222; background: #fff; }
+#q { width: calc(100% - 62px); }
+article { border-top: 1px solid #ccc; padding: 6px 0; }
+h3 { font-size: 13px; margin: 0 0 3px; }
+blockquote { margin: 3px 0; max-height: 8em; overflow: auto; white-space: pre-wrap; }
+.cite { font-style: italic; }
+.note { color: #666; font-size: 12px; }
+button { margin: 2px 2px 0 0; }

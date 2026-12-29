@@ -71,7 +71,7 @@ fn wrap(arena: Allocator, out: *std.ArrayList([]const u8), text: []const u8, max
     if (line.items.len > 0) try out.append(arena, line.items);
 }
 
-fn caseName(title: []const u8) bool {
+pub fn caseName(title: []const u8) bool {
     for ([_][]const u8{ " v. ", " v ", " vs. " }) |v| if (std.mem.indexOf(u8, title, v) != null) return true;
     return std.mem.startsWith(u8, title, "In re ") or std.mem.startsWith(u8, title, "Ex parte ");
 }
