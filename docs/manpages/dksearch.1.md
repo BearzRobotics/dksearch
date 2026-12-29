@@ -1201,6 +1201,16 @@ A project offers Word files to start writing from: a Michigan pleading (the capt
 bibliography of the project's sources, and a 6 by 9 inch book with chapter headings. What you must fill in is in
 square brackets.
 
+# WRITING A DRAFT
+
+With an OnlyOffice document server that has a JWT secret (see SETTING UP A DOCUMENT SERVER), a Word file in a project can be written in the browser. On the project page, the buttons under **Start writing** keep a template in the project; any `.docx` added to it will do as well. The file's page then has **Write in the document server**. Collabora cannot be used for this yet, and without a secret nothing is offered.
+
+The document server sends the file back to `/draft-server` on the public address, which it must be able to reach (`public_url`). dksearch takes a save only when it carries a token made for that file, which works for a day, and the document server's signature; the saved file is fetched only from the configured document server, whatever address the message names. Pressing Ctrl+S saves at once. Otherwise the save arrives when the last editor has closed the page, about a minute later.
+
+Each save keeps the state before it, up to 10, listed on the file's page as **Earlier versions**. A save is never refused for lack of space; an account over its allowance keeps only one earlier version.
+
+The words and citations of a draft are read like those of any project file: project search finds them and chat can read them.
+
 # QUOTING
 
 `/quote` gives a passage of Scripture by its reference (`Ps 50:9`, `John 3:16-17`) in each Bible installed, or finds
@@ -1807,7 +1817,7 @@ dksearch: cannot listen on ADDRESS:PORT: REASON
 
 # SECURITY CONSIDERATIONS
 
-The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
+The public HTTP listener has no authentication unless collections and keys are set up (see COLLECTIONS AND API KEYS); the search API is read-only and intended to be public if the administrator exposes it. The one address there that writes a file for a caller who has not signed in is `/draft-server`, and only when an OnlyOffice server with a JWT secret is configured (see WRITING A DRAFT). It listens on loopback by default. To expose it, set `server.address` explicitly. Prefer a reverse proxy for TLS (not implemented here) and rate limiting.
 
 The administration interface is a separate listener (default 127.0.0.1:8081) and separate code; nothing on the public listener reaches it. Everything on it except the sign-in page and the style sheet needs a credential: a bearer token (for scripts) or a session obtained by signing in with the password or the token.
 

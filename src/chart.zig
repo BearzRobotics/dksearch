@@ -55,6 +55,18 @@ fn wrap(arena: Allocator, out: *std.ArrayList([]const u8), text: []const u8, max
     if (line.items.len > 0) try out.append(arena, line.items);
 }
 
+fn caseName(title: []const u8) bool {
+    for ([_][]const u8{ " v. ", " v ", " vs. " }) |v| if (std.mem.indexOf(u8, title, v) != null) return true;
+    return std.mem.startsWith(u8, title, "In re ") or std.mem.startsWith(u8, title, "Ex parte ");
+}
+
+/// Whether so many arrows say the same thing that writing it on each would only hide the chart.
+fn repeated(relations: []const projects.Relation) bool {
+    if (relations.len <= 10) return false;
+    for (relations[1..]) |r| if (!std.mem.eql(u8, r.label, relations[0].label)) return false;
+    return true;
+}
+
 fn boxes(arena: Allocator, p: projects.Project, part: Part) Allocator.Error![]Box {
     var reach: std.AutoHashMapUnmanaged(u32, void) = .empty;
     if (part.from != 0) {
@@ -79,10 +91,15 @@ fn boxes(arena: Allocator, p: projects.Project, part: Part) Allocator.Error![]Bo
         if (part.group != 0 and !inGroup(p, s.group, part.group)) continue;
         if (part.from != 0 and !reach.contains(s.id)) continue;
         var lines: std.ArrayList([]const u8) = .empty;
-        try wrap(arena, &lines, if (s.cite.len > 0) s.cite else s.title, 3);
-        const bold = lines.items.len;
-        if (s.cite.len > 0 and !std.mem.eql(u8, s.cite, s.title)) try wrap(arena, &lines, s.title, 2);
-        _ = bold;
+        const both = s.cite.len > 0 and s.title.len > 0 and !std.mem.eql(u8, s.cite, s.title);
+        // A case is known by its name, so that leads; anything else is known by where it is.
+        if (both and caseName(s.title)) {
+            try wrap(arena, &lines, s.title, 2);
+            try wrap(arena, &lines, s.cite, 3);
+        } else {
+            try wrap(arena, &lines, if (s.cite.len > 0) s.cite else s.title, 3);
+            if (both) try wrap(arena, &lines, s.title, 2);
+        }
         try out.append(arena, .{ .source = s, .lines = lines.items, .height = @as(i32, @intCast(lines.items.len)) * line_height + 18 });
     }
     return out.items;
@@ -197,13 +214,14 @@ fn write(w: *std.Io.Writer, p: projects.Project, all: []const Box, index: Index,
     , .{ width, height, width, height });
     try escape(w, p.title);
     try w.writeAll("</title>\n<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"8\" markerHeight=\"8\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\"/></marker></defs>\n<g id=\"arrows\" stroke=\"#333\" stroke-width=\"1.2\" fill=\"none\">\n");
+    const quiet = repeated(p.relations);
     for (p.relations) |r| {
         const a = all[index.get(r.from) orelse continue];
         const b = all[index.get(r.to) orelse continue];
         const from = edge(a, b);
         const to = edge(b, a);
         try w.print("<path d=\"M{d} {d}L{d} {d}\" marker-end=\"url(#arrow)\"/>\n", .{ from.x, from.y, to.x, to.y });
-        if (r.label.len > 0) {
+        if (r.label.len > 0 and !quiet) {
             try w.print("<text x=\"{d}\" y=\"{d}\" text-anchor=\"middle\" stroke=\"none\" fill=\"#555\" font-size=\"11\">", .{ @divTrunc(from.x + to.x, 2), @divTrunc(from.y + to.y, 2) - 3 });
             try escape(w, r.label);
             try w.writeAll("</text>\n");
@@ -296,4 +314,23 @@ test "a chart puts what is relied on below, keeps a moved box where it was put, 
     p.relations = &.{ .{ .from = 1, .to = 2 }, .{ .from = 2, .to = 1 } };
     try testing.expect((try svg(a, p, .{})) != null);
     try testing.expect((try svg(a, p, .{ .group = 9 })) == null);
+}
+
+test "a case is headed by its name, and words every arrow repeats are left off" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var relations: [11]projects.Relation = undefined;
+    for (&relations) |*r| r.* = .{ .from = 1, .to = 2, .label = "relies on" };
+    var p: projects.Project = .{
+        .title = "t",
+        .sources = &.{ .{ .id = 1, .title = "Ash v. Elm", .cite = "1 U.S. 1" }, .{ .id = 2, .title = "A sermon", .cite = "John 3:16" } },
+        .relations = &relations,
+    };
+    const drawn = (try svg(a, p, .{})).?;
+    try testing.expect(std.mem.indexOf(u8, drawn, "font-weight=\"bold\">Ash v. Elm<") != null);
+    try testing.expect(std.mem.indexOf(u8, drawn, "font-weight=\"bold\">John 3:16<") != null);
+    try testing.expect(std.mem.indexOf(u8, drawn, "relies on") == null);
+    p.relations = relations[0..2];
+    try testing.expect(std.mem.indexOf(u8, (try svg(a, p, .{})).?, "relies on") != null);
 }

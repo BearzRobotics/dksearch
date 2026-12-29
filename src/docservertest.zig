@@ -97,6 +97,23 @@ fn signed(arena: Allocator, secret: ?[]const u8, body: []const u8) Allocator.Err
     return std.fmt.allocPrint(arena, "{s},\"token\":\"{s}\"}}", .{ body[0 .. body.len - 1], token });
 }
 
+/// A saved draft, fetched from the document server at `url` (which the caller has pinned to the configured server).
+/// Redirects are not followed. Null when it did not arrive whole.
+pub fn fetchSaved(arena: Allocator, io: Io, url: []const u8) error{OutOfMemory}!?[]const u8 {
+    if (!have_http) return null;
+    const gpa = std.heap.smp_allocator;
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    cabundle.load(&client.ca_bundle, gpa, io, .builtin) catch {};
+    client.now = Io.Clock.real.now(io);
+    const got = fetch.get(&client, arena, .{ .url = url, .user_agent = "dksearch-docserver/0.1", .accept = "*/*", .max_body_bytes = max_saved_bytes }, .fromSeconds(60)) catch |e| {
+        return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    };
+    return if (got.status == 200) got.body else null;
+}
+
+const max_saved_bytes = 100 * 1024 * 1024;
+
 fn ask(client: *std.http.Client, arena: Allocator, url: []const u8, body: ?[]const u8) !if (have_http) fetch.Response else void {
     if (!have_http) return error.NotAvailable;
     return fetch.get(client, arena, .{ .url = url, .user_agent = "dksearch-docserver/0.1", .accept = "application/json", .max_body_bytes = 256 * 1024, .body = body }, .fromSeconds(timeout_s));

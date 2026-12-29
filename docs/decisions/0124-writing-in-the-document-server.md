@@ -2,24 +2,30 @@
 
 Date: 2026-12-28
 
-Status: proposed, not built
+Status: accepted
 
 ## Context
 
 Projects start documents from templates (0121). The owner wants to write them in the document server, with the
-project's sources at hand. Today the document server only views (0113).
+project's sources at hand. Until now the document server only viewed (0113).
 
-## Proposal
+## Decision
 
-- A project keeps `.docx` drafts; a template can be saved straight into one.
+- A project keeps `.docx` files; a template can be saved straight into one.
 - **Write** opens OnlyOffice in edit mode. It needs a JWT secret; without one, editing is not offered.
-- The document server sends the saved file back to an address on the public listener. It is accepted only with the
-  server's signature and a short-lived token naming the account, project and file; the file is fetched only from the
-  configured document server's address; size and kind are checked.
-- Each save is kept beside the draft it came from, so that nothing is lost.
+- The document server fetches and returns the file at `/draft-server` on the public listener. A token signed with a
+  key made from the JWT secret names the account, project and file for a day. A save is read only from a signed JWT,
+  must carry the key of the editing session now open, and is fetched from the configured server's address with only
+  the path and query taken from the message; redirects are not followed.
+- Each save keeps the state before it, up to 10.
+- That one path reads bodies up to 256 KiB without a cookie.
 - Collabora (saving over WOPI) later.
 
 ## Consequences
 
-The first way into a project that is not a signed-in browser. It also needs the document server to be allowed to
-reach dksearch at a private address.
+The first way into a project that is not a signed-in browser: whoever holds both a page's token and the document
+server's secret can replace that draft. The token is in the editor page, so it does nothing without the signature.
+The key comes from the secret so that saves still arrive after a restart. The document server must be allowed to reach
+dksearch at a private address. A disabled account takes no more saves.
+
+Tried with OnlyOffice 10.0 on one machine: typed in a headless browser, saved with Ctrl+S and by closing the page.

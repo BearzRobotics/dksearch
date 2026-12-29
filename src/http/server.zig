@@ -47,6 +47,9 @@ pub const Limits = struct {
     max_body_bytes: u32 = 0,
     /// Largest body of the chat's file upload or recording, taken only with a cookie; the handler decides whose it is. Zero: none.
     upload_max_bytes: u32 = 0,
+    /// Largest body a document server may send to say a draft was saved. It has no cookie: the handler checks its token
+    /// and signature. Zero: none.
+    draft_max_bytes: u32 = 0,
     /// On a graceful stop, how long requests already being handled may take.
     shutdown_grace_ms: u32 = 5_000,
 };
@@ -448,6 +451,7 @@ fn connection(state: *State, slot: usize, stream: net.Stream) Io.Cancelable!void
             while (sent.next()) |h| if (std.ascii.eqlIgnoreCase(h.name, "cookie")) {
                 most = @max(most, signedBodyBytes(lim, req.head.target));
             };
+            if (std.mem.startsWith(u8, req.head.target, "/draft-server?")) most = @max(most, lim.draft_max_bytes);
         }
         const too_big = clen > most or req.head.transfer_encoding != .none or req.head.expect != null;
         if (too_big) {
@@ -1161,4 +1165,16 @@ test "a range header picks a part of a file" {
     try t.expectEqual(ByteRange.outside, byteRange("bytes=1000-", 1000));
     try t.expectEqual(ByteRange.outside, byteRange("bytes=0-", 0));
     for ([_]?[]const u8{ null, "bytes=1-2,4-5", "items=0-1", "bytes=a-", "bytes=9-3" }) |v| try t.expectEqual(ByteRange.whole, byteRange(v, 1000));
+}
+
+test "a draft's save is read without a cookie, on its own path only" {
+    var h: Harness = undefined;
+    try h.startDispatch(EchoApp.dispatcher(), null, .{ .max_body_bytes = 8, .draft_max_bytes = 64 });
+    defer h.stop();
+    const saved = try h.exchange("POST /draft-server?t=a HTTP/1.1\r\nHost: x\r\nContent-Length: 20\r\nConnection: close\r\n\r\n12345678901234567890");
+    defer testing.allocator.free(saved);
+    try testing.expect(std.mem.indexOf(u8, saved, "413") == null);
+    const other = try h.exchange("POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 20\r\nConnection: close\r\n\r\n12345678901234567890");
+    defer testing.allocator.free(other);
+    try testing.expect(std.mem.startsWith(u8, other, "HTTP/1.1 413"));
 }

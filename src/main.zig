@@ -1789,6 +1789,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
         .shutdown_grace_ms = cfg.server.shutdown_grace_ms,
         .max_body_bytes = dkhttp.server.public_form_body_bytes, // the safe-search PIN form
         .upload_max_bytes = dk.attachments.max_bytes + 64 * 1024,
+        .draft_max_bytes = 256 * 1024,
     };
     var stats: dkhttp.server.Stats = .{};
     var admin_stats: dkhttp.server.Stats = .{};

@@ -135,7 +135,14 @@ pub const File = struct {
     added: i64 = 0,
     /// What the person marked in it (text files): the file itself is not written.
     marks: []const Mark = &.{},
+    /// Drafts: how many times the document server has saved it (each earlier state is kept beside it) and how many
+    /// editing sessions have ended.
+    version: u32 = 0,
+    round: u32 = 0,
 };
+
+/// The earlier states of a draft that are kept.
+pub const max_versions = 10;
 
 pub const max_marks = 1000;
 
@@ -154,6 +161,9 @@ pub const FileKind = enum {
     kra,
     blend,
     fcstd,
+    /// Word processing: a docx can be written in the document server.
+    docx,
+    odt,
 
     pub fn contentType(self: FileKind) []const u8 {
         return switch (self) {
@@ -163,6 +173,8 @@ pub const FileKind = enum {
             .pdf => "application/pdf",
             .md, .txt => "text/plain; charset=utf-8",
             .xcf, .kra, .blend, .fcstd => "application/octet-stream",
+            .docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            .odt => "application/vnd.oasis.opendocument.text",
         };
     }
 
@@ -188,8 +200,8 @@ fn fits(kind: FileKind, data: []const u8) bool {
         .svg => std.mem.indexOf(u8, data[0..@min(data.len, 64 * 1024)], "<svg") != null and std.unicode.utf8ValidateSlice(data),
         .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
         .xcf => std.mem.startsWith(u8, data, "gimp xcf"),
-        // Both are zip files.
-        .kra, .fcstd => std.mem.startsWith(u8, data, "PK\x03\x04"),
+        // All zip files.
+        .kra, .fcstd, .docx, .odt => std.mem.startsWith(u8, data, "PK\x03\x04"),
         // Plain, or compressed with zstd or gzip as Blender saves it.
         .blend => std.mem.startsWith(u8, data, "BLENDER") or std.mem.startsWith(u8, data, "\x28\xb5\x2f\xfd") or std.mem.startsWith(u8, data, "\x1f\x8b"),
     };
@@ -577,12 +589,63 @@ pub const Store = struct {
         defer held.unlock(self.io);
         var project = try self.read(arena, id) orelse return error.NotFound;
         var files: std.ArrayList(File) = .empty;
-        for (project.files) |f| if (f.id != n) try files.append(arena, f);
+        var gone_versions: u32 = 0;
+        for (project.files) |f| {
+            if (f.id != n) try files.append(arena, f) else gone_versions = f.version;
+        }
         if (files.items.len == project.files.len) return error.NotFound;
         project.files = files.items;
         project.updated = now;
         try self.write(arena, id, project);
-        Io.Dir.cwd().deleteFile(self.io, try self.filePath(arena, id, n)) catch {};
+        const path = try self.filePath(arena, id, n);
+        Io.Dir.cwd().deleteFile(self.io, path) catch {};
+        var v: u32 = 0;
+        while (v <= gone_versions) : (v += 1) Io.Dir.cwd().deleteFile(self.io, try std.fmt.allocPrint(arena, "{s}.v{d}", .{ path, v })) catch {};
+    }
+
+    /// Where the state of a draft before its save number `v + 1` is.
+    pub fn versionPath(self: *const Store, arena: Allocator, id: []const u8, n: u32, v: u32) Allocator.Error![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}.v{d}", .{ try self.filePath(arena, id, n), v });
+    }
+
+    /// A draft as the document server saved it. What was there is kept beside it. A save is not refused for lack of
+    /// space, since the work would be lost; over `space`, only the one state before this is kept. `ended` when every
+    /// editor has left.
+    pub fn saveDraft(self: *Store, arena: Allocator, id: []const u8, n: u32, data: []const u8, space: u64, ended: bool, now: i64) AddError!void {
+        if (data.len > max_file_upload) return error.TooLarge;
+        if (!fits(.docx, data)) return error.Unsupported;
+        const held = self.lock();
+        defer held.unlock(self.io);
+        var project = try self.read(arena, id) orelse return error.NotFound;
+        const files = try arena.dupe(File, project.files);
+        const file = for (files) |*f| {
+            if (f.id == n and fileKind(f.name) == .docx) break f;
+        } else return error.NotFound;
+        const cwd = Io.Dir.cwd();
+        const path = try self.filePath(arena, id, n);
+        const before = cwd.readFileAlloc(self.io, path, arena, .limited(max_file_upload + 1)) catch |e| {
+            return if (e == error.OutOfMemory) error.OutOfMemory else error.Io;
+        };
+        if (!std.mem.eql(u8, before, data)) {
+            const tmp = try std.fmt.allocPrint(arena, "{s}.tmp", .{path});
+            {
+                const f = cwd.createFile(self.io, tmp, .{ .truncate = true, .permissions = Io.File.Permissions.fromMode(0o600) }) catch return error.Io;
+                defer f.close(self.io);
+                f.writePositionalAll(self.io, data, 0) catch return error.Io;
+            }
+            cwd.rename(path, cwd, try self.versionPath(arena, id, n, file.version), self.io) catch return error.Io;
+            cwd.rename(tmp, cwd, path, self.io) catch return error.Io;
+            file.version += 1;
+            const over = try self.usedHeld(arena) -| file.size +| data.len > space;
+            const keep: u32 = if (over) 1 else max_versions;
+            var v = file.version -| (max_versions + 1);
+            while (v < file.version -| keep) : (v += 1) cwd.deleteFile(self.io, try self.versionPath(arena, id, n, v)) catch {};
+            file.size = data.len;
+        }
+        if (ended) file.round += 1;
+        project.files = files;
+        project.updated = now;
+        try self.write(arena, id, project);
     }
 
     pub fn delete(self: *Store, arena: Allocator, id: []const u8) Allocator.Error!bool {

@@ -75,7 +75,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, projects_page, project_file, project_chart, project_template, authorities_page, api_answer, api_suggest, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, draft, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -88,6 +88,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/projects/chart")) return .project_chart;
     if (std.mem.eql(u8, path, "/quote")) return .quote_page;
     if (std.mem.eql(u8, path, "/projects/file")) return .project_file;
+    if (std.mem.eql(u8, path, "/draft-server")) return .draft;
     if (std.mem.eql(u8, path, "/authorities")) return .authorities_page;
     if (std.mem.eql(u8, path, "/chat/attach")) return .chat_attach;
     if (std.mem.eql(u8, path, "/chat/keep")) return .chat_keep;
@@ -203,6 +204,8 @@ pub const Services = struct {
     translate_url: ?[]const u8 = null,
     /// A document server that office files can be opened in (`[docserver]`).
     docserver: ?*const dk.docserver.Service = null,
+    /// How a saved draft is fetched from the document server; tests put their own here.
+    draft_fetch: *const fn (Allocator, std.Io, []const u8) error{OutOfMemory}!?[]const u8 = dk.docservertest.fetchSaved,
     /// The optional AI answer over retrieved passages (`[answers]`; null when off).
     answers: ?*dk.answer.Service = null,
     /// Other search engines as a fallback (opt-in; null when `[fallback]` is off).
@@ -577,7 +580,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         if (is_api) return apiError(arena, .not_found, "not_found", "no such endpoint");
         return htmlError(arena, .not_found, "Not found", "That page does not exist.");
     }
-    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .project_file or r == .project_chart or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page) and method == .POST)) {
+    if (method != .GET and method != .HEAD and !((r == .unlock_page or r == .lock_action or r == .login_page or r == .register_page or r == .logout_action or r == .feedback_action or r == .suggest_action or r == .chats_action or r == .projects_page or r == .project_file or r == .project_chart or r == .authorities_page or r == .chat_attach or r == .chat_keep or r == .chat_dictate or r == .settings_page or r == .draft) and method == .POST)) {
         var resp = if (is_api)
             try apiError(arena, .method_not_allowed, "method_not_allowed", "use GET")
         else
@@ -589,6 +592,8 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
     // A document server's requests carry their own token (in the address, and Collabora also in an Authorization
     // header, which is not an API key): that token alone decides.
     if (r == .wopi) return wopiPage(arena, searcher, services, t.path, t.params);
+    // So is a document server saving a draft: its token and its signature are the authorization.
+    if (r == .draft) return draftServer(arena, services, method, authorization, caller, t.params);
 
     // Who is asking, and what they may see. Pages that show no documents need no key.
     switch (try scopeFor(arena, services_in, authorization, caller, method, target)) {
@@ -702,7 +707,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .sources_page => try sourcesPage(arena, searcher, services),
         .document => try documentPage(arena, searcher, services, t.path, t.params),
         .zim => try zimPage(arena, services, t.path),
-        .wopi => unreachable, // answered above
+        .wopi, .draft => unreachable, // answered above
         .other => unreachable,
     };
 }
@@ -4248,7 +4253,7 @@ fn projectPassages(arena: Allocator, searcher: dk.search.Searcher, services: Ser
         const kind = dk.projects.fileKind(f.name) orelse continue;
         if (kind != .svg and kind != .md and kind != .txt) continue;
         const data = try store.readFile(arena, id, f.id) orelse continue;
-        const said = try fileWords(arena, kind, data);
+        const said = if (kind == .docx) try draftWords(arena, store, id, f.id) else try fileWords(arena, kind, data);
         if (dk.projects.matching(said, words) == 0 and dk.projects.matching(f.name, words) == 0) continue;
         files += 1;
         try out.append(arena, .{ .title = f.name, .source = from, .origin = "mine", .view_url = try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, f.id }), .text = try dk.attachments.excerpt(arena, said, question) });
@@ -4274,7 +4279,7 @@ fn findInProject(arena: Allocator, store: *dk.projects.Store, id: []const u8, pr
         const kind = dk.projects.fileKind(f.name) orelse continue;
         if (kind != .svg and kind != .md and kind != .txt) continue;
         const data = try store.readFile(arena, id, f.id) orelse continue;
-        const said = try fileWords(arena, kind, data);
+        const said = if (kind == .docx) try draftWords(arena, store, id, f.id) else try fileWords(arena, kind, data);
         if (dk.projects.matching(said, words.items) != words.items.len) continue;
         try out.append(arena, .{ .name = f.name, .href = try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, f.id }), .snippet = around(said, words.items[0]) });
     }
@@ -4571,6 +4576,104 @@ fn fileWords(arena: Allocator, kind: dk.projects.FileKind, data: []const u8) err
     return words[0..end];
 }
 
+/// The words of a word-processing file of a project, read from where it is kept.
+fn draftWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: u32) error{OutOfMemory}![]const u8 {
+    var file = std.Io.Dir.cwd().openFile(store.io, try store.filePath(arena, id, n), .{}) catch return "";
+    defer file.close(store.io);
+    var archive: dk.ziparchive.Archive = undefined;
+    archive.open(arena, store.io, file) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
+    const got = dk.officetext.extract(arena, &archive, .docx, 512 * 1024) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
+    return got.text;
+}
+
+/// The settings for writing drafts: an OnlyOffice server that signs what it sends.
+fn draftSettings(services: Services) ?dk.docserver.Settings {
+    const svc = services.docserver orelse return null;
+    const secret = svc.settings.jwt_secret orelse return null;
+    if (svc.settings.kind != .onlyoffice or secret.len == 0) return null;
+    return svc.settings;
+}
+
+/// The editor page for the draft `file` of project `id` (docs/decisions/0124).
+fn writeDraft(arena: Allocator, services: Services, id: []const u8, file: dk.projects.File, now: i64) error{OutOfMemory}!Response {
+    const s = draftSettings(services) orelse return htmlError(arena, .not_found, "Not found", "Writing needs an OnlyOffice server with a JWT secret.");
+    const user = if (services.user) |u| u.name else "";
+    const key = dk.drafts.key(s.jwt_secret.?);
+    const token = try dk.drafts.makeToken(arena, &key, .{ .user = user, .project = id, .file = file.id, .expires = now + dk.drafts.token_ttl_seconds });
+    const address = try std.fmt.allocPrint(arena, "{s}/draft-server?t={s}", .{ s.public_url, token });
+    const session = try dk.drafts.sessionKey(arena, user, id, file.id, file.added, file.round);
+    const page = try dk.drafts.editorPage(arena, s, address, address, session, file.name, user);
+    var r = htmlResponse(arena, .ok, page.html);
+    const headers = try arena.alloc(Header, 4);
+    headers[0] = .{ .name = "content-security-policy", .value = page.csp };
+    headers[1] = no_store;
+    headers[2] = .{ .name = "referrer-policy", .value = "no-referrer" };
+    headers[3] = .{ .name = "x-content-type-options", .value = "nosniff" };
+    r.headers = headers;
+    return r;
+}
+
+/// `/draft-server?t=TOKEN`: what the document server asks while a draft is written. A GET is the draft; a POST says
+/// how the editing stands, and with status 2 or 6 where the saved file is.
+fn draftServer(arena: Allocator, services: Services, method: http.Method, authorization: ?[]const u8, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+    const s = draftSettings(services) orelse return htmlError(arena, .not_found, "Not found", "That page does not exist.");
+    const refused = struct {
+        fn at(a: Allocator) error{OutOfMemory}!Response {
+            return apiError(a, .unauthorized, "invalid_token", "the token is missing, expired or not signed by the document server");
+        }
+    }.at;
+    const svc = services.docserver.?;
+    const now = svc.now();
+    const key = dk.drafts.key(s.jwt_secret.?);
+    const target = try dk.drafts.checkToken(arena, &key, params.get("t") orelse "", now) orelse return refused(arena);
+    // The account must still be one that may sign in.
+    const store: *dk.projects.Store, const space: u64 = if (target.user.len == 0)
+        .{ services.projects orelse return refused(arena), 2 * 1024 * 1024 * 1024 }
+    else blk: {
+        const accounts = services.accounts orelse return refused(arena);
+        const user = (try accounts.load(arena)).find(target.user) orelse return refused(arena);
+        if (!user.enabled or user.pending) return refused(arena);
+        break :blk .{ try accounts.projectStore(arena, user), @as(u64, user.max_mb) * 1024 * 1024 };
+    };
+    const project = try store.load(arena, target.project) orelse return refused(arena);
+    const file = project.file(target.file) orelse return refused(arena);
+    if (dk.projects.fileKind(file.name) != .docx) return refused(arena);
+    if (method != .POST) {
+        const data = try store.readFile(arena, target.project, file.id) orelse return refused(arena);
+        return .{ .status = .ok, .content_type = "application/octet-stream", .body = data, .headers = headersWith(arena, &.{ .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
+    }
+    const said = try dk.drafts.callback(arena, s.jwt_secret.?, caller.body, authorization) orelse return refused(arena);
+    // The document server reads the answer's `error`: anything but 0 and it keeps the changes and says so.
+    const answer = struct {
+        fn with(a: Allocator, ok: bool) error{OutOfMemory}!Response {
+            var r = try jsonResponse(a, .ok, .{ .@"error" = @as(u8, if (ok) 0 else 1) });
+            r.headers = headersWith(a, &.{no_store});
+            return r;
+        }
+    }.with;
+    // 2: all have left, with changes. 4: all have left without. 6: saved while open.
+    if (said.status != 2 and said.status != 4 and said.status != 6) return answer(arena, true);
+    // Only the session that is open now may write: an old page saving late would undo what came after it.
+    const session = try dk.drafts.sessionKey(arena, target.user, target.project, file.id, file.added, file.round);
+    if (!std.mem.eql(u8, said.key, session)) return answer(arena, said.status == 4);
+    if (said.status == 4) {
+        const same = try store.readFile(arena, target.project, file.id) orelse return refused(arena);
+        store.saveDraft(arena, target.project, file.id, same, space, true, now) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return answer(arena, false),
+        };
+        return answer(arena, true);
+    }
+    if (said.filetype.len > 0 and !std.mem.eql(u8, said.filetype, "docx")) return answer(arena, false);
+    const url = try dk.drafts.rebase(arena, s.url, said.url) orelse return answer(arena, false);
+    const data = try services.draft_fetch(arena, svc.io, url) orelse return answer(arena, false);
+    store.saveDraft(arena, target.project, file.id, data, space, said.status == 2, now) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return answer(arena, false),
+    };
+    return answer(arena, true);
+}
+
 /// The authorities a file names, for adding to the project's sources.
 fn citationsIn(arena: Allocator, words: []const u8) error{OutOfMemory}![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
@@ -4601,7 +4704,7 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
             const name = part.filename orelse continue;
             _ = store.addFile(arena, id, name, part.data, projectSpace(services), now) catch |e| return switch (e) {
                 error.OutOfMemory => error.OutOfMemory,
-                error.Unsupported => htmlError(arena, .bad_request, "Not added", "Add an SVG, PNG, JPEG, PDF, Markdown or text file."),
+                error.Unsupported => htmlError(arena, .bad_request, "Not added", "Add a picture, PDF, Markdown, text, Word or OpenDocument file, or a GIMP, Krita, Blender or FreeCAD one."),
                 error.TooLarge => htmlError(arena, .payload_too_large, "Not added", "A file may be 100 MB at most."),
                 error.TooMany => htmlError(arena, .payload_too_large, "Not added", "Your project files would take more space than your account allows."),
                 error.NotFound => htmlError(arena, .not_found, "Not found", "That project is not there."),
@@ -4615,9 +4718,17 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
     const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
     const file = project.file(n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
     const kind = dk.projects.fileKind(file.name) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
+    if (kind == .docx and params.get("write") != null) return writeDraft(arena, services, id, file, now);
+    if (params.get("v")) |asked| {
+        const v = std.fmt.parseInt(u32, asked, 10) catch return htmlError(arena, .not_found, "Not found", "That version is not there.");
+        const old = std.Io.Dir.cwd().readFileAlloc(store.io, try store.versionPath(arena, id, file.id, v), arena, .limited(dk.projects.max_file_upload + 1)) catch |e| {
+            return if (e == error.OutOfMemory) error.OutOfMemory else htmlError(arena, .not_found, "Not found", "That version is no longer kept.");
+        };
+        return .{ .status = .ok, .content_type = kind.contentType(), .body = old, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"version-{d}.docx\"", .{v + 1}) }, .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
+    }
     const data = try store.readFile(arena, id, n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
     if (params.get("view") != null) {
-        const words = try fileWords(arena, kind, data);
+        const words = if (kind == .docx) try draftWords(arena, store, id, file.id) else try fileWords(arena, kind, data);
         var aw: std.Io.Writer.Allocating = .init(arena);
         const douay = std.mem.eql(u8, params.get("num") orelse "", "douay");
         var cites = try citationsIn(arena, words);
@@ -4631,7 +4742,7 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
             const copy = try dk.editing.copyName(arena, id, n, file.name);
             break :blk .{ .url = e.url, .copy = copy, .out = dk.editing.exists(store.io, arena, e.folder, copy) };
         } else null else null;
-        projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit, if (kind == .md or kind == .txt) try dk.projects.paragraphs(arena, words) else &.{}) catch return error.OutOfMemory;
+        projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit, if (kind == .md or kind == .txt) try dk.projects.paragraphs(arena, words) else &.{}, draftSettings(services) != null) catch return error.OutOfMemory;
         var resp = htmlResponse(arena, .ok, aw.written());
         resp.headers = headersWith(arena, &.{no_store});
         return resp;
@@ -4851,6 +4962,15 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
             .unplace;
         store.change(arena, id, what, now) catch |e| return projectFailure(arena, e);
         return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/chart?id={s}&view=1", .{id}));
+    }
+    if (std.mem.eql(u8, action, "new-draft")) {
+        const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+        const kind = std.meta.stringToEnum(dk.templates.Kind, form.get("kind") orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "No such template.");
+        const n = store.addFile(arena, id, try std.fmt.allocPrint(arena, "{t}.docx", .{kind}), try dk.templates.make(arena, kind, project), projectSpace(services), now) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return htmlError(arena, .bad_request, "No draft", "The draft could not be saved: there may be no room for it."),
+        };
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1", .{ id, n }));
     }
     if (std.mem.eql(u8, action, "keep-copy")) {
         const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
@@ -7894,4 +8014,63 @@ test "a table of authorities is for those signed in, takes a PDF, and is made fr
     const made = handleSigned(a, fake.searcher(), services, .POST, "/authorities", null, .{ .body = make, .cookie = cookie });
     try testing.expectEqual(http.Status.ok, made.status);
     try testing.expect(std.mem.indexOf(u8, made.body, "MCL 600.1") != null);
+}
+
+fn fakeDraftFetch(arena: Allocator, io: std.Io, url: []const u8) error{OutOfMemory}!?[]const u8 {
+    _ = io;
+    if (!std.mem.startsWith(u8, url, "http://127.0.0.1:8090/cache/")) return null;
+    return try std.fmt.allocPrint(arena, "PK\x03\x04{s}", .{url[url.len - 3 ..]});
+}
+
+test "a draft is written back only by a signed document server, from its own address, and what was there is kept" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var store: dk.projects.Store = .{ .io = testing.io, .dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}/projects", .{tmp.sub_path}) };
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var owner = try dk.owner.OwnerLogin.init(testing.allocator, testing.io, tmp.dir, 30);
+    defer owner.deinit();
+    try owner.setPassword("correct horse battery");
+    var office = try dk.docserver.Service.init(testing.io, .{ .kind = .onlyoffice, .url = "http://127.0.0.1:8090", .public_url = "http://172.17.0.1:8080", .jwt_secret = "s3cret" });
+    const services: Services = .{ .projects = &store, .owner = &owner, .docserver = &office, .draft_fetch = fakeDraftFetch };
+    const id = try store.create(a, "Travel", 1);
+    const n = try store.addFile(a, &id, "brief.docx", "PK\x03\x04old", 1 << 20, 2);
+    const set = headerValue(handleSigned(a, fake.searcher(), services, .POST, "/login", null, .{ .body = "credential=correct+horse+battery" }), "set-cookie").?;
+    const cookie = set[0..std.mem.indexOfScalar(u8, set, ';').?];
+    const file_page = try std.fmt.allocPrint(a, "/projects/file?id={s}&n={d}&view=1", .{ &id, n });
+    try testing.expect(std.mem.indexOf(u8, handleSigned(a, fake.searcher(), services, .GET, file_page, null, .{ .cookie = cookie }).body, "write=1\">Write in the document server") != null);
+    const editor = try std.fmt.allocPrint(a, "/projects/file?id={s}&n={d}&write=1", .{ &id, n });
+    try testing.expectEqual(http.Status.forbidden, handleSigned(a, fake.searcher(), services, .GET, editor, null, .{}).status);
+    const page = handleSigned(a, fake.searcher(), services, .GET, editor, null, .{ .cookie = cookie }).body;
+    const from = std.mem.indexOf(u8, page, "/draft-server?t=").?;
+    const address = page[from..std.mem.indexOfScalarPos(u8, page, from, '"').?];
+    try testing.expect(std.mem.indexOf(u8, page, "\"mode\":\"edit\"") != null);
+    // No cookie: the token is what lets the document server in.
+    try testing.expectEqualStrings("PK\x03\x04old", handleSigned(a, fake.searcher(), services, .GET, address, null, .{}).body);
+    try testing.expectEqual(http.Status.unauthorized, handleSigned(a, fake.searcher(), services, .GET, "/draft-server?t=forged.token", null, .{}).status);
+    const session = try dk.drafts.sessionKey(a, "", &id, n, 2, 0);
+    const Say = struct {
+        fn body(arena: Allocator, key: []const u8, status: u8, url: []const u8) ![]const u8 {
+            const claims = try std.fmt.allocPrint(arena, "{{\"status\":{d},\"key\":\"{s}\",\"url\":\"{s}\",\"filetype\":\"docx\"}}", .{ status, key, url });
+            return std.fmt.allocPrint(arena, "{{\"token\":\"{s}\"}}", .{try dk.docserver.jwt(arena, "s3cret", claims)});
+        }
+    };
+    const unsigned = handleSigned(a, fake.searcher(), services, .POST, address, null, .{ .body = "{\"status\":2,\"url\":\"http://127.0.0.1:8090/cache/bad\"}" });
+    try testing.expectEqual(http.Status.unauthorized, unsigned.status);
+    // Whatever host it names, only the configured server is asked.
+    const saved = handleSigned(a, fake.searcher(), services, .POST, address, null, .{ .body = try Say.body(a, session, 6, "http://evil.example/cache/one") });
+    try testing.expectEqualStrings("{\"error\":0}", std.mem.trim(u8, saved.body, "\n"));
+    try testing.expectEqualStrings("PK\x03\x04one", (try store.readFile(a, &id, n)).?);
+    const closed = handleSigned(a, fake.searcher(), services, .POST, address, null, .{ .body = try Say.body(a, session, 2, "http://x/cache/two") });
+    try testing.expectEqualStrings("{\"error\":0}", std.mem.trim(u8, closed.body, "\n"));
+    // The session is over: its late saves change nothing.
+    const late = handleSigned(a, fake.searcher(), services, .POST, address, null, .{ .body = try Say.body(a, session, 6, "http://x/cache/old") });
+    try testing.expectEqualStrings("{\"error\":1}", std.mem.trim(u8, late.body, "\n"));
+    try testing.expectEqualStrings("PK\x03\x04two", (try store.readFile(a, &id, n)).?);
+    const first = handleSigned(a, fake.searcher(), services, .GET, try std.fmt.allocPrint(a, "/projects/file?id={s}&n={d}&v=0", .{ &id, n }), null, .{ .cookie = cookie });
+    try testing.expectEqualStrings("PK\x03\x04old", first.body);
+    try store.removeFile(a, &id, n, 9);
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, try store.versionPath(a, &id, n, 0), .{}));
 }

@@ -57,7 +57,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
     }
     try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
     try esc(w, id);
-    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
 }
 
 pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
@@ -68,7 +68,7 @@ fn editForm(w: *Writer, id: []const u8, n: u32, action: []const u8, button: []co
 }
 
 /// One file: the picture, what it says, and the authorities it names, to add as sources.
-pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8) Writer.Error!void {
+pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8, can_write: bool) Writer.Error!void {
     try begin(w, f.name);
     try w.print("<p><a href=\"/projects?id={s}\">", .{id});
     try esc(w, p.title);
@@ -77,6 +77,15 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
     try w.print("</h2><p><a href=\"/projects/file?id={s}&amp;n={d}&amp;download=1\">Download</a> · <a href=\"/projects/file?id={s}&amp;n={d}\">Open</a> <span class=\"muted\">", .{ id, f.id, id, f.id });
     try writeSize(w, f.size);
     try w.writeAll("</span></p>");
+    if (kind == .docx) {
+        if (can_write) try w.print("<p><a class=\"btn\" href=\"/projects/file?id={s}&amp;n={d}&amp;write=1\">Write in the document server</a></p>", .{ id, f.id });
+        if (f.version > 0) {
+            try w.writeAll("<p class=\"muted small\">Earlier versions:");
+            var v = f.version -| dk.projects.max_versions;
+            while (v < f.version) : (v += 1) try w.print(" <a href=\"/projects/file?id={s}&amp;n={d}&amp;v={d}\">{d}</a>", .{ id, f.id, v, v + 1 });
+            try w.writeAll("</p>");
+        }
+    }
     if (edit) |e| {
         try w.writeAll("<fieldset><legend>Edit a copy</legend>");
         if (e.out) {
@@ -418,6 +427,11 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
     try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
     try w.writeAll("<p>Start writing (Word files):");
     for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| try w.print(" <a href=\"/projects/template?id={s}&amp;kind={t}\">{s}</a>", .{ id, kind, kind.title() });
+    try w.writeAll("</p><p class=\"muted small\">Or keep one in the project, to write here:</p><p>");
+    for ([_]dk.templates.Kind{ .pleading, .essay, .book }) |kind| {
+        try formStart(w, id, "new-draft");
+        try w.print("<input type=\"hidden\" name=\"kind\" value=\"{t}\"><button type=\"submit\" class=\"btn small\">{s}</button></form> ", .{ kind, kind.title() });
+    }
     try w.writeAll("</p>");
     if (p.sources.len > 1) try w.print("<p><a href=\"/projects/chart?id={s}&amp;view=1\">Relations and chart</a></p>", .{id});
 

@@ -254,6 +254,8 @@ const reporters = [_][]const u8{
     "md",     "mdapp",  "me",     "miss",   "mo",      "mont",    "nc",      "ncapp",  "nd",      "neb",     "nev",     "nh",
     "nm",     "okla",   "or",     "orapp",  "ri",      "sc",      "sd",      "tenn",   "tex",     "utah",    "vt",      "wva",
     "wyo",
+    // The early federal reports, cited by their reporter's name.
+    "fcas",   "dall",    "cranch", "wheat", "pet",     "how",     "wall",
 };
 
 /// A reporter as compared: lower-case letters and digits alone.
@@ -273,6 +275,10 @@ fn isReporter(style: Style, text: []const u8) bool {
     const plain = plainReporter(&buf, text) orelse return false;
     // `F`, `P` and `A` are reporters only with their full stop.
     if (plain.len == 1 and std.mem.indexOfScalar(u8, text, '.') == null) return false;
+    // So are these, which are also ordinary words.
+    for ([_][]const u8{ "how", "pet", "wall" }) |word| {
+        if (std.mem.eql(u8, plain, word) and std.mem.indexOfScalar(u8, text, '.') == null) return false;
+    }
     // `1974 PA 150` is a Michigan public act; Pennsylvania's reports are `Pa`.
     if (std.mem.eql(u8, text, "PA")) return false;
     for (reporters) |r| if (std.mem.eql(u8, r, plain)) return true;
@@ -1228,4 +1234,19 @@ test "a person's styles are kept by name" {
     try testing.expect(try styleText(a, testing.io, dir, "own:../../etc") == null);
     try testing.expect(try deleteStyle(a, testing.io, dir, "My court"));
     try testing.expectEqual(@as(usize, 0), (try listStyles(a, testing.io, dir)).len);
+}
+
+test "the early federal reporters are read, and the words How and Wall alone are not" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var why: []const u8 = "";
+    const style = try parseStyle(a, builtins[1].text, &why);
+    const got = try table(a, style, &.{"Ash v. Elm, 6 F. Cas. 546 (1823); Oak v. Fir, 7 How. 283 (1849). See chapter 5 How 3 and 2 Wall 4."}, 1);
+    var early: usize = 0;
+    for (got) |e| {
+        try testing.expect(std.mem.indexOf(u8, e.text, "How 3") == null and std.mem.indexOf(u8, e.text, "Wall 4") == null);
+        if (std.mem.indexOf(u8, e.text, "F. Cas. 546") != null or std.mem.indexOf(u8, e.text, "How. 283") != null) early += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), early);
 }
