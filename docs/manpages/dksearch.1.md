@@ -1186,9 +1186,16 @@ the whole internet, so prefer one of the above for administration.
 
 A project's sources can be related (`A` *relies on* `B`, or words of your own). dksearch proposes an arrow where one
 source's document holds another's citation; you add the ones that are right. The chart is an SVG, drawn with what
-relies above what is relied on, of the whole project, one group and those inside it, or what follows from one source.
+relies above what is relied on, of the whole project or one group and those inside it.
 It opens in Inkscape. Move boxes there (each as a whole), save, and give the drawing back on the chart's page: the
 places are kept when it is drawn again. For a PNG, export from Inkscape.
+
+**Trees.** Under *Trees* on the chart's page, tick up to eight sources to start from. Only what follows from them is
+drawn, each tree with its own colour and number; a source reached by several appears once, striped with each. Tick
+*hide* to take a tree out of view without moving anything else. In Inkscape each tree's arrows and boxes are layers
+(*Arrows: 1 …*, *Boxes: 1 …*), with *shared* layers for what several trees reach; hide both of a tree's layers to hide
+it. When the project has two or more kinds of relation (*relies on*, *distinguishes*), each kind has its own colour
+and line, and a key below the chart names them; past five kinds the rest are drawn as *other*.
 
 A chart drawn in **Dia** can be imported on the project's page: each box with words becomes a source in a new group,
 the first line its title and the first line holding a reference its citation, placed as it stood; each line joining two

@@ -227,6 +227,31 @@ fn relateForm(w: *Writer, id: []const u8, action: []const u8, r: dk.projects.Rel
     try w.print("\"><button type=\"submit\" class=\"btn small\">{s}</button></form>", .{button});
 }
 
+/// The chosen part as it goes in an address.
+fn writePart(w: *Writer, part: dk.chart.Part) Writer.Error!void {
+    try w.print("&amp;group={d}", .{part.group});
+    for (part.trees) |n| try w.print("&amp;tree={d}", .{n});
+    for (part.hidden) |n| try w.print("&amp;hide={d}", .{n});
+}
+
+/// The sources a tree can start from: those that lead to another.
+fn writeTreeChoice(w: *Writer, p: Project, part: dk.chart.Part) Writer.Error!void {
+    try w.print("<details{s}><summary>Trees: draw only what follows from chosen sources, each in its own colour (up to {d})</summary>", .{ if (part.trees.len > 0) " open" else "", dk.chart.max_trees });
+    for (p.sources) |s| {
+        const leads = for (p.relations) |r| {
+            if (r.from == s.id) break true;
+        } else false;
+        if (!leads) continue;
+        const chosen = std.mem.indexOfScalar(u32, part.trees, s.id);
+        try w.print("<div><label><input type=\"checkbox\" name=\"tree\" value=\"{d}\"{s}> ", .{ s.id, if (chosen != null) " checked" else "" });
+        try esc(w, if (s.title.len > 0) s.title else s.cite);
+        try w.writeAll("</label>");
+        if (chosen) |at| try w.print(" <span class=\"muted small\">tree {d}</span> <label class=\"small\"><input type=\"checkbox\" name=\"hide\" value=\"{d}\"{s}> hide</label>", .{ at + 1, s.id, if (std.mem.indexOfScalar(u32, part.hidden, s.id) != null) " checked" else "" });
+        try w.writeAll("</div>");
+    }
+    try w.writeAll("</details>");
+}
+
 pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, drawn: bool, proposed: []const dk.projects.Relation) Writer.Error!void {
     try begin(w, "Chart");
     try w.print("<p><a href=\"/projects?id={s}\">", .{id});
@@ -234,15 +259,15 @@ pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, d
     try w.writeAll("</a></p><h2 class=\"doctitle\">Relations</h2>");
     try w.print("<form action=\"/projects/chart\" method=\"get\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"view\" value=\"1\"><label>Draw the group ", .{id});
     try writeGroupChoice(w, p, "group", part.group);
-    try w.writeAll("</label> <label>Only what follows from <select name=\"from\"><option value=\"0\">(everything)</option>");
-    for (p.sources) |s| {
-        try w.print("<option value=\"{d}\"{s}>", .{ s.id, if (s.id == part.from) " selected" else "" });
-        try esc(w, if (s.cite.len > 0) s.cite else s.title);
-        try w.writeAll("</option>");
-    }
-    try w.writeAll("</select></label> <button type=\"submit\" class=\"btn\">Draw</button></form>");
+    try w.writeAll("</label>");
+    try writeTreeChoice(w, p, part);
+    try w.writeAll(" <button type=\"submit\" class=\"btn\">Draw</button></form>");
     if (drawn) {
-        try w.print("<p><a href=\"/projects/chart?id={s}&amp;group={d}&amp;from={d}&amp;download=1\">Download the chart (SVG)</a></p><p><img class=\"diagram\" style=\"max-width:100%;height:auto;background:#fff\" alt=\"The chart\" src=\"/projects/chart?id={s}&amp;group={d}&amp;from={d}\"></p>", .{ id, part.group, part.from, id, part.group, part.from });
+        try w.print("<p><a href=\"/projects/chart?id={s}", .{id});
+        try writePart(w, part);
+        try w.print("&amp;download=1\">Download the chart (SVG)</a></p><p><img class=\"diagram\" style=\"max-width:100%;height:auto;background:#fff\" alt=\"The chart\" src=\"/projects/chart?id={s}", .{id});
+        try writePart(w, part);
+        try w.writeAll("\"></p>");
     } else try w.writeAll("<p class=\"muted\">Nothing here is related to anything yet. Add a relation below.</p>");
     if (p.sources.len > 1) {
         try w.writeAll("<fieldset><legend>Add a relation</legend>");

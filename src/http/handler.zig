@@ -4862,6 +4862,18 @@ fn proposedRelations(arena: Allocator, searcher: dk.search.Searcher, services: S
     return out.items;
 }
 
+/// The first few different numbers given as `name`.
+fn numbersOf(arena: Allocator, params: query.Params, name: []const u8) error{OutOfMemory}![]const u32 {
+    var out: std.ArrayList(u32) = .empty;
+    for (try params.all(arena, name)) |text| {
+        const n = std.fmt.parseInt(u32, text, 10) catch continue;
+        if (n == 0 or std.mem.indexOfScalar(u32, out.items, n) != null) continue;
+        try out.append(arena, n);
+        if (out.items.len == dk.chart.max_trees) break;
+    }
+    return out.items;
+}
+
 /// `/projects/chart` (docs/decisions/0120): the drawing, its page with `view=1`, and a POST of a moved drawing whose
 /// box positions are to be kept.
 fn projectChart(arena: Allocator, searcher: dk.search.Searcher, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
@@ -4882,7 +4894,7 @@ fn projectChart(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     }
     const id = params.get("id") orelse "";
     const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
-    const part: dk.chart.Part = .{ .group = std.fmt.parseInt(u32, params.get("group") orelse "0", 10) catch 0, .from = std.fmt.parseInt(u32, params.get("from") orelse "0", 10) catch 0 };
+    const part: dk.chart.Part = .{ .group = std.fmt.parseInt(u32, params.get("group") orelse "0", 10) catch 0, .trees = try numbersOf(arena, params, "tree"), .hidden = try numbersOf(arena, params, "hide") };
     const drawn = try dk.chart.svg(arena, project, part);
     if (params.get("view") != null) {
         var aw: std.Io.Writer.Allocating = .init(arena);
