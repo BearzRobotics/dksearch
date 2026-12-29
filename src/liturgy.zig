@@ -29,6 +29,7 @@ pub const latin_mass =
     \\Communion Antiphon
     \\Postcommunion
     \\Ite, missa est
+    \\Placeat tibi
     \\Blessing
     \\Last Gospel
 ;
@@ -91,14 +92,15 @@ pub const evensong =
     \\Versicles and Responses
     \\Psalms
     \\First Lesson
-    \\Magnificat
+    \\Magnificat, or Cantate Domino
     \\Second Lesson
-    \\Nunc dimittis
+    \\Nunc dimittis, or Deus misereatur
     \\The Apostles' Creed
     \\Lesser Litany, Lord's Prayer and Suffrages
     \\Collect of the Day
     \\Collect for Peace
     \\Collect for Aid against all Perils
+    \\*What follows is in the 1662 book and later, not in the earlier ones.
     \\*In quires and places where they sing, here followeth the Anthem.
     \\Anthem
     \\Prayers
@@ -129,6 +131,7 @@ pub const divine_liturgy =
     \\Litanies of the Faithful
     \\Cherubic Hymn and Great Entrance
     \\Litany of Supplication
+    \\Kiss of Peace
     \\The Creed
     \\Anaphora
     \\Hymn to the Theotokos
@@ -140,6 +143,7 @@ pub const divine_liturgy =
     \\Thanksgiving
     \\Prayer behind the Ambon
     \\Blessed be the Name of the Lord
+    \\Psalm 34 (33)
     \\Dismissal
 ;
 
@@ -159,9 +163,14 @@ pub const great_vespers =
     \\Litany of Fervent Supplication
     \\Vouchsafe, O Lord
     \\Litany of Supplication
+    \\Prayer at the Bowing of Heads
+    \\*On feasts the Litiya follows.
+    \\Litiya
     \\Aposticha
     \\Song of Simeon
     \\Trisagion and Our Father
     \\Troparia
+    \\*At a vigil the loaves are blessed here.
+    \\Blessed be the Name, and Psalm 34 (33)
     \\Dismissal
 ;

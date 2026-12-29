@@ -17,4 +17,7 @@ The owner makes liturgical material, Eastern and Western, with chant in Gregorio
 
 ## Consequences
 
-The orders of service are written from general knowledge and must be checked. Byzantine neumes are not covered.
+The orders were compared with books in the owner's library: the Latin Mass with an altar missal of the 1860s, Vespers
+with a breviary of the 1880s, the Liturgy and Great Vespers with Hapgood's Service Book (1906), Evensong with the 1549
+book and a black-letter edition. Not compared, for want of a source there: the current Roman Mass, and the end of the
+1662 Evensong. Byzantine neumes are not covered.

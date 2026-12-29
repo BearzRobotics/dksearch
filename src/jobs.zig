@@ -506,7 +506,7 @@ pub const Manager = struct {
             }
             control.progress_done.store(n, .monotonic);
             if (control.isCancelled()) break;
-            if (n < items.len) self.io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch break;
+            if (n < items.len and item.content == null) self.io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch break;
         }
         if (control.isCancelled()) {
             out.state = .cancelled;

@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const build_options = @import("build_options");
 const connector = @import("connector.zig");
 const kiwix = @import("kiwix.zig");
+const usuarium = @import("usuarium.zig");
 
 const have_http = build_options.crawler;
 const http = std.http;
@@ -126,6 +127,17 @@ pub const collections = [_]Collection{
         .pause_ms = 1000,
         .command_line_only = true,
     },
+    .{
+        .name = "usuarium",
+        .title = "Usuarium: catalogue of Latin liturgical books (descriptions and links, not scans)",
+        .publisher = "Research Group of Liturgical History, Eötvös Loránd University (usuarium.elte.hu)",
+        .licence = "CC BY-NC 4.0: credit Usuarium, no commercial use. Each file carries the credit.",
+        .kind = "files",
+        .folder = "usuarium",
+        .listing = "https://usuarium.elte.hu/api/v1/sources?limit=500",
+        // Their limit: one request every five seconds.
+        .pause_ms = 5000,
+    },
 };
 
 pub fn find(name: []const u8) ?Collection {
@@ -137,6 +149,8 @@ pub const Item = struct {
     url: []const u8,
     /// Where it goes, under the collection's folder.
     path: []const u8,
+    /// The file itself, when it was made from the listing and there is nothing more to ask for.
+    content: ?[]const u8 = null,
 };
 
 /// The addresses of the links of an HTML page, as written (`href="..."` or `href='...'`).
@@ -267,6 +281,31 @@ fn schemeOk(url: []const u8, options: Options) bool {
     return std.mem.startsWith(u8, url, "https://") or (options.allow_http and std.mem.startsWith(u8, url, "http://"));
 }
 
+/// A page fetched by the `curl` program, for a server Zig's TLS cannot talk to: usuarium.elte.hu speaks only TLS 1.2
+/// and asks every visitor for a certificate (docs/decisions/0132). No shell, HTTPS only, no redirects.
+fn curlText(io: Io, arena: Allocator, url: []const u8, options: Options) Error![]const u8 {
+    if (!std.mem.startsWith(u8, url, "https://")) return error.BadAddress;
+    const r = std.process.run(arena, io, .{
+        .argv = &.{ "curl", "--silent", "--fail", "--proto", "=https", "--max-time", "60", "--user-agent", options.user_agent, "--url", url },
+        .stdout_limit = .limited(8 * 1024 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(90), .clock = .awake } },
+    }) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.FileNotFound => error.NotAvailable,
+        else => error.Network,
+    };
+    return switch (r.term) {
+        .exited => |code| switch (code) {
+            0 => r.stdout,
+            // 22 is `--fail`: the server answered with an error.
+            22 => error.Refused,
+            else => error.Network,
+        },
+        else => error.Network,
+    };
+}
+
 /// The files of `collection` (for case law, those of `reporters`). `listing` replaces the collection's own address in
 /// tests.
 pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, listing: []const u8, reporters: []const []const u8, options: Options) Error![]const Item {
@@ -283,6 +322,23 @@ pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, li
         const one = try arena.alloc(Item, 1);
         one[0] = .{ .url = listing, .path = "michigan-court-rules.pdf" };
         return one;
+    }
+    if (std.mem.eql(u8, collection.name, "usuarium")) {
+        var found: std.ArrayList(Item) = .empty;
+        // A next page is followed only if it is another page of the same list.
+        const same = listing[0 .. (std.mem.indexOfScalar(u8, listing, '?') orelse listing.len)];
+        var url = listing;
+        for (0..200) |_| {
+            const got = usuarium.parse(arena, try curlText(io, arena, url, options)) catch |e| return switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.BadPage => error.NotTheFile,
+            };
+            for (got.books) |b| try found.append(arena, .{ .url = b.url, .path = b.path, .content = b.text });
+            url = got.next orelse return found.items;
+            if (!std.mem.startsWith(u8, url, same)) return error.BadAddress;
+            io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return error.Cancelled;
+        }
+        return error.BadAddress;
     }
     // GovInfo's bulk data is a tree of folders, each with its own listing, two deep at most.
     if (std.mem.startsWith(u8, collection.listing, "https://www.govinfo.gov/")) {
@@ -332,6 +388,7 @@ const Task = union(enum) {
 
 /// Fetches one item into `dir`. See the module comment for what "already here" means.
 pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const u8, control: *connector.Control, options: Options) Error!Outcome {
+    if (item.content) |content| return write(io, arena, item.path, content, dir);
     var activity: kiwix.Activity = .{};
     activity.last_ns.store(kiwix.nowNs(io), .monotonic);
     var buffer: [2]Task = undefined;
@@ -350,6 +407,19 @@ pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
         .done => |r| r,
         .watch => |e| if (e == error.Cancelled) error.Cancelled else error.Network,
     };
+}
+
+fn write(io: Io, arena: Allocator, path: []const u8, content: []const u8, dir: []const u8) Error!Outcome {
+    const cwd = Io.Dir.cwd();
+    const final = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, path });
+    if (cwd.readFileAlloc(io, final, arena, .limited(content.len + 1))) |old| {
+        if (std.mem.eql(u8, old, content)) return .already_here;
+    } else |_| {}
+    if (std.fs.path.dirname(final)) |parent| cwd.createDirPath(io, parent) catch return error.Io;
+    const part = try std.fmt.allocPrint(arena, "{s}.part", .{final});
+    cwd.writeFile(io, .{ .sub_path = part, .data = content }) catch return error.Io;
+    cwd.rename(part, cwd, final, io) catch return error.Io;
+    return .fetched;
 }
 
 /// What the server calls this version of a file, for `If-Range`; empty when it says nothing usable.

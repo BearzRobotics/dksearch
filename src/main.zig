@@ -1119,7 +1119,7 @@ fn downloadCmd(io: Io, gpa: std.mem.Allocator, args: anytype) u8 {
             err(io, "[{d}/{d}] {s}: {t}", .{ n, count, item.path, e });
             if (e == error.DiskFull or e == error.OutOfMemory) return exit_failure;
         }
-        io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return exit_failure;
+        if (item.content == null) io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return exit_failure;
     }
     if (failed > 0) {
         err(io, "{d} file(s) failed; run the command again to try them", .{failed});

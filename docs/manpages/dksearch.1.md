@@ -1039,6 +1039,8 @@ The sources beside an answer show **Published** with a year, and the model is to
 
 A question that names one U.S. state, or cites Michigan law (MCL, MCR, MRE), is answered from that state's sources first: passages whose title, source or text shows the state take up to two thirds of the places. The rest are still drawn from everything. A question that names no state, or two, treats all sources alike. A source that never says which state it is about is not recognized.
 
+**Usuarium.** `dksearch download usuarium --dir FOLDER --yes`, or its button on the **Legal downloads** page, fetches the catalogue of Latin liturgical books kept at usuarium.elte.hu through its API (with the `curl` program, which must be installed: the site asks for something Zig's own TLS cannot answer), one request every five seconds, and writes one Markdown file a book: title, date, whose use it is, library and shelfmark, where to read it online and its Usuarium page. These are descriptions and links, not the books' texts or scans. The data is CC BY-NC 4.0: credit Usuarium and do not use it commercially. Add the folder as a source of kind `files`.
+
 # LEGAL DOWNLOADS IN THE ADMIN PANEL
 
 The **Legal downloads** page fetches the same collections as **dksearch download**, in the background. It needs `actions = true` and `download_dir` under `[admin]` (the **Legal downloads folder** setting). Each collection shows its publisher and terms beside the button. For case law, name the reporters. A download can be cancelled and started again; whole files are not fetched twice. A server that sends nothing for two minutes is given up on, and a partly fetched zip is resumed only if the server still has the version it was taken from. Afterwards, add a source for the folder and import it.
