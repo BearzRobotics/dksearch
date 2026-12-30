@@ -7,6 +7,7 @@
 //! is shown as text (escaped), never as markup, and every passage it may rely on is listed next to it.
 
 const std = @import("std");
+const thinkers = @import("thinkers.zig");
 const snippets = @import("snippets.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -617,6 +618,8 @@ pub const Turn = struct {
     balanced: bool = false,
     /// General chat: answered even without a passage.
     general: bool = false,
+    /// Whose way of reasoning was asked for (`thinkers`); empty for none.
+    thinker: []const u8 = "",
     /// Files attached to the chat when this was asked (`attachments.refs`).
     files: []const u8 = "",
     /// The research project it was asked in; empty for none.
@@ -647,6 +650,7 @@ fn copyTurn(arena: Allocator, turn: Turn) Allocator.Error!Turn {
         .draw = turn.draw,
         .balanced = turn.balanced,
         .general = turn.general,
+        .thinker = try arena.dupe(u8, turn.thinker),
         .files = try arena.dupe(u8, turn.files),
         .project = try arena.dupe(u8, turn.project),
         .question = try arena.dupe(u8, turn.question),
@@ -1021,11 +1025,11 @@ pub const Service = struct {
 
     /// The model's answer to `question` from `passages`. Counts against the per-minute limit of the whole server.
     pub fn answer(self: *Service, arena: Allocator, question: []const u8, passages: []const Passage) Error![]const u8 {
-        return self.answerTo(arena, question, passages, null, .strict, false, &.{});
+        return self.answerTo(arena, question, passages, null, .strict, false, "", &.{});
     }
 
     /// `answer`, its words given to `sink` (if any) as they are written.
-    pub fn answerTo(self: *Service, arena: Allocator, question: []const u8, passages: []const Passage, sink: ?ollama.Sink, depth: Depth, draw: bool, notes: []const []const u8) Error![]const u8 {
+    pub fn answerTo(self: *Service, arena: Allocator, question: []const u8, passages: []const Passage, sink: ?ollama.Sink, depth: Depth, draw: bool, thinker: []const u8, notes: []const []const u8) Error![]const u8 {
         if (!self.allow()) return error.Busy;
         const user = try userPrompt(arena, question, passages, if (depth != .strict) @max(self.max_chars, full_max_chars) else self.max_chars);
         const instructions = switch (depth) {
@@ -1036,7 +1040,9 @@ pub const Service = struct {
         };
         var forum = false;
         for (passages) |p| forum = forum or isForum(p.source);
-        const system = try aboutPerson(arena, if (forum) try std.mem.concat(arena, u8, &.{ instructions, weigh_instruction }) else instructions, notes);
+        var ruled = if (forum) try std.mem.concat(arena, u8, &.{ instructions, weigh_instruction }) else instructions;
+        if (thinkers.find(thinker)) |t| ruled = try std.mem.concat(arena, u8, &.{ ruled, try thinkers.rule(arena, t) });
+        const system = try aboutPerson(arena, ruled, notes);
         // A longer answer from more passages takes longer to write.
         const limit = switch (depth) {
             .strict => self.timeout_s,

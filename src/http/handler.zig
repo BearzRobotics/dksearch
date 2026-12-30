@@ -155,6 +155,8 @@ pub const Services = struct {
     /// General chat, and the person's notes (set for one question).
     general: bool = false,
     notes: []const []const u8 = &.{},
+    /// Whose way of reasoning the question asks for.
+    thinker: []const u8 = "",
     /// Original files of the sources that allow them to be opened (`serve_originals`).
     originals: ?*const dk.originals.Service = null,
     /// ZIM files whose articles can be shown from the file itself.
@@ -1652,7 +1654,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         sink = .{ .ctx = &live, .write = LiveWords.take };
     }
     try dk.answer.fit(arena, list.items, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, svc.max_chars);
-    const text = svc.answerTo(arena, q, list.items, sink, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, services.draw, services.notes) catch |e| return switch (e) {
+    const text = svc.answerTo(arena, q, list.items, sink, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, services.draw, services.thinker, services.notes) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
         error.ModelUnavailable => .unavailable,
@@ -1719,6 +1721,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     asking.balanced = mode == .balanced;
     asking.general = mode == .general;
     asking.draw = params.get("draw") != null;
+    asking.thinker = params.get("thinker") orelse "";
     const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
     switch (outcome) {
         .off => return apiError(arena, .not_found, "answers_off", "answers are not turned on on this server ([answers])"),
@@ -3958,8 +3961,10 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         try attached.append(arena, p);
     };
     chat.files = names.items;
+    // Chosen with the question, or else what the chat was last asked with.
+    chat.thinker = if (dk.thinkers.find(params.get("thinker") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].thinker else "")) |t| t.key else "";
     const files = try std.mem.join(arena, ",", refs_kept.items);
-    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and std.mem.eql(u8, chat.turns[chat.turns.len - 1].thinker, chat.thinker) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
     // An account's limits are checked before the model is asked anything.
     var full_up: ?[]const u8 = null;
     if (services.user) |u| if (store) |st| {
@@ -3981,6 +3986,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         asking.draw = draw;
         asking.balanced = balanced;
         asking.general = general;
+        asking.thinker = chat.thinker;
         if (prefs) |p| if (p.enabled) {
             asking.notes = p.notes;
         };
@@ -4001,7 +4007,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .origin = p.origin, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .files = files, .project = chat.project };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .thinker = chat.thinker, .files = files, .project = chat.project };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);

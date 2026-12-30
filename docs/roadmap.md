@@ -68,6 +68,8 @@ Earlier items still waiting: finding the right section (ADR 0088), a crawl front
 
 **Built first** from the research-engine design: works split out of anthologies, a few metadata fields filled from folder and file names with lasting corrections, and filtering by them (section 21).
 
+Planned with research projects and not yet built: a devil's advocate chat mode, which argues the strongest case against your position, even when you are right, from your library's sources for the other side.
+
 Not yet placed in the order: GovInfo and CourtListener, US and other countries' sources, law reviews, a fuller citation test, two-factor and organisation sign-in.
 
 ## Next

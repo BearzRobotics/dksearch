@@ -275,6 +275,8 @@ pub const Chat = struct {
     /// Which answer modes may be chosen, in the order of `dk.answer.Depth`, and the one chosen.
     modes: [4]bool = .{ true, true, true, false },
     mode: dk.answer.Depth = .strict,
+    /// Whose way of reasoning is chosen (`dk.thinkers`); empty for none.
+    thinker: []const u8 = "",
     /// There is a settings page for this visitor.
     has_settings: bool = false,
     /// May copy an attached file into the library.
@@ -320,6 +322,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try writeEscaped(w, t.question);
             try w.writeAll("</p>");
         }
+        if (dk.thinkers.find(t.thinker)) |who| try w.print("<p class=\"understood muted small\">Reasoned as {s} would</p>", .{who.name});
         const deep = t.full or t.balanced or t.general;
         try w.writeAll(if (deep) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
         var part: Part = .documents;
@@ -388,6 +391,9 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         try writeProjectOptions(w, c.projects, c.project);
         try w.writeAll("</select> <span class=\"muted small\">its sources and files are read first</span></label>");
     }
+    try w.writeAll("<label class=\"full-choice\">Reason as <select name=\"thinker\"><option value=\"\">nobody in particular</option>");
+    for (dk.thinkers.all) |t| try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ t.key, if (std.mem.eql(u8, c.thinker, t.key)) " selected" else "", t.name });
+    try w.writeAll("</select></label>");
     const draw = c.turns.len > 0 and c.turns[c.turns.len - 1].draw;
     if (c.modes[2] and !c.has_settings) try w.print("<label class=\"full-choice\"><input type=\"checkbox\" name=\"draw\" value=\"1\"{s}> With diagrams (fuller answers)</label>", .{if (draw) " checked" else ""});
     // Which sources to answer from: inside the form, so that the choice goes with each follow-up.

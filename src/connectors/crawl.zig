@@ -49,7 +49,18 @@ const xml = @import("../xml.zig");
 pub const kind = "crawl";
 pub const default_delay_ms: u32 = 1000;
 pub const min_delay_ms: u32 = 100;
+/// The least `delay_ms` of a source with `ignore_robots`: the site has not agreed to this crawl, so it is slow.
+pub const ignored_robots_delay_ms: u32 = 5000;
 pub const max_delay_ms: u32 = 3_600_000;
+
+fn spacing(configured: ?i64, ignore_robots: bool) u32 {
+    const delay: u32 = if (configured) |d| @intCast(d) else default_delay_ms;
+    return if (ignore_robots) @max(delay, ignored_robots_delay_ms) else delay;
+}
+
+fn delayOf(source: config.Source) u32 {
+    return spacing(source.optionInt("delay_ms"), source.optionBool("ignore_robots") orelse false);
+}
 pub const default_max_page_bytes: u32 = 2 * 1024 * 1024;
 pub const hard_max_page_bytes: u32 = 32 * 1024 * 1024;
 /// The same for a PDF or office file, where those are read (`pdf_text`, `office`).
@@ -360,7 +371,7 @@ pub const CrawlConnector = struct {
             .name = name,
             .user_agent = user_agent,
             .seeds_file = seeds_file,
-            .delay_ms = @intCast(source.optionInt("delay_ms") orelse default_delay_ms),
+            .delay_ms = delayOf(source),
             .max_page_bytes = @intCast(source.optionInt("max_page_bytes") orelse default_max_page_bytes),
             .max_depth = @intCast(source.optionInt("max_depth") orelse default_max_depth),
             .max_pages = @intCast(source.optionInt("max_pages") orelse default_max_pages),
@@ -3266,6 +3277,17 @@ test "robots.txt applies to followed links too" {
     try crawlWith(&srv, &tmp, srv.url(&b, "/"), 5, 100, &got, &ctl);
     try testing.expectEqual(@as(usize, 0), srv.count("/deep1"));
     try testing.expect(hasId(&got, "/a"));
+}
+
+test "a source that ignores robots.txt is never asked faster than once in five seconds" {
+    const Case = struct { ignore: bool, delay: ?i64, want: u32 };
+    for ([_]Case{
+        .{ .ignore = false, .delay = null, .want = default_delay_ms },
+        .{ .ignore = false, .delay = 100, .want = 100 },
+        .{ .ignore = true, .delay = null, .want = ignored_robots_delay_ms },
+        .{ .ignore = true, .delay = 100, .want = ignored_robots_delay_ms },
+        .{ .ignore = true, .delay = 20_000, .want = 20_000 },
+    }) |c| try testing.expectEqual(c.want, spacing(c.delay, c.ignore));
 }
 
 test "ignore_robots fetches what robots.txt disallows and still keeps its crawl delay" {
