@@ -30,6 +30,7 @@ const api = @import("../connector.zig");
 const doc = @import("../document.zig");
 const events = @import("../events.zig");
 const avmeta = @import("../avmeta.zig");
+const transcribe = @import("../transcribe.zig");
 const dk_image = @import("../image.zig");
 const drawing = @import("../drawing.zig");
 const svgtext = @import("../svgtext.zig");
@@ -76,7 +77,7 @@ fn captionOf(a: Allocator, text: []const u8, n: usize) Allocator.Error![]const u
     }
     return out.items;
 }
-const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude", "split_by_outline", "catalog", "file_names", "folder_tags", "extensions" };
+const allowed_options = [_][]const u8{ "path", "max_file_bytes", "language", "serve_originals", "pdf_text", "pdf_workers", "max_pdf_bytes", "pdf_timeout_seconds", "media", "office", "html", "code", "images", "markdown_images", "markdown_image_min_px", "pdf_dir", "exclude", "split_by_outline", "catalog", "file_names", "folder_tags", "extensions", "transcribe", "whisper_model", "transcript_dir", "whisper_command" };
 
 /// Checks a source's options without touching the filesystem.
 pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!void {
@@ -139,7 +140,7 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             return error.WrongType;
         };
     }
-    inline for (.{ "file_names", "serve_originals", "pdf_text", "media", "office", "html", "code", "images", "markdown_images" }) |bool_key| {
+    inline for (.{ "file_names", "serve_originals", "pdf_text", "media", "office", "html", "code", "images", "markdown_images", "transcribe" }) |bool_key| {
         if (source.option(bool_key)) |v| switch (v) {
             .boolean => {},
             else => {
@@ -147,6 +148,22 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
                 return error.WrongType;
             },
         };
+    }
+    inline for (.{ "whisper_model", "transcript_dir", "whisper_command" }) |text_key| {
+        if (source.option(text_key)) |v| if (v != .string or v.string.len == 0) {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}]." ++ text_key, .{source.name}) catch text_key, "expected a string that is not empty", .{});
+            return error.WrongType;
+        };
+    }
+    if (source.optionBool("transcribe") orelse false) {
+        for ([_][]const u8{ "whisper_model", "transcript_dir" }) |needed| if (source.option(needed) == null) {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].{s}", .{ source.name, needed }) catch needed, "needed with transcribe = true", .{});
+            return error.InvalidValue;
+        };
+        if (!(source.optionBool("media") orelse false)) {
+            diag.set("", std.fmt.bufPrint(&kbuf, "source[{s}].transcribe", .{source.name}) catch "transcribe", "needs media = true", .{});
+            return error.InvalidValue;
+        }
     }
     inline for (.{ .{ "max_pdf_bytes", 1, max_pdf_file_bytes }, .{ "pdf_timeout_seconds", 1, 3600 }, .{ "markdown_image_min_px", 1, 10_000 } }) |opt| {
         if (source.option(opt[0])) |v| {
@@ -217,6 +234,8 @@ pub const FilesConnector = struct {
     pdf_cache: std.StringHashMapUnmanaged(PdfResult) = .empty,
     /// Index audio and video through `ffprobe` and their subtitle or lyrics files (`media = true`).
     media: bool,
+    /// Write out the speech of recordings that have no subtitle file (`transcribe = true`).
+    speech: ?transcribe.Settings = null,
     /// Index Word (`docx`), OpenDocument text (`odt`) and `epub` files (`office = true`).
     office: bool,
     /// Index `.html` and `.htm` files as web pages (`html = true`).
@@ -294,6 +313,12 @@ pub const FilesConnector = struct {
             .exclude = exclude,
             .pdf_text = source.optionBool("pdf_text") orelse false,
             .media = source.optionBool("media") orelse false,
+            .speech = if (source.optionBool("transcribe") orelse false) .{
+                .command = try gpa.dupe(u8, if (source.option("whisper_command")) |v| v.string else "whisper-cli"),
+                .model = try gpa.dupe(u8, source.option("whisper_model").?.string),
+                .dir = try gpa.dupe(u8, source.option("transcript_dir").?.string),
+                .language = if (language) |l| l[0..@min(l.len, 2)] else "auto",
+            } else null,
             .pdf_workers = @intCast(source.optionInt("pdf_workers") orelse default_pdf_workers),
             .max_pdf_bytes = @intCast(source.optionInt("max_pdf_bytes") orelse @as(i64, @intCast(default_max_pdf_bytes))),
             .pdf_timeout_s = @intCast(source.optionInt("pdf_timeout_seconds") orelse default_pdf_timeout_seconds),
@@ -311,6 +336,11 @@ pub const FilesConnector = struct {
         self.gpa.free(self.split);
         self.gpa.free(self.catalog_path);
         self.gpa.free(self.pdf_dir);
+        if (self.speech) |s| {
+            self.gpa.free(s.command);
+            self.gpa.free(s.model);
+            self.gpa.free(s.dir);
+        }
         self.gpa.free(self.extensions);
         self.gpa.free(self.name);
         self.gpa.free(self.exclude);
@@ -462,6 +492,11 @@ pub const FilesConnector = struct {
             std.debug.print("files source \"{s}\": media = true needs the ffprobe program (on Ubuntu: sudo apt install ffmpeg), and it could not be run\n", .{self.name});
             return error.SourceFailed;
         }
+        if (self.speech) |speech| if (!transcribe.works(self.gpa, io, speech)) {
+            events.add(io, .@"error", .program, "source {s}: whisper.cpp or its model cannot be used", .{self.name});
+            std.debug.print("files source \"{s}\": transcribe = true needs ffmpeg, whisper.cpp ({s}) and the model file {s}, and one of them cannot be used\n", .{ self.name, speech.command, speech.model });
+            return error.SourceFailed;
+        };
         if (self.pdf_text and !pdftotextWorks(self.gpa, io)) {
             events.add(io, .@"error", .program, "source {s}: pdftotext could not be run", .{self.name});
             std.debug.print("files source \"{s}\": pdf_text = true needs the pdftotext program (on Ubuntu: sudo apt install poppler-utils), and it could not be run\n", .{self.name});
@@ -1157,6 +1192,16 @@ fn readMediaImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, s
     // The text that makes the file findable: its tags, its name and whatever words come with it.
     var text: std.ArrayList(u8) = .empty;
     mediaText(arena, &text, info, stem_name, fmt, dir, io, self, rel) catch return .out_of_memory;
+    const subtitled = self.sidecars.get(rel[0 .. rel.len - avmeta.extensionOf(rel).len - 1]) != null;
+    if (!subtitled) if (self.speech) |speech| {
+        if (transcribe.transcript(arena, io, speech, path, rel, st.mtime.nanoseconds, info.duration_seconds)) |srt| {
+            const words = transcribe.timed(arena, srt) catch return .out_of_memory;
+            if (words.len > 0) text.print(arena, "\nTranscript (written by machine, may be wrong):\n{s}\n", .{words}) catch return .out_of_memory;
+        } else |e| {
+            if (e == error.OutOfMemory) return .out_of_memory;
+            events.add(io, .warning, .program, "source {s}: {s} could not be transcribed", .{ self.name, rel });
+        }
+    };
 
     var extras: std.ArrayList(doc.Extra) = .empty;
     mediaExtras(arena, &extras, info, st.size) catch return .out_of_memory;
@@ -2086,6 +2131,25 @@ test "images = true: pictures are found by their folders and names, with size, o
     // EXIF text reaches the words (the description of the test photo).
     const exif_hits = try e.hits("Canon");
     try testing.expect(exif_hits <= 1);
+}
+
+test "transcribe = true: a recording's kept transcript is in its text; the options need each other" {
+    if (!ffprobeWorks(testing.allocator, testing.io)) return error.SkipZigTest;
+    var diag: config.Diagnostic = .{};
+    const talks = struct {
+        fn of(options: []const config.Option) config.Source {
+            return .{ .name = "talks", .kind = "files", .options = options };
+        }
+    }.of;
+    const path: config.Option = .{ .key = "path", .value = .{ .string = "/x" } };
+    const on: config.Option = .{ .key = "transcribe", .value = .{ .boolean = true } };
+    const media: config.Option = .{ .key = "media", .value = .{ .boolean = true } };
+    const model: config.Option = .{ .key = "whisper_model", .value = .{ .string = "/m" } };
+    const dir: config.Option = .{ .key = "transcript_dir", .value = .{ .string = "/t" } };
+    try validate(talks(&.{ path, media, on, model, dir }), &diag);
+    try testing.expectError(error.InvalidValue, validate(talks(&.{ path, on, model, dir }), &diag));
+    try testing.expectError(error.InvalidValue, validate(talks(&.{ path, media, on, dir }), &diag));
+    try testing.expectError(error.InvalidValue, validate(talks(&.{ path, media, on, model }), &diag));
 }
 
 test "media = true: audio is found by its name, with its subtitle or lyrics text, and file size is the file's" {

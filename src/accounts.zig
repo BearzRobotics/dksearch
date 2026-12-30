@@ -51,6 +51,7 @@ pub const User = struct {
     strict: bool = true,
     balanced: bool = true,
     general: bool = false,
+    against: bool = false,
     default_mode: []const u8 = "",
     /// Parts of the administration interface: everything; imports and downloads; safe search; ordinary accounts.
     admin: bool = false,

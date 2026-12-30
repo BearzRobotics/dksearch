@@ -154,3 +154,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0135 | Published journals: downloading and reading them |
 | 0136 | Byzantine chant scores are Neanes files |
 | 0137 | A chat can reason as a philosopher |
+| 0138 | A devil's advocate chat mode |
+| 0139 | Recordings are transcribed while being indexed |

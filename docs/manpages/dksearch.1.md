@@ -548,6 +548,8 @@ An unsaved conversation is held in memory, its last 30 exchanges, until the serv
 
 **Reasoning as a philosopher.** **Reason as**, under the question box, has the model examine the question as Socrates, Plato, Aristotle, Cicero, Augustine, Thomas Aquinas or Immanuel Kant would (`thinker=socrates`, `plato`, `aristotle`, `cicero`, `augustine`, `aquinas` or `kant`, also on `/api/v1/answer`). It works with every answer mode, stays for later questions until changed, and does not relax the rules on sources: what a model says in their manner is not a quotation from them, nor proof of what they held.
 
+**Devil's advocate.** The mode **Devil's advocate** (`mode=against`) argues the strongest case against the position you state, or the side your question leans to, even when you are right: it names that position, gives the objections, and ends with what you must answer. It searches your library for the other side's words as well, and marks each sentence that names no source. Like general chat it is ticked per account, off until then, and not offered to visitors. **Reason as** works with it too.
+
 **Attaching files.** Someone signed in, whose account may attach files, can add up to five text, Markdown, SVG, PNG or JPEG files (10 MB each) to a chat. The chat answers from them as well as from the library and cites them as *file attached to this chat*; of a long text, the parts sharing words with the question are used, and SVG is read as text. Pictures need a model that sees (such as gemma4). The files are kept beside the account's chats, are not indexed, and go when the chat or account is deleted; one attached and never asked about stays until the account is removed. An administrator also gets **Add to my library**, when `library_folder` under `[answers]` names a folder: the file is copied there, and becomes searchable when a files source covering that folder is next imported.
 
 **Preferred sources.** A source ticked as preferred (`preferred = true`, or the box on its page in the administration interface), for instance the Bibles and catechisms you hold to, is searched by itself as well, and up to half of the passages given to the model come from preferred sources, ahead of the rest, when they match the question at least half as well as the best passage found anywhere. Prefaces and notes that are marked as an editor's do not go first. Sources not picked for a question, or not allowed to the caller, stay out. Search results are not affected.
@@ -610,7 +612,18 @@ The same values are kept as fields, so `meta.artist:davis`, `meta.genre:jazz`, `
 
 A subtitle or lyrics file next to a media file (`talk.srt`, `talk.en.srt`, `talk.vtt`, `song.lrc`; up to three, each up to 2 MiB) is not a document of its own: its words, without timestamps, styling or cue numbers, are added to the media file's text, so a search finds what is said or sung. A file **ffprobe** cannot read is refused. Each probe has a 30 second limit.
 
-Nothing here transcribes speech; that is on the roadmap as an optional step. The files are listed in the viewer but not played: serving them for playback is also on the roadmap.
+**Transcribing.** With `transcribe = true` as well, a recording that has no subtitle or lyrics file beside it is written out as text while it is imported, so what is said in it can be searched and asked about. It needs **ffmpeg** and **whisper.cpp** (its `whisper-cli` program and a model file, such as `ggml-small.bin`), and two more settings: `whisper_model`, the model's path, and `transcript_dir`, a folder outside the source where each transcript is kept as `.srt` under the recording's own path. A kept transcript is used again until the recording changes, so you may correct one by hand and re-import. `whisper_command` names the program when it is not on the path. The source's `language` is passed on; without one the model detects it. These are set in the configuration file, not the administration interface. Without a graphics card it is slow, one recording at a time, and machine transcripts have errors. ffmpeg and whisper.cpp then read your files: keep them updated.
+
+    [[source]]
+    name = "talks"
+    kind = "files"
+    path = "/srv/talks"
+    media = true
+    transcribe = true
+    whisper_model = "/srv/models/ggml-small.bin"
+    transcript_dir = "/srv/transcripts"
+
+The text has a time mark about once a minute; a result does not yet start playback there. The files are listed in the viewer but not played: serving them for playback is also on the roadmap.
 
 Original files with `serve_originals = true`: the viewer page of a document gets an "Open the original file" button (address `/doc/ID/file` on the search server). A file is read only from inside the source's `path` (symbolic links are resolved first, so a link cannot lead out of it), and only up to 64 MiB.
 

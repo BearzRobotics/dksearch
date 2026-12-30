@@ -21,6 +21,7 @@ pub const projects = @import("projects.zig");
 pub const byzantine = @import("byzantine.zig");
 pub const drawing = @import("drawing.zig");
 pub const thinkers = @import("thinkers.zig");
+pub const transcribe = @import("transcribe.zig");
 pub const svgtext = @import("svgtext.zig");
 pub const scores = @import("scores.zig");
 pub const scripture = @import("scripture.zig");
@@ -135,6 +136,7 @@ test {
     _ = scores;
     _ = drawing;
     _ = thinkers;
+    _ = transcribe;
     _ = svgtext;
     _ = scripture;
     _ = quoting;

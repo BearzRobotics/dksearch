@@ -154,6 +154,7 @@ pub const Services = struct {
     attached: []const dk.answer.Passage = &.{},
     /// General chat, and the person's notes (set for one question).
     general: bool = false,
+    against: bool = false,
     notes: []const []const u8 = &.{},
     /// Whose way of reasoning the question asks for.
     thinker: []const u8 = "",
@@ -1538,7 +1539,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     var chunks: []const std.json.Value = &.{};
     var timed_out = false;
     // A fuller answer reads more passages, from more documents.
-    const deep = services.full or services.balanced or services.general;
+    const deep = services.full or services.balanced or services.general or services.against;
     const room: u32 = if (deep) @max(svc.passages, dk.answer.full_passages) else svc.passages;
     // More are fetched when the model is to weed them, so that enough remain.
     const wanted: u32 = if (svc.check) room + room / 2 else room;
@@ -1588,6 +1589,11 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
                 chunks = try stateFirst(arena, state, everything, chunks, wanted);
             }
         }
+    }
+    // The devil's advocate reads what the other side would write before what matched the question.
+    if (services.against) {
+        const words = try svc.opposingWords(arena, q);
+        if (words.len > 0) chunks = try inTurn(arena, &.{ try retrieveChunks(arena, searcher, services, wanted, words, null, null, &timed_out), chunks }, wanted);
     }
     var list: std.ArrayList(dk.answer.Passage) = .empty;
     if (deep) chunks = try spread(arena, chunks, dk.answer.full_per_document);
@@ -1645,7 +1651,7 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     list.shrinkRetainingCapacity(@min(list.items.len, room));
     // The person's own files come first, and are never weeded out.
     try list.insertSlice(arena, 0, services.attached);
-    if (list.items.len == 0 and !services.general) return if (timed_out) .timed_out else .no_passages;
+    if (list.items.len == 0 and !services.general and !services.against) return if (timed_out) .timed_out else .no_passages;
     var live: LiveWords = undefined;
     var sink: ?dk.ollama.Sink = null;
     if (services.live) |out| {
@@ -1653,8 +1659,9 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
         live.status(try std.fmt.allocPrint(arena, "Reading {d} passages and writing…", .{list.items.len}));
         sink = .{ .ctx = &live, .write = LiveWords.take };
     }
-    try dk.answer.fit(arena, list.items, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, svc.max_chars);
-    const text = svc.answerTo(arena, q, list.items, sink, if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict, services.draw, services.thinker, services.notes) catch |e| return switch (e) {
+    const depth: dk.answer.Depth = if (services.against) .against else if (services.general) .general else if (services.full) .full else if (services.balanced) .balanced else .strict;
+    try dk.answer.fit(arena, list.items, depth, svc.max_chars);
+    const text = svc.answerTo(arena, q, list.items, sink, depth, services.draw, services.thinker, services.notes) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.Busy => .busy,
         error.ModelUnavailable => .unavailable,
@@ -1720,6 +1727,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     asking.full = mode == .full;
     asking.balanced = mode == .balanced;
     asking.general = mode == .general;
+    asking.against = mode == .against;
     asking.draw = params.get("draw") != null;
     asking.thinker = params.get("thinker") orelse "";
     const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
@@ -3927,6 +3935,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const full = mode == .full;
     const balanced = mode == .balanced;
     const general = mode == .general;
+    const against = mode == .against;
     // Someone with a settings page chooses diagrams there; others, beside the question.
     const draw = full and if (prefs) |p| p.diagrams else params.get("draw") != null;
     const files_dir = try filesDir(arena, services);
@@ -3964,7 +3973,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     // Chosen with the question, or else what the chat was last asked with.
     chat.thinker = if (dk.thinkers.find(params.get("thinker") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].thinker else "")) |t| t.key else "";
     const files = try std.mem.join(arena, ",", refs_kept.items);
-    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and std.mem.eql(u8, chat.turns[chat.turns.len - 1].thinker, chat.thinker) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and chat.turns[chat.turns.len - 1].against == against and std.mem.eql(u8, chat.turns[chat.turns.len - 1].thinker, chat.thinker) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
     // An account's limits are checked before the model is asked anything.
     var full_up: ?[]const u8 = null;
     if (services.user) |u| if (store) |st| {
@@ -3986,6 +3995,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         asking.draw = draw;
         asking.balanced = balanced;
         asking.general = general;
+        asking.against = against;
         asking.thinker = chat.thinker;
         if (prefs) |p| if (p.enabled) {
             asking.notes = p.notes;
@@ -4007,7 +4017,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .origin = p.origin, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .thinker = chat.thinker, .files = files, .project = chat.project };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .against = against, .thinker = chat.thinker, .files = files, .project = chat.project };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);
@@ -4065,14 +4075,15 @@ fn allowsMode(services: Services, mode: dk.answer.Depth) bool {
         .balanced => u.balanced,
         .full => u.fuller,
         .general => u.general,
+        .against => u.against,
     };
-    return mode != .general or services.is_owner;
+    return (mode != .general and mode != .against) or services.is_owner;
 }
 
 /// The first of `wanted` that is allowed, else the first allowed mode.
 fn pickMode(services: Services, wanted: []const []const u8) dk.answer.Depth {
     for (wanted) |name| if (std.meta.stringToEnum(dk.answer.Depth, name)) |mode| if (allowsMode(services, mode)) return mode;
-    for ([_]dk.answer.Depth{ .strict, .balanced, .full, .general }) |mode| if (allowsMode(services, mode)) return mode;
+    for ([_]dk.answer.Depth{ .strict, .balanced, .full, .general, .against }) |mode| if (allowsMode(services, mode)) return mode;
     return .strict;
 }
 
@@ -4081,7 +4092,7 @@ fn paramMode(params: query.Params) []const u8 {
 }
 
 fn modeOf(turn: dk.answer.Turn) []const u8 {
-    return if (turn.general) "general" else if (turn.full) "full" else if (turn.balanced) "balanced" else "strict";
+    return if (turn.against) "against" else if (turn.general) "general" else if (turn.full) "full" else if (turn.balanced) "balanced" else "strict";
 }
 
 fn profilePath(arena: Allocator, store: *const dk.chats.Store) error{OutOfMemory}![]const u8 {
@@ -8371,6 +8382,15 @@ test "settings, answer modes and attached files are each account's own, within w
     try accounts.put(testing.allocator, a, ticked, "");
     try testing.expectEqual(http.Status.ok, handleSigned(a, fake.searcher(), marking, .POST, "/feedback", null, mark).status);
     try testing.expect(std.mem.indexOf(u8, try tmp.dir.readFileAlloc(testing.io, dk.feedback.answers_file, a, .limited(10_000)), "\"answer\":\"yes\"") != null);
+    // The devil's advocate is offered only to an account ticked for it, and the tick is kept.
+    try testing.expect(std.mem.indexOf(u8, handleSigned(a, fake.searcher(), services, .GET, "/chat?mode=against", null, tyler).body, "value=\"against\"") == null);
+    var arguing = (try accounts.load(a)).find("tyler").?;
+    arguing.against = true;
+    try accounts.put(testing.allocator, a, arguing, "");
+    try testing.expect((try accounts.load(a)).find("tyler").?.against);
+    const offered = handleSigned(a, fake.searcher(), services, .GET, "/chat?mode=against", null, tyler).body;
+    try testing.expect(std.mem.indexOf(u8, offered, "value=\"against\" selected") != null);
+    try testing.expect(std.mem.indexOf(u8, offered, "<option value=\"socrates\">Socrates</option>") != null);
     try testing.expectEqual(http.Status.bad_request, handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .cookie = cookies[0], .body = "hello" }).status);
     try testing.expect(handleSigned(a, fake.searcher(), services, .POST, "/chat/dictate", null, .{ .body = "RIFF" }).status != .ok);
 }

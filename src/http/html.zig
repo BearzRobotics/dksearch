@@ -273,7 +273,7 @@ pub const Chat = struct {
     /// Keeps research projects: each source offers to be saved to one.
     may_save: bool = false,
     /// Which answer modes may be chosen, in the order of `dk.answer.Depth`, and the one chosen.
-    modes: [4]bool = .{ true, true, true, false },
+    modes: [5]bool = .{ true, true, true, false, false },
     mode: dk.answer.Depth = .strict,
     /// Whose way of reasoning is chosen (`dk.thinkers`); empty for none.
     thinker: []const u8 = "",
@@ -323,16 +323,16 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
             try w.writeAll("</p>");
         }
         if (dk.thinkers.find(t.thinker)) |who| try w.print("<p class=\"understood muted small\">Reasoned as {s} would</p>", .{who.name});
-        const deep = t.full or t.balanced or t.general;
+        const deep = t.full or t.balanced or t.general or t.against;
         try w.writeAll(if (deep) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
         var part: Part = .documents;
-        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced or t.general) &part else null);
+        if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced or t.general or t.against) &part else null);
         if (deep) try w.writeAll("</div>");
         // The script puts the two buttons here.
         if (c.may_mark and t.answer.len > 0) {
             try w.writeAll("<p class=\"marks\" data-q=\"");
             try writeEscaped(w, t.question);
-            try w.print("\" data-mode=\"{s}\" data-sources=\"", .{if (t.full) "full" else if (t.balanced) "balanced" else if (t.general) "general" else "strict"});
+            try w.print("\" data-mode=\"{s}\" data-sources=\"", .{if (t.full) "full" else if (t.balanced) "balanced" else if (t.general) "general" else if (t.against) "against" else "strict"});
             for (t.sources, 0..) |s, n| {
                 if (n > 0) try w.writeByte(' ');
                 try writeEscaped(w, markedAs(s));
@@ -377,7 +377,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
     if (c.may_upload) try w.writeAll("<label class=\"attach-pick\" title=\"Attach a text, Markdown, SVG, PNG or JPEG file\"><span aria-hidden=\"true\">+</span><input type=\"file\" name=\"file\" form=\"attach\" accept=\".txt,.md,.svg,.png,.jpg,.jpeg\" aria-label=\"Attach a file\"></label>");
     try w.writeAll("<textarea name=\"q\" rows=\"1\" required minlength=\"3\" maxlength=\"1000\" placeholder=\"Ask a question\" title=\"Enter sends, Shift+Enter starts a new line\" aria-label=\"Ask a question\" enterkeyhint=\"send\"></textarea>");
     try w.writeAll("<select name=\"mode\" aria-label=\"How to answer\">");
-    for ([_][3][]const u8{ .{ "strict", "Strict", "What the passages say" }, .{ "balanced", "Balanced", "Compared and connected, sources only" }, .{ "full", "Fuller", "Sources, then the model's own knowledge" }, .{ "general", "General chat", "Helped by your sources when they apply" } }, 0..) |m, n| {
+    for ([_][3][]const u8{ .{ "strict", "Strict", "What the passages say" }, .{ "balanced", "Balanced", "Compared and connected, sources only" }, .{ "full", "Fuller", "Sources, then the model's own knowledge" }, .{ "general", "General chat", "Helped by your sources when they apply" }, .{ "against", "Devil's advocate", "The strongest case against your position" } }, 0..) |m, n| {
         if (c.modes[n]) try w.print("<option value=\"{s}\"{s} title=\"{s}\">{s}</option>", .{ m[0], if (@backingInt(c.mode) == n) " selected" else "", m[2], m[1] });
     }
     try w.writeAll("</select>");
@@ -457,7 +457,7 @@ fn writeAttached(w: *Writer, c: Chat) Writer.Error!void {
 pub const Settings = struct {
     user: []const u8 = "",
     may_chat: bool = true,
-    modes: [4]bool = .{ true, true, true, false },
+    modes: [5]bool = .{ true, true, true, false, false },
     profile: dk.profile.Profile = .{},
     note: ?[]const u8 = null,
 };
@@ -478,7 +478,7 @@ pub fn writeSettings(w: *Writer, s: Settings) Writer.Error!void {
         try w.writeAll("</p>");
     }
     try w.writeAll("<form class=\"settings\" action=\"/settings\" method=\"post\"><fieldset><legend>Chat</legend><label>A new chat starts in <select name=\"mode\"><option value=\"\">The usual for my account</option>");
-    for ([_][2][]const u8{ .{ "strict", "Strict" }, .{ "balanced", "Balanced" }, .{ "full", "Fuller" }, .{ "general", "General chat" } }, 0..) |m, n| {
+    for ([_][2][]const u8{ .{ "strict", "Strict" }, .{ "balanced", "Balanced" }, .{ "full", "Fuller" }, .{ "general", "General chat" }, .{ "against", "Devil's advocate" } }, 0..) |m, n| {
         if (s.modes[n]) try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ m[0], if (std.mem.eql(u8, s.profile.mode, m[0])) " selected" else "", m[1] });
     }
     try w.print("</select></label><label><input type=\"checkbox\" name=\"diagrams\" value=\"1\"{s}> Draw diagrams in fuller answers</label></fieldset>", .{if (s.profile.diagrams) " checked" else ""});
@@ -628,7 +628,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         if (badges) |part| if (part.* == .documents or c.cites.len > 0) {
             const cited: ?dk.answer.Cited = if (c.cites.len > 0 and c.cites[0] >= 1 and c.cites[0] <= a.sources.len) a.sources[c.cites[0] - 1] else null;
             if (c.cites.len == 0) {
-                try w.writeAll(if (a.general) " <span class=\"badge model\">Model: not from any source</span>" else " <span class=\"badge none\">No source</span>");
+                try w.writeAll(if (a.general or a.against) " <span class=\"badge model\">Model: not from any source</span>" else " <span class=\"badge none\">No source</span>");
             } else {
                 try w.writeByte(' ');
                 try writeBadge(w, cited, c.supported);
