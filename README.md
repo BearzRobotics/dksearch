@@ -6,7 +6,7 @@ Status: version 0.0.0, pre-release. It works end to end and is tested (over 770 
 
 ## Build
 
-Needs Zig 0.17.1 and nothing else. All dependencies are vendored (SQLite, TOML, regular-expression, XML and Markdown libraries, the Mozilla CA certificates, the Wuffs image decoders and, for Wikipedia, bzip2). The web crawler uses Zig's own HTTP and TLS client.
+Needs Zig 0.17.1 and nothing else. All dependencies are vendored (SQLite, TOML, regular-expression, XML, Markdown, e-book and SVG libraries, the Mozilla CA certificates, the Wuffs image decoders and, for Wikipedia, bzip2). The web crawler uses Zig's own HTTP and TLS client.
 
     zig build -Doptimize=ReleaseSafe     # binary: zig-out/bin/dksearch
     zig build test                       # all tests; they run offline
@@ -56,4 +56,4 @@ Sources are optional. With none configured, `serve` still works and serves whate
 
 ## License
 
-GPL-2.0-only, see `LICENSE`. Vendored code keeps its own licenses (SQLite: public domain; toml-zig, regex-zig, xml-zig and md-zig: LGPL-2.1-or-later with a static linking exception; bzip2: BSD-style; Wuffs: Apache-2.0 or MIT; the CA certificate data: MPL-2.0), recorded in `vendor/*/README.md`. Data you import (Project Gutenberg books, Wikipedia text) has its own terms, which you must follow.
+GPL-2.0-only, see `LICENSE`. Vendored code keeps its own licenses (SQLite: public domain; toml-zig, regex-zig, xml-zig and md-zig: LGPL-2.1-or-later with a static linking exception; svg-zig: LGPL-2.1-or-later with the Simple Library Usage Exception; bzip2: BSD-style; Wuffs: Apache-2.0 or MIT; the CA certificate data: MPL-2.0), recorded in `vendor/*/README.md`. Data you import (Project Gutenberg books, Wikipedia text) has its own terms, which you must follow.

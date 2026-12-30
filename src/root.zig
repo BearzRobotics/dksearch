@@ -18,6 +18,7 @@ pub const queryparse = @import("queryparse.zig");
 pub const citelink = @import("citelink.zig");
 pub const cited = @import("cited.zig");
 pub const projects = @import("projects.zig");
+pub const drawing = @import("drawing.zig");
 pub const svgtext = @import("svgtext.zig");
 pub const scores = @import("scores.zig");
 pub const scripture = @import("scripture.zig");
@@ -128,6 +129,7 @@ test {
     _ = citelink;
     _ = cited;
     _ = projects;
+    _ = drawing;
     _ = svgtext;
     _ = scripture;
     _ = quoting;

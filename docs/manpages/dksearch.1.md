@@ -1495,7 +1495,7 @@ Only the small copy is kept; for pictures of the web (`index_images`, `[images] 
 
 `thumbnail_dir` is an absolute folder (default `thumbs` in the data directory), `thumbnail_cache_mb` the most it may hold (16 to 1048576, default 1024: about 70,000 thumbnails, at roughly 12 KB each), `thumbnail_px` the longer side (64 to 1024, default 320) and `thumbnail_quality` the JPEG quality (30 to 95, default 75).
 
-Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. The thumbnail of a local file is made again when the file has changed; a browser may keep showing the old one for up to a day. Photos are turned upright by their EXIF orientation. A picture format that is not shrunk here (SVG, AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead.
+Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. The thumbnail of a local file is made again when the file has changed; a browser may keep showing the old one for up to a day. Photos are turned upright by their EXIF orientation. An SVG is drawn, with the fonts installed on the server. A picture format that is not shrunk here (AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead.
 
 The Maintenance page of the administration interface shows the cache and has a button to empty it; the settings are under Settings, Pictures. Changes apply after a restart.
 
@@ -1559,7 +1559,7 @@ Pages not yet due are not requested at all, so a recrawl of a large site costs r
 
 The files are read when the server starts, so restart after changing them; a file that cannot be used stops the start with its name. They can also be set on the Settings page of the administration interface (files are named by their path on the server; a file that could not be used is refused there).
 
-**Finding pictures by picture.** A `files` source with `images = true` indexes pictures (JPEG, PNG, GIF, WebP, BMP, SVG, AVIF, TIFF): each becomes a small document made of the words of its folders and file name, its size and orientation and its EXIF description and camera, and the readable ones (JPEG, PNG, GIF, WebP, BMP) get a 64-bit perceptual fingerprint (a difference hash).
+**Finding pictures by picture.** A `files` source with `images = true` indexes pictures (JPEG, PNG, GIF, WebP, BMP, SVG, AVIF, TIFF): each becomes a small document made of the words of its folders and file name, its size and orientation and its EXIF description and camera, and the readable ones (JPEG, PNG, GIF, WebP, BMP and SVG) get a 64-bit perceptual fingerprint (a difference hash). An SVG is drawn for its fingerprint, and the words in its text boxes are indexed too; nothing it names outside itself is read.
 
 Nothing is stored of the picture itself; with `serve_originals = true` the originals are shown from their files.
 

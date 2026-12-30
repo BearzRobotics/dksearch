@@ -7234,16 +7234,19 @@ test "thumbnails: made on first use from the original, kept, served after the or
     defer testing.allocator.free(big);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "pics/sky.jpg", .data = big });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "pics/logo.svg", .data = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "pics/scan.tif", .data = "II*\x00 not read here" });
     var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
     defer idx.close();
     const sky: dk.document.Document = .{ .connector = "pics", .source_id = "sky", .title = "sky", .text = "blue sky", .content_type = "image/jpeg", .canonical_url = try std.fmt.allocPrint(a, "file://{s}/sky.jpg", .{base}) };
     const logo: dk.document.Document = .{ .connector = "pics", .source_id = "logo", .title = "logo", .text = "a logo", .content_type = "image/svg+xml", .canonical_url = try std.fmt.allocPrint(a, "file://{s}/logo.svg", .{base}) };
     const page: dk.document.Document = .{ .connector = "pics", .source_id = "page", .title = "page", .text = "words", .content_type = "text/plain", .canonical_url = try std.fmt.allocPrint(a, "file://{s}/sky.jpg", .{base}) };
-    for ([_]dk.document.Document{ sky, logo, page }) |d| try idx.indexer().add(d.id(), d);
+    const scan: dk.document.Document = .{ .connector = "pics", .source_id = "scan", .title = "scan", .text = "a scan", .content_type = "image/tiff", .canonical_url = try std.fmt.allocPrint(a, "file://{s}/scan.tif", .{base}) };
+    for ([_]dk.document.Document{ sky, logo, page, scan }) |d| try idx.indexer().add(d.id(), d);
     const roots = [_]dk.originals.Root{.{ .connector = "pics", .base = base }};
     const originals: dk.originals.Service = .{ .io = testing.io, .roots = &roots };
     const thumb_dir = try std.fmt.allocPrint(a, "{s}/thumbs", .{try tmp.dir.realPathFileAlloc(testing.io, ".", a)});
     var cache = dk.thumbcache.Cache.init(testing.allocator, testing.io, .{ .dir = thumb_dir, .max_bytes = 1 << 28, .px = 100, .quality = 70 });
+    defer cache.deinit();
     const services: Services = .{ .originals = &originals, .thumbs = &cache };
     const s = idx.searcher();
     const sky_hex = std.fmt.bytesToHex(sky.id(), .lower);
@@ -7270,10 +7273,15 @@ test "thumbnails: made on first use from the original, kept, served after the or
     const again = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&sky_hex}));
     try testing.expectEqual(http.Status.ok, again.status);
     try testing.expectEqualSlices(u8, redrawn.body, again.body);
+    // An SVG is drawn.
+    const drawn = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&logo_hex}));
+    try testing.expectEqual(http.Status.ok, drawn.status);
+    try testing.expectEqualStrings("image/jpeg", drawn.content_type);
     // A picture format that is not shrunk here goes to the original; a document that is not a picture is not found.
-    const svg = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&logo_hex}));
-    try testing.expectEqual(http.Status.see_other, svg.status);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "/doc/{s}/file", .{&logo_hex}), headerValue(svg, "location").?);
+    const scan_hex = std.fmt.bytesToHex(scan.id(), .lower);
+    const tif = handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&scan_hex}));
+    try testing.expectEqual(http.Status.see_other, tif.status);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "/doc/{s}/file", .{&scan_hex}), headerValue(tif, "location").?);
     try testing.expectEqual(http.Status.not_found, handleServices(a, s, services, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&page_hex})).status);
     // Off: no route. On: the gallery asks for thumbnails.
     try testing.expectEqual(http.Status.not_found, handleServices(a, s, .{ .originals = &originals }, .GET, try std.fmt.allocPrint(a, "/doc/{s}/thumb", .{&sky_hex})).status);

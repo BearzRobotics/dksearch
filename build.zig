@@ -28,6 +28,11 @@ pub fn build(b: *std.Build) void {
     // Without CBR comics, which would bring in a C library.
     const ebook = b.dependency("ebook", .{ .target = target, .optimize = optimize, .cbr = false }).module("ebook");
 
+    // Draws SVG pictures (docs/decisions/0134).
+    const svg = b.dependency("svg", .{ .target = target, .optimize = optimize }).module("svg");
+    // The same xml-zig as ours: one set of files cannot be two modules.
+    svg.addImport("xml", xml);
+
     // Vendored SQLite (public domain). The header is translated to a Zig
     // module and the amalgamation is compiled into it. Compile-time options:
     //   FTS5                  full-text index backend (ADR 0003)
@@ -133,6 +138,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "xmlzig", .module = xml },
             .{ .name = "mdzig", .module = md },
             .{ .name = "ebook", .module = ebook },
+            .{ .name = "svg", .module = svg },
             .{ .name = "sqlite_c", .module = sqlite },
             .{ .name = "build_options", .module = core_options.createModule() },
         },

@@ -1,0 +1,11 @@
+.{
+    .name = .svg,
+    .fingerprint = 0x3452590aa8faa2a,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // Vendored in dksearch: the copy beside this one, so that there is one xml-zig and no network is needed.
+        .xml = .{ .path = "../xml-zig" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "tests", "scripts", "ai", "docs", "LICENSE", "NOTICE", "README.md" },
+}

@@ -1,0 +1,10 @@
+svg-zig
+Copyright (c) 2026 Dakota James Owen Keeler.
+
+`src/tables.zig` lists the element, attribute and property names of SVG 1.1 and SVG 2, and `src/colornames.zig`
+the colour keywords, taken from the indexes of the W3C specifications:
+    https://www.w3.org/TR/SVG11/    https://www.w3.org/TR/SVG2/
+    Copyright (c) World Wide Web Consortium. https://www.w3.org/copyright/document-license/
+
+The method of the rasterizer follows font-rs by Raph Levien; no code was copied. The turbulence noise follows the
+reference code printed in the Filter Effects specification.

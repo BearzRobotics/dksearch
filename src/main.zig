@@ -1788,6 +1788,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     var image_relay: dk.imagerelay.Relay = .{ .gpa = gpa, .io = io, .max_bytes = @as(usize, cfg.images.relay_max_mb) * 1024 * 1024, .max_concurrent = cfg.images.relay_concurrency };
     // The thumbnail cache of the gallery (`[images] thumbnails`): small JPEG copies, kept up to a size.
     var thumb_cache: ?dk.thumbcache.Cache = null;
+    defer if (thumb_cache) |*c| c.deinit();
     const thumb_dir: []const u8 = if (cfg.images.thumbnails) (cfg.images.thumbnail_dir orelse (std.fmt.allocPrint(gpa, "{s}/thumbs", .{cfg.data_dir}) catch return exit_io)) else "";
     defer if (cfg.images.thumbnails and cfg.images.thumbnail_dir == null) gpa.free(thumb_dir);
     if (cfg.images.thumbnails) {

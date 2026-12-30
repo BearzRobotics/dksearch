@@ -31,6 +31,8 @@ const doc = @import("../document.zig");
 const events = @import("../events.zig");
 const avmeta = @import("../avmeta.zig");
 const dk_image = @import("../image.zig");
+const drawing = @import("../drawing.zig");
+const svgtext = @import("../svgtext.zig");
 const dk_exif = @import("../exif.zig");
 const htmltext = @import("../htmltext.zig");
 const officetext = @import("../officetext.zig");
@@ -253,6 +255,8 @@ pub const FilesConnector = struct {
     pruned_kept: std.DynamicBitSetUnmanaged = .{},
     /// Subtitle and lyrics files of this run, found next to their media (set by `run`).
     sidecars: SidecarMap = .empty,
+    /// Draws SVG pictures for their fingerprints.
+    artist: drawing.Artist,
     /// Backs the checkpoint handed back in an `Outcome`.
     checkpoint_buf: std.ArrayList(u8) = .empty,
 
@@ -282,6 +286,7 @@ pub const FilesConnector = struct {
             .extensions = extensions,
             .gpa = gpa,
             .io = io,
+            .artist = .init(gpa, io),
             .name = name,
             .root = root,
             .max_file_bytes = @intCast(source.optionInt("max_file_bytes") orelse default_max_file_bytes),
@@ -302,6 +307,7 @@ pub const FilesConnector = struct {
     }
 
     pub fn deinit(self: *FilesConnector) void {
+        self.artist.deinit();
         self.gpa.free(self.split);
         self.gpa.free(self.catalog_path);
         self.gpa.free(self.pdf_dir);
@@ -1051,6 +1057,13 @@ fn readImageImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, s
         } else |_| {}
         if (dk_exif.read(bytes)) |x| appendExif(arena, &text, x) catch return .out_of_memory;
     }
+    if (std.mem.eql(u8, fmt.content_type, "image/svg+xml") and st.size <= drawing.max_bytes) blk: {
+        const bytes = dir.readFileAlloc(io, rel, arena, .limited(drawing.max_bytes)) catch |e| switch (e) {
+            error.OutOfMemory => return .out_of_memory,
+            else => break :blk,
+        };
+        appendDrawing(self, arena, bytes, &text, &extras) catch return .out_of_memory;
+    }
     extras.appendSlice(arena, fileSizeExtra(arena, st.size) catch return .out_of_memory) catch return .out_of_memory;
     const url = fileUrl(arena, base_abs, rel) catch return .out_of_memory;
     const mtime_s: i64 = @intCast(@divFloor(st.mtime.nanoseconds, std.time.ns_per_s));
@@ -1065,6 +1078,30 @@ fn readImageImpl(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, s
         .modified_at = mtime_s,
         .extra = extras.items,
     } };
+}
+
+/// The size, fingerprint and words of an SVG picture; what cannot be drawn is still found by its name and words.
+fn appendDrawing(self: *FilesConnector, arena: Allocator, bytes: []const u8, text: *std.ArrayList(u8), extras: *std.ArrayList(doc.Extra)) Allocator.Error!void {
+    if (self.artist.draw(arena, bytes, 256)) |picture| {
+        const w = picture.natural_width;
+        const h = picture.natural_height;
+        const shape: []const u8 = if (w > h) "landscape" else if (w < h) "portrait" else "square";
+        try text.print(arena, "Picture: {d} x {d} pixels, {s}\n", .{ w, h, shape });
+        try extras.append(arena, .{ .key = "resolution", .value = try std.fmt.allocPrint(arena, "{d}x{d}", .{ w, h }) });
+        try extras.append(arena, .{ .key = "tag", .value = shape });
+        // The same grey a decoder makes, so that a drawing and a copy of it saved as PNG compare alike.
+        const gray = try arena.alloc(u8, @as(usize, picture.width) * picture.height);
+        for (gray, 0..) |*g, i| {
+            const p = picture.pixels[i * 3 ..][0..3];
+            g.* = @intCast((@as(u32, p[0]) * 77 + @as(u32, p[1]) * 150 + @as(u32, p[2]) * 29) >> 8);
+        }
+        const hash = try dk_image.hashGray(arena, gray, picture.width, picture.height);
+        try extras.append(arena, .{ .key = "phash", .value = try std.fmt.allocPrint(arena, "{s}", .{dk_image.toHex(hash)}) });
+    } else |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NotADrawing, error.TooLarge => {},
+    }
+    try text.appendSlice(arena, try svgtext.extract(arena, bytes));
 }
 
 fn fileSizeExtra(arena: Allocator, size: u64) Allocator.Error![]const doc.Extra {
@@ -2004,7 +2041,7 @@ test "images = true: pictures are found by their folders and names, with size, o
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "anime wallpapers/Blue_Sky-01.png", .data = png });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "anime wallpapers/holiday.jpg", .data = exif_jpg });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "anime wallpapers/broken.png", .data = "this is not a picture at all" });
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "anime wallpapers/logo.svg", .data = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "anime wallpapers/logo.svg", .data = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"10\"><rect width=\"10\" height=\"10\"/><text y=\"9\">Gaudeamus</text></svg>" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "readme.txt", .data = "plain words" });
 
     var pb: [200]u8 = undefined;
@@ -2031,6 +2068,8 @@ test "images = true: pictures are found by their folders and names, with size, o
     // Found by the words of the folder and of the file name (`_` and `-` are separators).
     try testing.expectEqual(@as(usize, 4), try e.hits("wallpapers"));
     try testing.expectEqual(@as(usize, 1), try e.hits("blue sky"));
+    // A drawing is found by the words written in it.
+    try testing.expectEqual(@as(usize, 1), try e.hits("gaudeamus"));
     // Kind, type, size and the filter that the Images button uses.
     const pics = try e.idx.searcher().search(e.arena.allocator(), .{ .text = "wallpapers", .filter_strings = &.{"kind:image"} });
     try testing.expectEqual(@as(usize, 4), pics.hits.len);

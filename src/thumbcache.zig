@@ -13,6 +13,7 @@ const image = @import("image.zig");
 const jpegenc = @import("jpegenc.zig");
 const exif = @import("exif.zig");
 const doc = @import("document.zig");
+const drawing = @import("drawing.zig");
 
 pub const Settings = struct {
     /// The folder the thumbnails live in (made when the first one is stored).
@@ -37,6 +38,8 @@ pub const Cache = struct {
     io: Io,
     settings: Settings,
     mutex: Io.Mutex = .init,
+    /// Draws SVG pictures.
+    artist: drawing.Artist,
     /// The folder's size and file count, once measured (the first store or look at the stats), then kept up to date.
     measured: bool = false,
     total: u64 = 0,
@@ -44,8 +47,12 @@ pub const Cache = struct {
     evicting: bool = false,
     busy: std.atomic.Value(u32) = .init(0),
 
+    pub fn deinit(self: *Cache) void {
+        self.artist.deinit();
+    }
+
     pub fn init(gpa: Allocator, io: Io, settings: Settings) Cache {
-        return .{ .gpa = gpa, .io = io, .settings = settings };
+        return .{ .gpa = gpa, .io = io, .settings = settings, .artist = .init(gpa, io) };
     }
 
     fn pathOf(self: *const Cache, arena: Allocator, id: doc.Id) Allocator.Error![]u8 {
@@ -198,14 +205,15 @@ pub const Cache = struct {
         return s.files;
     }
 
-    /// Makes the thumbnail of the picture in `original` (JPEG, PNG, GIF, WebP or BMP): decoded, turned upright by its EXIF
-    /// orientation, reduced and written as a JPEG. At most `max_concurrent` run at once; more get `error.Busy`.
+    /// Makes the thumbnail of the picture in `original` (JPEG, PNG, GIF, WebP, BMP or SVG): decoded or drawn, turned
+    /// upright by its EXIF orientation, reduced and written as a JPEG. At most `max_concurrent` run at once; more get `error.Busy`.
     pub fn make(self: *Cache, gpa: Allocator, original: []const u8) Error![]u8 {
         if (self.busy.fetchAdd(1, .acq_rel) >= max_concurrent) {
             _ = self.busy.fetchSub(1, .acq_rel);
             return error.Busy;
         }
         defer _ = self.busy.fetchSub(1, .acq_rel);
+        if (drawing.looksLikeSvg(original)) return self.makeDrawn(gpa, original);
         if (!image.available) return error.Unsupported;
         const d = image.decodeRgb(original) catch |e| return switch (e) {
             error.TooLarge => error.TooLarge,
@@ -223,6 +231,19 @@ pub const Cache = struct {
         const upright = try turn(gpa, small, orientation);
         defer if (upright.owned) gpa.free(upright.pixels);
         return jpegenc.encodeRgb(gpa, upright.pixels, upright.width, upright.height, self.settings.quality) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.BadSize => error.NotAPicture,
+        };
+    }
+
+    fn makeDrawn(self: *Cache, gpa: Allocator, original: []const u8) Error![]u8 {
+        const picture = self.artist.draw(gpa, original, self.settings.px) catch |e| return switch (e) {
+            error.NotADrawing => error.NotAPicture,
+            error.TooLarge => error.TooLarge,
+            error.OutOfMemory => error.OutOfMemory,
+        };
+        defer picture.deinit(gpa);
+        return jpegenc.encodeRgb(gpa, picture.pixels, picture.width, picture.height, self.settings.quality) catch |e| switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.BadSize => error.NotAPicture,
         };
@@ -317,6 +338,7 @@ test "a thumbnail is made from a picture, stored under its id, read back, and th
     const original = try jpegenc.encodeRgb(testing.allocator, px, 640, 480, 85);
     defer testing.allocator.free(original);
     var cache = Cache.init(testing.allocator, testing.io, .{ .dir = dir, .max_bytes = 1 << 30, .px = 100, .quality = 70 });
+    defer cache.deinit();
     const thumb = try cache.make(testing.allocator, original);
     defer testing.allocator.free(thumb);
     try testing.expect(thumb.len < original.len);
@@ -347,4 +369,17 @@ test "a thumbnail is made from a picture, stored under its id, read back, and th
     // Clearing removes the rest.
     try testing.expect(small.clear() >= 1);
     try testing.expectEqual(@as(u64, 0), small.stats(a).files);
+}
+
+test "a drawing gets a thumbnail too" {
+    var cache = Cache.init(testing.allocator, testing.io, .{ .dir = "unused", .max_bytes = 1 << 20, .px = 80, .quality = 70 });
+    defer cache.deinit();
+    const thumb = try cache.make(testing.allocator, "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='200'><rect width='400' height='200' fill='navy'/></svg>");
+    defer testing.allocator.free(thumb);
+    try testing.expect(std.mem.startsWith(u8, thumb, "\xff\xd8"));
+    if (image.available) {
+        const info = try image.info(thumb);
+        try testing.expect(info.width == 80 and info.height == 40);
+    }
+    try testing.expectError(error.NotAPicture, cache.make(testing.allocator, "<svg not really"));
 }
