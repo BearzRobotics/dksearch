@@ -79,7 +79,7 @@ const JobSink = struct {
     arena: Allocator,
 
     fn sink(self: *JobSink) connector_mod.Sink {
-        return .{ .ptr = self, .vtable = &.{ .submit = submit, .checkpoint = checkpoint } };
+        return .{ .ptr = self, .vtable = &.{ .submit = submit, .checkpoint = checkpoint, .remove = remove } };
     }
 
     fn submit(ptr: *anyopaque, d: doc.Document) connector_mod.Sink.Error!void {
@@ -125,6 +125,16 @@ const JobSink = struct {
 
     fn totalRejected(self: *const JobSink) u64 {
         return self.rejected + self.control.rejected.load(.monotonic);
+    }
+
+    fn remove(ptr: *anyopaque, source: []const u8, source_id: []const u8) connector_mod.Sink.Error!void {
+        const self: *JobSink = @ptrCast(@alignCast(ptr));
+        const id = doc.idFromSource(source, source_id);
+        self.pipe.remove(id) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.NotFound => {},
+            else => error.Stopped,
+        };
     }
 
     fn checkpoint(ptr: *anyopaque, position: []const u8) connector_mod.Sink.Error!void {

@@ -71,6 +71,10 @@ const zim = [_]Option{
     .{ .key = "max_cluster_bytes", .label = "Largest cluster (bytes)", .type = .number, .min = 1, .max = 1073741824, .default = "134217728", .help = "Largest decompressed block accepted." },
 };
 
+const journals = [_]Option{
+    .{ .key = "path", .label = "Journals folder", .type = .path, .required = true, .placeholder = "/data/journals/pubmed", .help = "A folder of PubMed or Europe PMC files (.xml.gz), or the PLOS zip, as `dksearch download` leaves them." },
+};
+
 const caselaw = [_]Option{
     .{ .key = "path", .label = "Case law folder", .type = .path, .required = true, .placeholder = "/data/legal-data/cap", .help = "A Caselaw Access Project mirror: folders of reporters, each holding volume zips." },
     .{ .key = "reporters", .label = "Reporters", .type = .text, .placeholder = "us, mich, mich-app", .help = "The reporter folders to read, separated by commas. Empty means all." },
@@ -162,6 +166,7 @@ pub fn forKind(kind: []const u8) []const Option {
     if (std.mem.eql(u8, kind, "wikipedia")) return &wikipedia;
     if (std.mem.eql(u8, kind, "zim")) return &zim;
     if (std.mem.eql(u8, kind, "caselaw")) return &caselaw;
+    if (std.mem.eql(u8, kind, "journals")) return &journals;
     if (std.mem.eql(u8, kind, "statutes")) return &statutes;
     if (std.mem.eql(u8, kind, "dump")) return &dump;
     if (std.mem.eql(u8, kind, "feeds")) return &feeds;
@@ -306,7 +311,7 @@ const FakeParams = struct {
 };
 
 test "every kind has fields, every key appears once, and required ones are marked" {
-    for ([_][]const u8{ "files", "gutenberg", "wikipedia", "zim", "dump", "caselaw", "statutes", "feeds", "crawl", "archive", "peer" }) |k| {
+    for ([_][]const u8{ "files", "gutenberg", "wikipedia", "zim", "dump", "caselaw", "journals", "statutes", "feeds", "crawl", "archive", "peer" }) |k| {
         const opts = forKind(k);
         try testing.expect(opts.len >= 1);
         var required: usize = 0;

@@ -1,6 +1,6 @@
 # Roadmap
 
-What is built is described in the manual (`docs/manpages/`) and the decision records (`docs/decisions/`). This page lists what has been built since the last update, then what is agreed but not built, roughly in the order planned. It records intent, not a promise of dates; items move when the maintainer decides. Last updated 2026-12-26.
+What is built is described in the manual (`docs/manpages/`) and the decision records (`docs/decisions/`). This page lists what has been built since the last update, then what is agreed but not built, roughly in the order planned. It records intent, not a promise of dates; items move when the maintainer decides. Last updated 2026-12-29.
 
 Standing rules that shape every item: the core stays lexical and works with no AI involved; anything that calls an external program or service (pdftotext, ffprobe, Docling, MinerU, Ollama, whisper, a headless browser, other search engines) is optional, off by default and documented; one search page that works without JavaScript; the admin panel should reach feature parity with the configuration file. Nothing is tuned by eye any more: a ranking change is measured with `dksearch eval` against the golden queries and the owner's marks (ADRs 0064, 0065).
 
@@ -36,16 +36,23 @@ Standing rules that shape every item: the core stays lexical and works with no A
 **Engineering**
 - regex-zig 0.4.0 (faster DFA loop, 0077), with its own UTF-8 mode and linear-time engines (0067). Fuzz targets for the parsers of outside input, two bugs found and fixed (0070). `zig build test` also builds the program. The manual pages in dkman layout, installed by `zig build` (`-Dman=false` to skip); the Docs page reads them. The decision index is complete.
 
+## Built 2026-12-26 to 2026-12-29 (ADRs 0082 to 0134)
+
+- Statutes, case law, court rules, legal and church-text downloads, state codes; citations, later citing cases, taking a citation to its document and asking a peer for it.
+- Chat: follow-ups, sources, live and saved answers, fuller answers, attached files, accounts and profiles, preferred sources, marking. Translation, branding, a logs page, rebuild while serving, reading e-books, playing media.
+- Works split out of anthologies, the owner's labels, kinds of material, folder tags.
+- Research projects: cited passages and notes, files, a table of authorities, quoting from public-domain Bibles, relation charts (coloured and overlaid), Dia import, Word templates and a templates page, drafts in a document server with the library beside them, editing drawings in Inkscape.
+- Spelling suggestions, service booklets, chant and score tools, the Usuarium catalogue, SVG pictures drawn (svg-zig).
+
 ## Order of work
 
-Agreed 2026-12-26. Built that day and described in the manual and ADRs 0082 to 0093: statutes, case law, legal downloads, citations, later citing cases, chat (follow-ups, sources, live and saved answers), translation, branding and themes, and crawling of PDF and office files.
+Set by the owner on 2026-12-29:
 
-1. **Michigan Court Rules** as a downloadable source.
-2. **Church law:** canon citation forms, then Catholic (1983, Eastern and 1917 codes), Orthodox and Protestant texts, each one's terms checked first.
-3. **Finding the right section:** everyday questions still miss some (ADR 0088).
-4. **Crawler and media:** a frontier without levels; video duration and resolution on results; then optional speech-to-text (the player is built, ADR 0096).
-5. **Management and network:** saved searches and opt-in statistics; syncing deletions between copies; serving over Tor or I2P; the public network.
-6. **Search quality:** near-duplicates, other languages, measuring tag ranking and a `/tags` page.
+1. **Published journals:** download PubMed (baseline and updates), PLOS and the Europe PMC open-access full text, then a `journals` source that reads them, with updates, deletions and retractions. Then arXiv's metadata.
+2. **Liturgy:** booklet and chant templates (0130) and Byzantine starting scores for Neanes (0136) are built; check the Byzantine ones in Neanes, and compare them and the booklets with the books.
+3. Then chant from lyrics and a tone, and from a photo of a page (needs a vision model; proofread).
+
+Earlier items still waiting: finding the right section (ADR 0088), a crawl frontier without levels, speech-to-text, saved searches and opt-in statistics, syncing deletions between copies, Tor or I2P serving, the public network, near-duplicates and other languages, a `/tags` page.
 
 **A research engine that knows what kind of document it has** (added 2026-12-27; full proposal in [design/research-engine.md](design/research-engine.md)). A foundation for every subject, not a theology feature; meant to come before much more work on answer prompts. Relevance, authority, accuracy, applicability and support for a claim are kept apart.
 
@@ -57,7 +64,7 @@ Agreed 2026-12-26. Built that day and described in the manual and ADRs 0082 to 0
 6. Checking each claim against its passage, contradictions, and relationships between documents.
 7. Bibliographic import and export, and a test suite that measures all of it.
 
-**Published journals** (added 2026-12-27): PubMed and PMC first, then open journals and preprints in every field, with bulk import of the published sets and cross-references between articles (sections 19 and 20 of the design).
+**Published journals** (added 2026-12-27): PubMed and PMC first (PMC through Europe PMC's FTP server; DOAJ needs an account and is left out), then open journals and preprints in every field, with bulk import of the published sets and cross-references between articles (sections 19 and 20 of the design).
 
 **Built first** from the research-engine design: works split out of anthologies, a few metadata fields filled from folder and file names with lasting corrections, and filtering by them (section 21).
 
@@ -89,12 +96,10 @@ Not yet placed in the order: GovInfo and CourtListener, US and other countries' 
 - **Two-factor sign-in (optional, off by default):** a six-digit code for the owner login and the admin password, using `deatil/zig-totp` to make and check codes. API keys are unchanged. dksearch writes the rest: backup codes, refusing a code already used, a command on the server to turn it off when a phone is lost. As read on 2026-12-26, the library's `generate` makes the secret from a fixed seed unless one is passed, and it does not compare codes in constant time: make the secret from the system's secure random source, and report both to the author (the first privately if possible).
 - **Sign-in with an organisation's account (OpenID Connect, optional, off by default):** dksearch as the client only, using `pedronaugusto/clearance` with its libraries (`aegis`, `strand`, `cloak`, `uplink`) vendored at pinned versions; bugs are reported upstream. The admin decides which users or groups see which collections; anyone not mapped sees what an anonymous visitor sees. Not yet built or audited; it is young (0.x), so check it again before starting.
 - **Management:** saved searches and opt-in statistics (no query logging by default).
-- **Playing media in the browser:** an embedded player in the viewer, with HTTP range requests and streaming for original files (today an original is sent whole, up to 64 MiB), and a start time taken from the result.
 - **Speech-to-text (opt-in):** transcribe spoken-word audio and video with an external program (whisper.cpp or faster-whisper), producing timestamped chunks so a result can start playback at the right moment. Off by default; slow on a CPU, so tried on a sample first.
 - **Public instance:** the guide for a small hosted server and the three ways to reach the home server (WireGuard, dynamic DNS, a static address) are written (`docs/deploy/`); putting `dksearch.org` online is the owner's step.
 - **Import `/stuff/Pics`** when the owner asks (the safe-search PIN is set).
 
-- **Research projects and relation charts**, once chat answers are good: saved sources in groups, how they relate, SVG/PNG charts ([design](design/research-projects.md)).
 
 ## Later, optional
 

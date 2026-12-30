@@ -99,6 +99,10 @@ Without arguments it lists the collections, who publishes each and under what te
 | `caselaw` | Court decisions from the Caselaw Access Project, for the reporters you name with `--reporter` | `caselaw` |
 | `church-texts` | Church Fathers, councils, catechisms, canon law, liturgy, saints: 1,355 works, in editions dated 1930 or earlier | `files` |
 | `state-codes` | The official codes of some states, for the states you name with `--state` (text files only) | `files` |
+| `usuarium` | A catalogue of Latin liturgical books | `files` |
+| `pubmed` | PubMed's citations and abstracts: the yearly baseline and its updates, about 80 GB | `journals` |
+| `plos` | The full text of every PLOS article, one zip of about 10 GB | `journals` |
+| `europepmc` | The full text of the Europe PMC open-access subset, about 175 GB | `journals` |
 
 Without `--yes` it shows what it would fetch and changes nothing. Each collection goes in its own folder under `--dir`, and at the end it prints the source to add to the configuration. A run that is stopped goes on where it was, files that are already complete are left alone, and there is at most one request a second to the Michigan Legislature, as it asks.
 
@@ -108,7 +112,9 @@ Examples:
 
 **State codes** come from the collection Public.Resource.Org put on the Internet Archive (the *Official State Codes* link at law.resource.org): chiefly Arkansas, the District of Columbia, Georgia, Idaho, Mississippi and Tennessee, some of Colorado and New Mexico, and single items for a few other states. `--state all` also takes what names no state, such as the bulk set of state regulations. Name states by their two letters (`--state ga`), or `--state all`. `--pdf` takes each work's PDF as well as its text, which takes several times the space; give such a source `pdf_text = false` so that nothing is indexed twice. Page images are left, so what arrives is mostly text read from scans, with its mistakes. These are particular years' editions, not the law in force today.
 
-Neither is offered on the **Legal downloads** page of the admin panel.
+**Journals.** `pubmed` needs the `curl` program and checks every file against NLM's MD5. `europepmc` needs `curl` and `gzip`; it comes over FTP from EMBL-EBI, which states no checksums, so a file is taken when it has the listed size and is a whole gzip file. These are large: run them under something that outlives your terminal, such as `systemd-run --user --unit=pubmed dksearch download pubmed --dir FOLDER --yes`. Run the command again later for new update files. Each article of PLOS and Europe PMC is under its own licence, which is kept with it.
+
+`church-texts`, `state-codes` and `europepmc` are not offered on the **Legal downloads** page of the admin panel.
 
     dksearch download
     dksearch download church-texts --dir /srv/library --group liturgy --plan
@@ -761,6 +767,19 @@ path = "/data/legal-data/cap"
 reporters = "us, mich, mich-app"
 ```
 
+Kind `journals` indexes published journals from a folder of PubMed files or Europe PMC files (`.xml.gz`), or the PLOS zip, one result an article. It never uses the network.
+
+```toml
+[[source]]
+name = "pubmed"
+kind = "journals"
+path = "/data/journals/pubmed"
+```
+
+A result has the article's title, authors, journal, year, identifiers and licence, its abstract, and for full-text sets its sections. Reference lists and peer-review letters are left out. An article marked as retracted says so at the head of its title and carries `tag:retracted`; citations that PubMed's update files list as deleted are removed. Give each collection its own source. An interrupted import goes on where it stopped; a later one reads every file again and changes only what differs.
+
+LIMITS. These sets are very large. From samples, expect PubMed to need in the region of 200 GB of data directory and several hours, and the Europe PMC subset about 1 TB and a day or more; try one file in a folder of its own first. The same article may appear in PubMed and in a full-text set. Tables are flattened and formulas may be lost.
+
 Kind `statutes` indexes codes of law from a folder, one result for each section, so that an answer can cite the section. It never uses the network.
 
 It reads the U.S. Code as uscode.house.gov offers it (the zip `xml_uscAll@RELEASE.zip`; when the folder holds several releases only the newest is read) the Michigan Compiled Laws as legislature.mi.gov offers them (`Chapter N.xml`), and the Michigan Court Rules as courts.michigan.gov offers them (`michigan-court-rules.pdf`; reading it needs `pdftotext`, from poppler-utils). `path` is that folder; subfolders are not read.
@@ -1228,7 +1247,7 @@ citation and the passage kept, one for the strongest objection, and the list of 
 
 **Service booklets** (half letter) give the order of the 1962 Latin Mass, the current Roman Mass, Roman Vespers, Prayer Book Evensong, the Divine Liturgy of St. John Chrysostom and Byzantine Great Vespers: the parts to fill in, with no translated texts. Check each against the book your church uses.
 
-**Music.** Chant templates (`.gabc`, for Gregorio; the melodies are invented, to be replaced) and a four-part hymn (`.musicxml`, for MuseScore). Two commands go with them: **dksearch chant2musicxml** turns chant into modern notation, and **dksearch score [--columns N]** sets chant or a MuseScore score in one or more columns as SVG and PDF.
+**Music.** Chant templates (`.gabc`, for Gregorio; the melodies are invented, to be replaced), a four-part hymn (`.musicxml`, for MuseScore) and a starting score in each of the eight Byzantine modes (`.byzx`, for Neanes, a free editor, which also exports them to PDF; projects keep `.byz` and `.byzx` and search their words). Two commands go with them: **dksearch chant2musicxml** turns chant into modern notation, and **dksearch score [--columns N]** sets chant or a MuseScore score in one or more columns as SVG and PDF.
 
 **The templates page** (`/templates`, or **Add from templates** on a project) shows them all with a search box. Tick several and **Add the ticked ones** to a project, or download one. **Add a template of your own** keeps a file for yourself; the owner, or an account that manages the server, can instead give it to everyone. Added templates are kept under `templates/` in the data directory, 100 at most in a folder, 20 MB each, and are copied as they are.
 

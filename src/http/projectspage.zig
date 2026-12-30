@@ -57,7 +57,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
     }
     try w.writeAll("<form action=\"/projects/file\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"");
     try esc(w, id);
-    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".gabc,.musicxml,.mscz,.svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.pptx,.odp,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
+    try w.writeAll("\"><label>Add a file <input type=\"file\" name=\"file\" accept=\".gabc,.musicxml,.mscz,.byz,.byzx,.svg,.png,.jpg,.jpeg,.pdf,.md,.txt,.docx,.odt,.xlsx,.ods,.pptx,.odp,.xcf,.kra,.blend,.fcstd\" required></label> <button type=\"submit\" class=\"btn\">Add</button></form>\n");
 }
 
 pub const Edit = struct { url: []const u8, copy: []const u8, out: bool };
@@ -538,7 +538,7 @@ pub fn writeTemplates(w: *Writer, projects: []const Listed, chosen: []const u8, 
     try esc(w, chosen);
     try w.writeAll("\"><div class=\"row\"><input type=\"file\" name=\"file\" required aria-label=\"Template file\">");
     if (can_system) try w.writeAll("<label class=\"inline\">For <select name=\"scope\"><option value=\"mine\">me</option><option value=\"system\">everyone</option></select></label>");
-    try w.writeAll("<button type=\"submit\" class=\"btn\">Add</button></div><p class=\"muted small\">Word, spreadsheet, presentation, chant (.gabc), MuseScore (.mscz, .musicxml) or any other file a project takes, up to 20 MB.</p></form></details>\n");
+    try w.writeAll("<button type=\"submit\" class=\"btn\">Add</button></div><p class=\"muted small\">Word, spreadsheet, presentation, chant (.gabc), Byzantine chant (.byz, .byzx), MuseScore (.mscz, .musicxml) or any other file a project takes, up to 20 MB.</p></form></details>\n");
     try end(w);
 }
 

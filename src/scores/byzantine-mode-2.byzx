@@ -1,0 +1,117 @@
+{
+ "version": "1.1",
+ "appVersion": "0.5.61",
+ "pageSetup": {
+  "pageSize": "Letter",
+  "pageSizeUnit": "in",
+  "pageWidth": 816,
+  "pageHeight": 1056,
+  "topMargin": 96,
+  "bottomMargin": 96,
+  "leftMargin": 96,
+  "rightMargin": 96
+ },
+ "defaultInitialMartyriaStyleId": "default",
+ "staff": {
+  "elements": [
+   {
+    "elementType": "TextBox",
+    "paragraphStyleId": "title",
+    "alignment": "center",
+    "content": "[Title]: Second Mode",
+    "id": 1
+   },
+   {
+    "elementType": "ModeKey",
+    "templateId": 200,
+    "alignment": "center",
+    "mode": 2,
+    "scale": "SoftChromatic",
+    "scaleNote": "Thi",
+    "martyria": "ModeSign.SoftChromatic2",
+    "note": "ModeSign.Thi",
+    "fthoraAboveNote": "SoftChromaticThi_Top",
+    "id": 2
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Ison",
+    "lyrics": "Words",
+    "id": 3
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Oligon",
+    "lyrics": "to",
+    "id": 4
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Ison",
+    "lyrics": "be",
+    "id": 5
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Apostrophos",
+    "lyrics": "re",
+    "isHyphen": true,
+    "id": 6
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Ison",
+    "lyrics": "placed;",
+    "id": 7
+   },
+   {
+    "elementType": "Martyria",
+    "auto": true,
+    "note": "Thi",
+    "rootSign": "Alpha",
+    "scale": "SoftChromatic",
+    "id": 8
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Ison",
+    "lyrics": "the",
+    "id": 9
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Oligon",
+    "lyrics": "mel",
+    "isHyphen": true,
+    "id": 10
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Apostrophos",
+    "lyrics": "o",
+    "isHyphen": true,
+    "id": 11
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Ison",
+    "lyrics": "dy",
+    "id": 12
+   },
+   {
+    "elementType": "Note",
+    "quantitativeNeume": "Ison",
+    "lyrics": "too.",
+    "id": 13
+   },
+   {
+    "elementType": "Martyria",
+    "auto": true,
+    "note": "Thi",
+    "rootSign": "Alpha",
+    "scale": "SoftChromatic",
+    "id": 14
+   }
+  ]
+ }
+}

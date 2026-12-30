@@ -261,7 +261,7 @@ const Meta = struct {
 };
 
 /// Seconds since 1970 of `YYYY[-MM[-DD]]`; null if it is not one.
-fn dateOf(s: []const u8) ?i64 {
+pub fn dateOf(s: []const u8) ?i64 {
     var parts = std.mem.splitScalar(u8, s, '-');
     const y = std.fmt.parseInt(i64, parts.next() orelse return null, 10) catch return null;
     const m = std.fmt.parseInt(i64, parts.next() orelse "1", 10) catch return null;

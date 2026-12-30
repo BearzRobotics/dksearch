@@ -174,6 +174,9 @@ pub const FileKind = enum {
     gabc,
     musicxml,
     mscz,
+    /// Byzantine chant as Neanes saves it, plain or zipped.
+    byzx,
+    byz,
 
     pub fn contentType(self: FileKind) []const u8 {
         return switch (self) {
@@ -183,7 +186,7 @@ pub const FileKind = enum {
             .pdf => "application/pdf",
             .md, .txt, .gabc => "text/plain; charset=utf-8",
             .musicxml => "application/vnd.recordare.musicxml+xml",
-            .mscz => "application/octet-stream",
+            .mscz, .byzx, .byz => "application/octet-stream",
             .xcf, .kra, .blend, .fcstd => "application/octet-stream",
             .docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             .odt => "application/vnd.oasis.opendocument.text",
@@ -222,9 +225,10 @@ pub fn fits(kind: FileKind, data: []const u8) bool {
         .md, .txt => std.unicode.utf8ValidateSlice(data) and std.mem.indexOfScalar(u8, data, 0) == null,
         .gabc => std.unicode.utf8ValidateSlice(data) and std.mem.indexOf(u8, data, "%%") != null,
         .musicxml => std.unicode.utf8ValidateSlice(data) and std.mem.indexOf(u8, data[0..@min(data.len, 64 * 1024)], "<score-") != null,
+        .byzx => std.unicode.utf8ValidateSlice(data) and std.mem.indexOf(u8, data, "\"staff\"") != null,
         .xcf => std.mem.startsWith(u8, data, "gimp xcf"),
         // All zip files.
-        .mscz, .kra, .fcstd, .docx, .odt, .xlsx, .ods, .pptx, .odp => std.mem.startsWith(u8, data, "PK\x03\x04"),
+        .mscz, .byz, .kra, .fcstd, .docx, .odt, .xlsx, .ods, .pptx, .odp => std.mem.startsWith(u8, data, "PK\x03\x04"),
         // Plain, or compressed with zstd or gzip as Blender saves it.
         .blend => std.mem.startsWith(u8, data, "BLENDER") or std.mem.startsWith(u8, data, "\x28\xb5\x2f\xfd") or std.mem.startsWith(u8, data, "\x1f\x8b"),
     };

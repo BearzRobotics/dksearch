@@ -35,7 +35,13 @@ pub const Sink = struct {
         /// last checkpoint. `Stopped` means it could not be saved, so the
         /// connector should stop. Only valid during the call.
         checkpoint: ?*const fn (ptr: *anyopaque, position: []const u8) Error!void = null,
+        /// Optional. Removes a document the source says is withdrawn. One that is not held is not an error.
+        remove: ?*const fn (ptr: *anyopaque, connector: []const u8, source_id: []const u8) Error!void = null,
     };
+
+    pub fn remove(self: Sink, connector: []const u8, source_id: []const u8) Error!void {
+        if (self.vtable.remove) |f| return f(self.ptr, connector, source_id);
+    }
 
     pub fn submit(self: Sink, doc: Document) Error!void {
         return self.vtable.submit(self.ptr, doc);

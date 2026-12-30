@@ -138,6 +138,37 @@ pub const collections = [_]Collection{
         // Their limit: one request every five seconds.
         .pause_ms = 5000,
     },
+    .{
+        .name = "pubmed",
+        .title = "PubMed: citations and abstracts of biomedical literature (the yearly baseline and its daily updates, about 80 GB)",
+        .publisher = "National Library of Medicine",
+        .licence = "No fee; some abstracts may be under copyright. Credit NLM, do not use the PubMed name or logo as your own, and say if a copy you pass on is out of date (see the README in the folder at ftp.ncbi.nlm.nih.gov/pubmed/baseline).",
+        .kind = "journals",
+        .folder = "pubmed",
+        .listing = "https://ftp.ncbi.nlm.nih.gov/pubmed/",
+        .pause_ms = 400,
+    },
+    .{
+        .name = "plos",
+        .title = "PLOS: the full text of every article of the PLOS journals (one zip of JATS XML, about 10 GB)",
+        .publisher = "Public Library of Science",
+        .licence = "Open access, mostly CC BY; each article states its own licence.",
+        .kind = "journals",
+        .folder = "plos",
+        .listing = "https://allof.plos.org/allofplos.zip",
+    },
+    .{
+        .name = "europepmc",
+        .title = "Europe PMC open-access subset: full text of open biomedical articles (JATS XML, about 175 GB)",
+        .publisher = "Europe PMC, at EMBL-EBI",
+        .licence = "Each article is under its own licence, mostly Creative Commons; read it before passing an article on (https://europepmc.org/downloads/openaccess).",
+        .kind = "journals",
+        .folder = "europepmc",
+        // Their FTP server: the web address of the same folder asks every visitor to prove they are a person.
+        .listing = "ftp://ftp.ebi.ac.uk/pub/databases/pmc/oa/",
+        // It needs the `curl` and `gzip` programs.
+        .command_line_only = true,
+    },
 };
 
 pub fn find(name: []const u8) ?Collection {
@@ -151,6 +182,12 @@ pub const Item = struct {
     path: []const u8,
     /// The file itself, when it was made from the listing and there is nothing more to ask for.
     content: ?[]const u8 = null,
+    /// Where the publisher states the file's MD5 (`MD5(name)= hex`); checked before the file takes its name.
+    md5_url: ?[]const u8 = null,
+    /// For an FTP listing: the size and date it gives, which say when a file has been published again.
+    size: u64 = 0,
+    stamp: []const u8 = "",
+    by_curl: bool = false,
 };
 
 /// The addresses of the links of an HTML page, as written (`href="..."` or `href='...'`).
@@ -249,6 +286,115 @@ pub fn michiganItems(arena: Allocator, base: []const u8, html: []const u8) Alloc
     return out.items;
 }
 
+/// The article files of an FTP listing (`ls -l` lines): `PMCfirst_PMClast.xml.gz`.
+pub fn europepmcItems(arena: Allocator, base: []const u8, listing: []const u8) Allocator.Error![]const Item {
+    var out: std.ArrayList(Item) = .empty;
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |line| {
+        // Permissions, links, owner, group, size, month, day, time or year, name.
+        var fields = std.mem.tokenizeAny(u8, line, " \r\t");
+        var f: [9][]const u8 = undefined;
+        var n: usize = 0;
+        while (fields.next()) |one| : (n += 1) {
+            if (n == f.len) break;
+            f[n] = one;
+        }
+        const name = if (n == f.len) f[8] else continue;
+        if (!std.mem.startsWith(u8, name, "PMC") or !std.mem.endsWith(u8, name, ".xml.gz")) continue;
+        for (name) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '.') break;
+        } else try out.append(arena, .{
+            .url = try std.fmt.allocPrint(arena, "{s}{s}", .{ base, name }),
+            .path = try arena.dupe(u8, name),
+            .size = std.fmt.parseInt(u64, f[4], 10) catch continue,
+            .stamp = try std.fmt.allocPrint(arena, "{s} {s} {s} {s}", .{ f[4], f[5], f[6], f[7] }),
+        });
+    }
+    return out.items;
+}
+
+/// One file by the `curl` program: over FTP, which Zig has no client for, or from a server its TLS cannot talk to
+/// (ftp.ncbi.nlm.nih.gov). An FTP file is checked by the listed size and `gzip`; an HTTPS one by the publisher's MD5.
+fn curlFetch(io: Io, arena: Allocator, item: Item, dir: []const u8, options: Options) Error!Outcome {
+    const ftp = std.mem.startsWith(u8, item.url, "ftp://");
+    if (!ftp and !(std.mem.startsWith(u8, item.url, "https://") and item.md5_url != null)) return error.BadAddress;
+    const cwd = Io.Dir.cwd();
+    const final = try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, item.path });
+    const part = try std.fmt.allocPrint(arena, "{s}.part", .{final});
+    const tag_path = try std.fmt.allocPrint(arena, "{s}.tag", .{part});
+    if (cwd.statFile(io, final, .{})) |st| {
+        // A file with a checksum took its name only after matching it, and is not published again under that name.
+        if (!ftp or st.size == item.size) return .already_here;
+    } else |_| {}
+    if (std.fs.path.dirname(final)) |parent| cwd.createDirPath(io, parent) catch return error.Io;
+    if (kiwix.freeBytes(dir)) |free| if (free < item.size + kiwix.free_margin) return error.DiskFull;
+    var resumed = false;
+    if (cwd.statFile(io, part, .{})) |st| {
+        // Over FTP a partial file is carried on only if it is the beginning of the file as it is listed now.
+        const same = !ftp or (st.size <= item.size and std.mem.eql(u8, cwd.readFileAlloc(io, tag_path, arena, .limited(256)) catch "", item.stamp));
+        resumed = st.size > 0 and same;
+        if (!resumed) cwd.deleteFile(io, part) catch return error.Io;
+    } else |_| {}
+    if (ftp) cwd.writeFile(io, .{ .sub_path = tag_path, .data = item.stamp }) catch return error.Io;
+    const whole = ftp and if (cwd.statFile(io, part, .{})) |st| st.size == item.size else |_| false;
+    var failed: ?Error = null;
+    if (!whole) run(io, arena, &.{ "curl", "--silent", "--fail", "--proto", if (ftp) "=ftp" else "=https", "--user", "anonymous:dksearch@", "--user-agent", options.user_agent, "--continue-at", "-", "--speed-limit", "1", "--speed-time", "120", "--output", part, "--url", item.url }) catch |e| {
+        failed = e;
+    };
+    if (ftp) {
+        if (failed) |e| return e;
+        const got = cwd.statFile(io, part, .{}) catch return error.Io;
+        if (got.size != item.size) return error.Incomplete;
+        run(io, arena, &.{ "gzip", "--test", "--", part }) catch |e| {
+            if (e != error.Network) return e;
+            cwd.deleteFile(io, part) catch {};
+            return error.NotTheFile;
+        };
+    } else {
+        // A server refuses to carry on a file that is already whole, so the checksum decides.
+        const file = cwd.openFile(io, part, .{}) catch return failed orelse error.Io;
+        defer file.close(io);
+        const size = file.length(io) catch return error.Io;
+        if (!try md5Matches(io, file, size, try curlText(io, arena, item.md5_url.?, options))) {
+            if (failed) |e| return e;
+            cwd.deleteFile(io, part) catch {};
+            return error.NotTheFile;
+        }
+    }
+    cwd.rename(part, cwd, final, io) catch return error.Io;
+    cwd.deleteFile(io, tag_path) catch {};
+    return if (resumed) .resumed else .fetched;
+}
+
+/// Runs a program without a shell; `error.Network` when it ends badly.
+fn run(io: Io, arena: Allocator, argv: []const []const u8) Error!void {
+    const r = std.process.run(arena, io, .{
+        .argv = argv,
+        .stdout_limit = .limited(64 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+    }) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.FileNotFound => error.NotAvailable,
+        else => error.Network,
+    };
+    if (r.term != .exited or r.term.exited != 0) return error.Network;
+}
+
+/// The record files of one PubMed folder, each with where its checksum is.
+pub fn pubmedItems(arena: Allocator, base: []const u8, html: []const u8) Allocator.Error![]const Item {
+    var out: std.ArrayList(Item) = .empty;
+    for (try links(arena, html)) |link| {
+        if (!std.mem.startsWith(u8, link, "pubmed") or !std.mem.endsWith(u8, link, ".xml.gz")) continue;
+        for (link) |c| {
+            if (!std.ascii.isAlphanumeric(c) and c != '.') break;
+        } else {
+            const url = try absolute(arena, base, link);
+            try out.append(arena, .{ .url = url, .path = try arena.dupe(u8, link), .md5_url = try std.fmt.allocPrint(arena, "{s}.md5", .{url}), .by_curl = true });
+        }
+    }
+    return out.items;
+}
+
 /// The volume zips and metadata of one reporter, from its listing.
 pub fn reporterItems(arena: Allocator, base: []const u8, slug: []const u8, html: []const u8) Allocator.Error![]const Item {
     var out: std.ArrayList(Item) = .empty;
@@ -284,12 +430,13 @@ fn schemeOk(url: []const u8, options: Options) bool {
 /// A page fetched by the `curl` program, for a server Zig's TLS cannot talk to: usuarium.elte.hu speaks only TLS 1.2
 /// and asks every visitor for a certificate (docs/decisions/0132). No shell, HTTPS only, no redirects.
 fn curlText(io: Io, arena: Allocator, url: []const u8, options: Options) Error![]const u8 {
-    if (!std.mem.startsWith(u8, url, "https://")) return error.BadAddress;
+    const ftp = std.mem.startsWith(u8, url, "ftp://");
+    if (!ftp and !std.mem.startsWith(u8, url, "https://")) return error.BadAddress;
     const r = std.process.run(arena, io, .{
-        .argv = &.{ "curl", "--silent", "--fail", "--proto", "=https", "--max-time", "60", "--user-agent", options.user_agent, "--url", url },
+        .argv = &.{ "curl", "--silent", "--fail", "--proto", if (ftp) "=ftp" else "=https", "--max-time", "120", "--user-agent", options.user_agent, "--url", url },
         .stdout_limit = .limited(8 * 1024 * 1024),
         .stderr_limit = .limited(64 * 1024),
-        .timeout = .{ .duration = .{ .raw = .fromSeconds(90), .clock = .awake } },
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(150), .clock = .awake } },
     }) catch |e| return switch (e) {
         error.OutOfMemory => error.OutOfMemory,
         error.FileNotFound => error.NotAvailable,
@@ -318,6 +465,22 @@ pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, li
             };
         }
     }.get;
+    if (std.mem.eql(u8, collection.name, "europepmc")) return europepmcItems(arena, listing, try curlText(io, arena, listing, options));
+    if (std.mem.eql(u8, collection.name, "plos")) {
+        const one = try arena.alloc(Item, 1);
+        one[0] = .{ .url = listing, .path = "allofplos.zip" };
+        return one;
+    }
+    if (std.mem.eql(u8, collection.name, "pubmed")) {
+        var found: std.ArrayList(Item) = .empty;
+        // The baseline first: the updates replace and delete records of it.
+        for ([_][]const u8{ "baseline/", "updatefiles/" }) |sub| {
+            const url = try std.fmt.allocPrint(arena, "{s}{s}", .{ listing, sub });
+            try found.appendSlice(arena, try pubmedItems(arena, url, try curlText(io, arena, url, options)));
+            io.sleep(.fromMilliseconds(collection.pause_ms), .awake) catch return error.Cancelled;
+        }
+        return found.items;
+    }
     if (std.mem.eql(u8, collection.name, "michigan-court-rules")) {
         const one = try arena.alloc(Item, 1);
         one[0] = .{ .url = listing, .path = "michigan-court-rules.pdf" };
@@ -326,7 +489,7 @@ pub fn list(gpa: Allocator, io: Io, arena: Allocator, collection: Collection, li
     if (std.mem.eql(u8, collection.name, "usuarium")) {
         var found: std.ArrayList(Item) = .empty;
         // A next page is followed only if it is another page of the same list.
-        const same = listing[0 .. (std.mem.indexOfScalar(u8, listing, '?') orelse listing.len)];
+        const same = listing[0..(std.mem.indexOfScalar(u8, listing, '?') orelse listing.len)];
         var url = listing;
         for (0..200) |_| {
             const got = usuarium.parse(arena, try curlText(io, arena, url, options)) catch |e| return switch (e) {
@@ -389,6 +552,7 @@ const Task = union(enum) {
 /// Fetches one item into `dir`. See the module comment for what "already here" means.
 pub fn fetch(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const u8, control: *connector.Control, options: Options) Error!Outcome {
     if (item.content) |content| return write(io, arena, item.path, content, dir);
+    if (item.by_curl or std.mem.startsWith(u8, item.url, "ftp://")) return curlFetch(io, arena, item, dir, options);
     var activity: kiwix.Activity = .{};
     activity.last_ns.store(kiwix.nowNs(io), .monotonic);
     var buffer: [2]Task = undefined;
@@ -467,7 +631,7 @@ fn transfer1(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
     const tag_path = try std.fmt.allocPrint(arena, "{s}.tag", .{part});
     var version: []const u8 = "";
     if (have > 0) {
-        if (std.mem.endsWith(u8, item.path, ".zip")) version = cwd.readFileAlloc(io, tag_path, arena, .limited(256)) catch "";
+        if (std.mem.endsWith(u8, item.path, ".zip") or item.md5_url != null) version = cwd.readFileAlloc(io, tag_path, arena, .limited(256)) catch "";
         if (version.len == 0) {
             file.setLength(io, 0) catch return error.Io;
             have = 0;
@@ -526,7 +690,15 @@ fn transfer1(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
         activity.last_ns.store(kiwix.nowNs(io), .monotonic);
     }
     if (total) |t| if (done != t) return error.Incomplete;
-    if (!looksRight(io, file, done, item.path)) {
+    var matches = true;
+    if (item.md5_url) |at| {
+        const stated = kiwix.fetchText(gpa, io, arena, at, 4096, .{ .user_agent = options.user_agent, .allow_http = options.allow_http }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Network,
+        };
+        matches = try md5Matches(io, file, done, stated);
+    }
+    if (!matches or !looksRight(io, file, done, item.path)) {
         cwd.deleteFile(io, part) catch {};
         cwd.deleteFile(io, tag_path) catch {};
         return error.NotTheFile;
@@ -534,6 +706,27 @@ fn transfer1(gpa: Allocator, io: Io, arena: Allocator, item: Item, dir: []const 
     cwd.rename(part, cwd, final, io) catch return error.Io;
     cwd.deleteFile(io, tag_path) catch {};
     return if (resumed) .resumed else .fetched;
+}
+
+/// Whether `stated` (a line ending in 32 hexadecimal digits) is the MD5 of the first `size` bytes of `file`.
+fn md5Matches(io: Io, file: Io.File, size: u64, stated: []const u8) Error!bool {
+    const line = std.mem.trim(u8, stated, " \r\n\t");
+    if (line.len < 32) return false;
+    var want: [16]u8 = undefined;
+    _ = std.fmt.hexToBytes(&want, line[line.len - 32 ..]) catch return false;
+    var hash = std.crypto.hash.Md5.init(.{});
+    var chunk: [64 * 1024]u8 = undefined;
+    var at: u64 = 0;
+    while (at < size) {
+        var bufs = [_][]u8{chunk[0..@intCast(@min(chunk.len, size - at))]};
+        const n = file.readPositional(io, &bufs, at) catch return error.Io;
+        if (n == 0) return false;
+        hash.update(chunk[0..n]);
+        at += n;
+    }
+    var got: [16]u8 = undefined;
+    hash.final(&got);
+    return std.mem.eql(u8, &got, &want);
 }
 
 /// A zip must have its closing record, and nothing may be a web page sent in place of a file.
@@ -589,7 +782,7 @@ test "the listings give the files that are read, and no others" {
     try testing.expectEqualStrings("mich/1.zip", cap[0].path);
     try testing.expect(validReporter("mich-app") and !validReporter("../x") and !validReporter(""));
     // Two are searched work by work (`librarydl`) and have no listing.
-    for (collections) |c| try testing.expect(c.licence.len > 0 and (c.listing.len == 0 or std.mem.startsWith(u8, c.listing, "https://")));
+    for (collections) |c| try testing.expect(c.licence.len > 0 and (c.listing.len == 0 or std.mem.startsWith(u8, c.listing, "https://") or std.mem.startsWith(u8, c.listing, "ftp://")));
 }
 
 test "a file is fetched, left alone when whole, resumed when partly there, and a web page is refused" {
@@ -633,6 +826,52 @@ test "a file is fetched, left alone when whole, resumed when partly there, and a
     const page: Item = .{ .url = srv.url(&ub2, "/page.xml"), .path = "page.xml" };
     try testing.expectError(error.NotTheFile, fetch(testing.allocator, testing.io, a, page, dir, &control, options));
     try testing.expectError(error.BadAddress, fetch(testing.allocator, testing.io, a, item, dir, &control, .{}));
+}
+
+test "PubMed's listing gives its record files, and a file that does not match its checksum is refused" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const got = try pubmedItems(a, "https://f.example/pubmed/baseline/",
+        \\<a href="../">up</a><a href="pubmed26n0001.xml.gz">a</a><a href="pubmed26n0001.xml.gz.md5">m</a><a href="pubmed/../x.xml.gz">bad</a>
+    );
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("https://f.example/pubmed/baseline/pubmed26n0001.xml.gz.md5", got[0].md5_url.?);
+    if (!have_http) return;
+    var srv: nettest.TestServer = undefined;
+    try srv.start(&.{
+        .{ .path = "/f.gz", .body = "abc" },
+        .{ .path = "/good.md5", .body = "MD5(f.gz)= 900150983cd24fb0d6963f7d28e17f72\n" },
+        .{ .path = "/bad.md5", .body = "MD5(f.gz)= 00000000000000000000000000000000\n" },
+    });
+    defer srv.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var control: connector.Control = .{};
+    const options: Options = .{ .allow_http = true };
+    var b1: [64]u8 = undefined;
+    var b2: [64]u8 = undefined;
+    var b3: [64]u8 = undefined;
+    const url = try a.dupe(u8, srv.url(&b1, "/f.gz"));
+    try testing.expectError(error.NotTheFile, fetch(testing.allocator, testing.io, a, .{ .url = url, .path = "f.gz", .md5_url = srv.url(&b2, "/bad.md5") }, dir, &control, options));
+    try testing.expectEqual(Outcome.fetched, try fetch(testing.allocator, testing.io, a, .{ .url = url, .path = "f.gz", .md5_url = srv.url(&b3, "/good.md5") }, dir, &control, options));
+}
+
+test "an FTP listing gives the article files with their sizes, and nothing else" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const got = try europepmcItems(
+        ar.allocator(),
+        "ftp://f.example/oa/",
+        "drwxrwxr-x 4 ftp ftp 62 Nov 27 2012 PMCdir\r\n" ++
+            "-rw-rw-r-- 1 ftp ftp 238748872 Dec 26 13:59 PMC10000002_PMC10010000.xml.gz\r\n" ++
+            "-rw-rw-r-- 1 ftp ftp 12 Dec 26 13:59 pmcid.txt.gz\r\n" ++
+            "-rw-rw-r-- 1 ftp ftp 12 Dec 26 13:59 PMC../x.xml.gz\r\n",
+    );
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqual(@as(u64, 238748872), got[0].size);
+    try testing.expectEqualStrings("ftp://f.example/oa/PMC10000002_PMC10010000.xml.gz", got[0].url);
 }
 
 test "a GovInfo listing gives its folders and the files the statutes source reads" {

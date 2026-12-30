@@ -4696,6 +4696,7 @@ fn fileWords(arena: Allocator, kind: dk.projects.FileKind, data: []const u8) err
     const words: []const u8 = switch (kind) {
         .svg => try dk.svgtext.extract(arena, data),
         .md, .txt, .gabc => data,
+        .byzx => try dk.byzantine.words(arena, data),
         else => "",
     };
     // What is read for references, searched and shown: a longer file is read this far.
@@ -4713,8 +4714,9 @@ fn projectWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: 
         .ods => .ods,
         .pptx => .pptx,
         .odp => .odp,
-        .svg, .md, .txt, .gabc => return fileWords(arena, kind, try store.readFile(arena, id, n) orelse return ""),
+        .svg, .md, .txt, .gabc, .byzx => return fileWords(arena, kind, try store.readFile(arena, id, n) orelse return ""),
         .png, .jpg, .pdf, .xcf, .kra, .blend, .fcstd, .musicxml, .mscz => return "",
+        .byz => return zippedScoreWords(arena, store, id, n),
     };
     // An office file is unpacked from where it is kept.
     var file = std.Io.Dir.cwd().openFile(store.io, try store.filePath(arena, id, n), .{}) catch return "";
@@ -4723,6 +4725,20 @@ fn projectWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: 
     archive.open(arena, store.io, file) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
     const got = dk.officetext.extract(arena, &archive, office, 512 * 1024) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
     return got.text;
+}
+
+/// The words of a zipped Byzantine score: those of the `.byzx` inside it.
+fn zippedScoreWords(arena: Allocator, store: *dk.projects.Store, id: []const u8, n: u32) error{OutOfMemory}![]const u8 {
+    var file = std.Io.Dir.cwd().openFile(store.io, try store.filePath(arena, id, n), .{}) catch return "";
+    defer file.close(store.io);
+    var archive: dk.ziparchive.Archive = undefined;
+    archive.open(arena, store.io, file) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
+    for (archive.entries) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".byzx")) continue;
+        const json = archive.readEntry(arena, entry, 16 * 1024 * 1024) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else "";
+        return fileWords(arena, .byzx, json);
+    }
+    return "";
 }
 
 /// The settings for writing drafts: an OnlyOffice server that signs what it sends, or a Collabora server.

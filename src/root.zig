@@ -18,6 +18,7 @@ pub const queryparse = @import("queryparse.zig");
 pub const citelink = @import("citelink.zig");
 pub const cited = @import("cited.zig");
 pub const projects = @import("projects.zig");
+pub const byzantine = @import("byzantine.zig");
 pub const drawing = @import("drawing.zig");
 pub const svgtext = @import("svgtext.zig");
 pub const scores = @import("scores.zig");
@@ -129,6 +130,8 @@ test {
     _ = citelink;
     _ = cited;
     _ = projects;
+    _ = byzantine;
+    _ = scores;
     _ = drawing;
     _ = svgtext;
     _ = scripture;
@@ -208,6 +211,7 @@ test {
     _ = connectors.zim;
     _ = connectors.dump;
     _ = connectors.caselaw;
+    _ = connectors.journals;
     _ = connectors.statutes;
     if (connectors.have_wikipedia) _ = connectors.wikipedia;
     if (connectors.have_feeds) _ = connectors.feeds;

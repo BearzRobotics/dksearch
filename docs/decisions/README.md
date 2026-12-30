@@ -151,3 +151,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0132 | The Usuarium catalogue |
 | 0133 | The chant and score tools are subcommands |
 | 0134 | SVG pictures are drawn, with svg-zig |
+| 0135 | Published journals: downloading and reading them |
+| 0136 | Byzantine chant scores are Neanes files |
