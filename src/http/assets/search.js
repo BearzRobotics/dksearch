@@ -91,7 +91,9 @@
     // Enter searches; Shift+Enter (or an input method still composing) is left alone: it is a line break.
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && area.form) {
       e.preventDefault();
-      area.form.requestSubmit();
+      // As if the Search button were pressed: it carries the chosen search type (Images, Docs, ...), which a
+      // submit with no button would leave out.
+      area.form.requestSubmit(area.form.querySelector('button[type="submit"]'));
     }
   });
   area.addEventListener("input", fit);
