@@ -51,6 +51,7 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
             .{ .table = "search", .key = "tag_boost", .label = "Ranking: tagged pages (%)", .type = .number, .min = 0, .max = 1000, .default = "0", .help = "A page whose own tags (keywords, hashtags, data-tags) include a word of the search ranks up to this many percent higher. 0 turns it off. A hashtag in the search (#nature) always ranks pages with that tag first. Tune it with `dksearch eval`." },
             .{ .table = "search", .key = "recency_half_life_days", .label = "Ranking: half-life (days)", .type = .number, .min = 1, .max = 36500, .default = "365", .help = "The newer-first boost halves for every this many days of age." },
             .{ .table = "search", .key = "spelling_file", .label = "Spelling word list", .type = .text, .placeholder = "/path/to/words.txt", .help = "One word a line, the everyday ones first. When set, the search and chat boxes offer spellings for words not in the list, with a tick box to turn that off in the browser. Empty: off." },
+            .{ .table = "search", .key = "dictionaries", .label = "Dictionaries", .type = .text, .placeholder = "tag:dictionary", .help = "A search filter that picks your dictionaries: tag:dictionary for folders of that name in a source with Tag by folder, or source:NAME. The chat then has a Dictionary mode that quotes their entries. Empty: off." },
             .{ .table = "search", .key = "stop_words_file", .label = "Stop words file", .type = .text, .placeholder = "/path/to/stopwords.txt", .help = "One word per line (or several, separated by spaces or commas); those words are left out of searches unless nothing else is left. Applied when the query is read, so no rebuild is needed. Empty: off." },
             .{ .table = "search", .key = "synonyms_file", .label = "Synonyms file", .type = .text, .placeholder = "/path/to/synonyms.txt", .help = "One group per line, members separated by commas (car, auto, automobile): a word of a search then also matches the others. Empty: off." },
             .{ .table = "search", .key = "translate_url", .label = "Translation link", .type = .text, .placeholder = "https://translate.google.com/translate?sl=auto&tl=en&u={url}", .default = "", .help = "Adds a Translate link to web results. {url} is replaced by the page's address, which the service then learns when a visitor clicks. tl=en is the language translated into. Empty: no link. Applies at the next start." },
@@ -120,6 +121,48 @@ pub const groups = [_]struct { title: []const u8, note: []const u8, fields: []co
         .note = "Applies at the next start. Needs answers to be turned on, and an owner password to sign in with.",
         .fields = &.{
             .{ .table = "answers", .key = "save_chats", .label = "Keep my chats", .type = .flag, .default = "false", .help = "Saves the signed-in owner's conversations on this server, to reopen, rename or delete from the chat page. Visitors' questions are never saved." },
+        },
+    },
+    .{
+        .title = "Visitors and sign-in",
+        .note = "Which collections visitors may search is set on the Access page. Applies at the next start.",
+        .fields = &.{
+            .{ .table = "access", .key = "owner_login_days", .label = "Owner stays signed in (days)", .type = .number, .help = "", .min = 1, .max = 365, .default = "30" },
+            .{ .table = "access", .key = "cookie_secure", .label = "Secure sign-in cookie", .type = .flag, .help = "Turn on when a proxy serves the site over HTTPS.", .default = "false" },
+            .{ .table = "access", .key = "anonymous_costly_per_minute", .label = "Visitor requests that use a model, a peer or the web, per minute", .type = .number, .help = "All visitors together. 0: no limit.", .min = 0, .max = 100000, .default = "60" },
+        },
+    },
+    .{
+        .title = "Answer limits",
+        .note = "For the chat and written answers (the model is chosen on the AI models page). Applies at the next start.",
+        .fields = &.{
+            .{ .table = "answers", .key = "passages", .label = "Passages given to the model", .type = .number, .help = "", .min = 1, .max = 12, .default = "6" },
+            .{ .table = "answers", .key = "max_chars", .label = "Most characters of passages", .type = .number, .help = "", .min = 1000, .max = 100000, .default = "12000" },
+            .{ .table = "answers", .key = "timeout_seconds", .label = "Longest wait for an answer (seconds)", .type = .number, .help = "Fuller answers get three times this.", .min = 5, .max = 3600, .default = "120" },
+            .{ .table = "answers", .key = "max_per_minute", .label = "Most answers a minute", .type = .number, .help = "All visitors together.", .min = 1, .max = 1000, .default = "10" },
+        },
+    },
+    .{
+        .title = "Search by meaning",
+        .note = "Tuning for [embeddings]; the model is chosen on the AI models page, and these need one. Applies at the next start.",
+        .fields = &.{
+            .{ .table = "embeddings", .key = "max_chars", .label = "Characters of each document embedded", .type = .number, .help = "Its title and the start of its text.", .min = 100, .max = 20000, .default = "2000" },
+            .{ .table = "embeddings", .key = "batch", .label = "Documents per request", .type = .number, .help = "", .min = 1, .max = 256, .default = "16" },
+            .{ .table = "embeddings", .key = "timeout_ms", .label = "Longest wait for vectors (ms)", .type = .number, .help = "", .min = 100, .max = 300000, .default = "30000" },
+            .{ .table = "embeddings", .key = "index_mb", .label = "Memory for the vector index (MiB)", .type = .number, .help = "0 turns the index off.", .min = 0, .max = 1048576, .default = "2048" },
+            .{ .table = "embeddings", .key = "lazy", .label = "Make missing vectors as searches need them", .type = .flag, .help = "", .default = "false" },
+            .{ .table = "embeddings", .key = "lazy_max", .label = "Most made for one search", .type = .number, .help = "", .min = 1, .max = 100, .default = "20" },
+            .{ .table = "embeddings", .key = "lazy_timeout_ms", .label = "Longest wait for them (ms)", .type = .number, .help = "", .min = 200, .max = 60000, .default = "8000" },
+        },
+    },
+    .{
+        .title = "Other search engines",
+        .note = "Offered when this server finds little. Which engines are listed is written in the configuration file. Applies at the next start.",
+        .fields = &.{
+            .{ .table = "fallback", .key = "enabled", .label = "Offer other engines", .type = .flag, .help = "", .default = "false" },
+            .{ .table = "fallback", .key = "min_results", .label = "When there are fewer results than", .type = .number, .help = "", .min = 0, .max = 100, .default = "3" },
+            .{ .table = "fallback", .key = "auto", .label = "Ask them without being told to", .type = .flag, .help = "Sends the query to them.", .default = "false" },
+            .{ .table = "fallback", .key = "max_per_minute", .label = "Most requests a minute", .type = .number, .help = "", .min = 1, .max = 10000, .default = "30" },
         },
     },
     .{
@@ -238,7 +281,7 @@ test "posted settings become changes: defaults are removed, flags are on or off,
             try testing.expect(c.value == null);
             checked += 1;
         }
-        if (std.mem.eql(u8, c.key, "cookie_secure")) {
+        if (std.mem.eql(u8, c.table, "admin") and std.mem.eql(u8, c.key, "cookie_secure")) {
             try testing.expect(c.value.?.boolean);
             checked += 1;
         }

@@ -43,6 +43,7 @@ pub const ziparchive = @import("ziparchive.zig");
 pub const kiwix = @import("kiwix.zig");
 pub const liturgy = @import("liturgy.zig");
 pub const lexicon = @import("lexicon.zig");
+pub const dictionary = @import("dictionary.zig");
 pub const events = @import("events.zig");
 pub const reload = @import("reload.zig");
 pub const scheduler = @import("scheduler.zig");
@@ -153,6 +154,7 @@ test {
     _ = ziparchive;
     _ = kiwix;
     _ = lexicon;
+    _ = dictionary;
     _ = scheduler;
     _ = events;
     _ = sourcetest;

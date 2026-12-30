@@ -156,3 +156,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0137 | A chat can reason as a philosopher |
 | 0138 | A devil's advocate chat mode |
 | 0139 | Recordings are transcribed while being indexed |
+| 0140 | A Dictionary mode in the chat |

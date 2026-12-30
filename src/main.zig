@@ -52,6 +52,17 @@ fn keepKey(io: std.Io, gpa: std.mem.Allocator, data_dir: []const u8, key: *[32]u
     try file.writePositionalAll(io, key, 0);
 }
 
+/// Stops this import once the file at `path` appears; returns when `finished` is set.
+fn watchForStop(io: Io, path: []const u8, finished: *std.atomic.Value(bool)) void {
+    while (!finished.load(.acquire)) {
+        if (std.Io.Dir.cwd().deleteFile(io, path)) {
+            import_control.cancel();
+            return;
+        } else |_| {}
+        io.sleep(.fromMilliseconds(500), .awake) catch return;
+    }
+}
+
 fn installSignalHandlers(handler: std.posix.Sigaction.handler_fn) void {
     const act: std.posix.Sigaction = .{
         .handler = .{ .handler = handler },
@@ -2173,7 +2184,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     var throttle: dkhttp.handler.Throttle = .{ .per_minute = cfg.access.anonymous_costly_per_minute, .io = io };
     var chat_store: dk.chats.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.chats.dir_name }) catch return exit_io, .max = dk.chats.max_owner_chats };
     var project_store: dk.projects.Store = .{ .io = io, .dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.projects.dir_name }) catch return exit_io };
-    var public_services: dkhttp.handler.Services = .{ .data_dir = cfg.data_dir, .editor = if (cfg.editor) |e| .{ .url = e.url, .folder = e.folder orelse std.fmt.allocPrint(arena_state.allocator(), "{s}/editing", .{cfg.data_dir}) catch return exit_io } else null, .projects = &project_store, .library_folder = cfg.answers.library_folder, .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .spelling = if (spelling) |*d| d else null, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store };
+    var public_services: dkhttp.handler.Services = .{ .data_dir = cfg.data_dir, .editor = if (cfg.editor) |e| .{ .url = e.url, .folder = e.folder orelse std.fmt.allocPrint(arena_state.allocator(), "{s}/editing", .{cfg.data_dir}) catch return exit_io } else null, .projects = &project_store, .library_folder = cfg.answers.library_folder, .chats = if (cfg.answers.save_chats and ollama_client != null) &chat_store else null, .owner = if (owner_state != null) &owner_state.? else null, .accounts = &account_store, .feedback = if (feedback_store != null) &feedback_store.? else null, .thumbs = if (thumb_cache != null) &thumb_cache.? else null, .cookie_secure = cfg.access.cookie_secure, .throttle = if (cfg.access.anonymous_costly_per_minute > 0) &throttle else null, .relay = if (cfg.images.remote) &image_relay else null, .trusted_first = cfg.search.trusted_first, .trusted_min_boost = cfg.search.trusted_min_boost, .safe_default = cfg.safe_search.enabled, .unlock = if (unlock_state != null) &unlock_state.? else null, .per_domain = cfg.search.per_domain, .lists = lists_ptr, .answers = if (ollama_client != null) &answer_service else null, .fallback = if (fallback_on) &fallback_settings else null, .identity = if (node_identity) |*id| id else null, .replay = if (node_identity != null) &replay else null, .embed = if (embed_client != null) &embed_service else null, .source_stats = &source_stats, .default_collection = cfg.search.default_collection, .translate_url = cfg.search.translate_url, .spelling = if (spelling) |*d| d else null, .dictionaries = cfg.search.dictionaries, .docserver = if (doc_service) |*d| d else null, .peers = peer_service, .retrieve_cache = if (cfg.search.retrieve_cache_mb > 0) &retrieve_cache else null, .collections = cfg.collections, .anonymous = cfg.access.anonymous_collections, .keys = &key_store, .regex = if (regex_service) |*r| r else null, .content = if (content_pool) |*p| p.store() else null, .originals = if (originals_service) |*o| o else null, .zims = if (zim_service) |*z| z else null, .sources = &source_store };
     if (admin_listener != null) {
         admin_app.public_port = cfg.server.port;
         admin_app.public.store(&public_services, .release);
@@ -2897,6 +2908,15 @@ fn importCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, one: ?[]co
     if (state.recovered_jobs > 0) err(io, "note: {d} earlier import(s) did not finish; they resume from their last checkpoint", .{state.recovered_jobs});
 
     installSignalHandlers(onImportSignal);
+    // The administration interface stops an import started here by leaving a file in the data directory.
+    const stop_path = std.fmt.allocPrint(arena_state.allocator(), "{s}/{s}", .{ cfg.data_dir, dk.jobs.stop_file }) catch return exit_io;
+    std.Io.Dir.cwd().deleteFile(io, stop_path) catch {};
+    var finished: std.atomic.Value(bool) = .init(false);
+    const watcher = std.Thread.spawn(.{}, watchForStop, .{ io, stop_path, &finished }) catch null;
+    defer if (watcher) |t| {
+        finished.store(true, .release);
+        t.join();
+    };
 
     var worst: u8 = exit_ok;
     for (selected.items) |source| {

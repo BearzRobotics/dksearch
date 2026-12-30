@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const dk = @import("dksearch");
 const manpages = @import("manpages");
+const guides = @import("guides");
 const html = @import("html.zig");
 
 pub const Book = struct { key: []const u8, title: []const u8, text: []const u8 };
@@ -13,6 +14,8 @@ pub const Book = struct { key: []const u8, title: []const u8, text: []const u8 }
 pub const books = [_]Book{
     .{ .key = "manual", .title = "Manual", .text = manpages.manual },
     .{ .key = "api", .title = "HTTP API", .text = manpages.api },
+    .{ .key = "server", .title = "Command line", .text = guides.server },
+    .{ .key = "setups", .title = "Setups", .text = guides.setups },
 };
 
 pub const Section = struct { title: []const u8, body: []const u8 };
@@ -122,7 +125,13 @@ test "the manuals split into their sections and each renders" {
     var ar = std.heap.ArenaAllocator.init(testing.allocator);
     defer ar.deinit();
     const a = ar.allocator();
-    for (books) |b| {
+    // The guides are shorter and have no NAME section.
+    for (books[2..]) |b| {
+        const secs = try sections(a, b.text);
+        try testing.expect(secs.len >= 3);
+        for (secs) |s| try testing.expect(s.title.len > 0 and s.title.len <= 60);
+    }
+    for (books[0..2]) |b| {
         const secs = try sections(a, b.text);
         try testing.expect(secs.len >= 10);
         try testing.expectEqualStrings("NAME", secs[0].title);
@@ -130,7 +139,7 @@ test "the manuals split into their sections and each renders" {
     }
     const man = try sections(a, books[0].text);
     var found = false;
-    for (man) |s| if (std.mem.eql(u8, s.title, "OLLAMA, MODELS AND WRITTEN ANSWERS") and std.mem.indexOf(u8, s.body, "dksearch models") != null) {
+    for (man) |s| if (std.mem.eql(u8, s.title, "CHAT AND WRITTEN ANSWERS") and std.mem.indexOf(u8, s.body, "dksearch models") != null) {
         found = true;
     };
     try testing.expect(found);

@@ -522,6 +522,8 @@ footer.brandfoot { margin-top: 2rem; text-align: center; }
 .book-item.depth-3, .book-item.depth-4 { margin-left: 3rem; }
 .book-turns { margin: 0.8rem 0; }
 .full-text { white-space: pre-wrap; }
+.entry-head { margin: 0.6rem 0 0.2rem; font-weight: 600; }
+.entry { margin: 0; padding-left: 0.7rem; border-left: 3px solid var(--border); white-space: pre-wrap; }
 .full-choice { flex-basis: 100%; padding: 0 0.9rem; font-size: 0.9rem; }
 .full-text pre.diagram { white-space: pre; overflow: auto; font: 0.85rem/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 img.diagram { display: block; max-width: 100%; margin: 0.6rem 0; background: #fff; border-radius: 0.4rem; }

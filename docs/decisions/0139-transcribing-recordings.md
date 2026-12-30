@@ -15,7 +15,8 @@ Date: 2026-12-30
   re-import is quick and a correction by hand stays.
 - The document's text has a time mark about once a minute.
 - A recording that cannot be transcribed is still indexed by its tags, and the failure is logged.
-- These options are set in the configuration file only: they name a program to run and a folder to write.
+- `whisper_command` names a program, so the administration interface cannot add or change it (nor a crawl's
+  `render_command` and `render_args`, which it could until now).
 
 ## Consequences
 

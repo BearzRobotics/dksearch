@@ -42,6 +42,15 @@ const files = [_]Option{
     .{ .key = "images", .label = "Index pictures", .type = .flag, .help = "Index JPEG, PNG, GIF, WebP, BMP, SVG, AVIF and TIFF files so they can be found: by the words of their folders and file name, their size and orientation and their EXIF description and camera. JPEG, PNG, GIF, WebP and BMP also get a fingerprint for finding the same picture (Find by image in the administration). The search page's Images button shows them as a gallery, from the original files (turn on serve_originals to see the pictures). Nothing is stored of the picture itself." },
     .{ .key = "extensions", .label = "Only these file types", .type = .text, .help = "Name endings split by spaces (epub docx). Empty: every kind the other choices allow." },
     .{ .key = "folder_tags", .label = "Tag by folder", .type = .flag, .help = "Each document gets a tag for every folder it is in (Pleading/x.md is tag:pleading)." },
+    .{ .key = "exclude", .label = "Leave out", .type = .text, .help = "Names of files and folders to skip, separated by ;" },
+    .{ .key = "file_names", .label = "Read title, year and author from file names", .type = .flag, .help = "For names such as Title (1882) Author.pdf." },
+    .{ .key = "split_by_outline", .label = "Split anthologies into works", .type = .text, .help = "Folders, separated by ; (. for all), whose PDFs hold many works: each one named in the bookmarks becomes its own document." },
+    .{ .key = "pdf_dir", .label = "Folder of the original PDFs", .type = .path, .help = "For Markdown made from PDFs: their author, keywords and dates are read from the PDF of the same name here." },
+    .{ .key = "markdown_images", .label = "Index the pictures inside Markdown", .type = .flag, .help = "Pictures a converter put in the text (with Index pictures on).", .default_on = true },
+    .{ .key = "markdown_image_min_px", .label = "Smallest such picture (pixels)", .type = .number, .help = "Pictures whose shorter side is under this are left out.", .min = 1, .max = 10000, .default = "200" },
+    .{ .key = "transcribe", .label = "Write out speech in recordings", .type = .flag, .help = "With audio and video on. Needs ffmpeg and whisper.cpp, and the two settings below. Slow without a graphics card." },
+    .{ .key = "whisper_model", .label = "Speech model file", .type = .path, .help = "A whisper.cpp model such as ggml-small.bin." },
+    .{ .key = "transcript_dir", .label = "Transcript folder", .type = .path, .help = "Where each transcript is kept as .srt, outside this source. Correct one there and import again." },
     .{ .key = "serve_originals", .label = "Let results open the original files", .type = .flag, .help = "PDFs and images open in the browser from this server. Only for folders anyone who can reach the search page may read. Read at server start." },
     .{ .key = "max_file_bytes", .label = "Largest file or text (bytes)", .type = .number, .min = 1, .max = 67108864, .default = "4194304", .help = "Larger files are skipped, never cut. Raise it for long books." },
     lang,
@@ -134,6 +143,15 @@ const crawl = [_]Option{
     timeout,
     ca,
     lang,
+    .{ .key = "robots_sitemaps", .label = "Read the sitemaps robots.txt names", .type = .flag, .help = "For each listed site, also take the pages of those sitemaps." },
+    .{ .key = "use_feeds", .label = "Read the site feed", .type = .flag, .help = "Also take the newest entries of the RSS or Atom feed the first page names." },
+    .{ .key = "mediawiki", .label = "Read wikis through their own list", .type = .flag, .help = "For a listed MediaWiki site, take the articles from its API." },
+    .{ .key = "mediawiki_max_pages", .label = "Most articles from one wiki", .type = .number, .help = "Used with the setting above.", .min = 1, .max = 100000, .default = "5000" },
+    .{ .key = "watch_seeds", .label = "Import again when the seeds file changes", .type = .flag, .help = "Two minutes after the last change to the file." },
+    .{ .key = "render_hosts", .label = "Sites that need JavaScript", .type = .text, .help = "Comma separated. Needs render_command, which names a program and so is written in the configuration file." },
+    .{ .key = "render_timeout_seconds", .label = "Time to render a page (seconds)", .type = .number, .help = "The program is stopped after this.", .min = 5, .max = 300, .default = "30" },
+    .{ .key = "render_max_pages", .label = "Most pages rendered", .type = .number, .help = "In one run; the rest are fetched plainly.", .min = 1, .max = 100000, .default = "500" },
+    .{ .key = "report_file", .label = "Report file", .type = .path, .help = "Where the report of each run is written (a tab-separated file)." },
 };
 
 const peer = [_]Option{
@@ -337,13 +355,13 @@ test "posted fields become option lines: text escaped, numbers typed, flags on o
         .{ "opt_language", "" },
     } };
     const text = try compose(a, "files", params, "future_option = 5\n");
-    try testing.expectEqualStrings("path = \"/home/me/my \\\"notes\\\"\"\npdf_text = true\npdf_workers = \"lots\"\noffice = false\nmax_file_bytes = 8388608\nfuture_option = 5\n", text);
+    try testing.expectEqualStrings("path = \"/home/me/my \\\"notes\\\"\"\npdf_text = true\npdf_workers = \"lots\"\noffice = false\nmarkdown_images = false\nmax_file_bytes = 8388608\nfuture_option = 5\n", text);
     // A flag that is on by default is written only when turned off.
     try testing.expectEqualStrings("path = \"/x.zim\"\nserve_articles = false\n", try compose(a, "zim", FakeParams{ .pairs = &.{.{ "opt_path", "/x.zim" }} }, ""));
     try testing.expectEqualStrings("path = \"/x.zim\"\n", try compose(a, "zim", FakeParams{ .pairs = &.{ .{ "opt_path", "/x.zim" }, .{ "opt_serve_articles", "1" } } }, ""));
     // Line breaks cannot start a new setting.
     const evil = try compose(a, "files", FakeParams{ .pairs = &.{.{ "opt_path", "/x\nretain_text = false" }} }, "");
-    try testing.expectEqualStrings("path = \"/x retain_text = false\"\noffice = false\n", evil);
+    try testing.expectEqualStrings("path = \"/x retain_text = false\"\noffice = false\nmarkdown_images = false\n", evil);
 }
 
 test "existing options fill the fields; what the table does not know is kept" {
@@ -370,5 +388,5 @@ test "existing options fill the fields; what the table does not know is kept" {
     try testing.expectEqualStrings("mystery = \"x y\"", s.rest);
     // And composing what was split gives back the same settings.
     const back = try compose(a, "files", FakeParams{ .pairs = &.{ .{ "opt_path", "/home/me/notes" }, .{ "opt_pdf_text", "1" }, .{ "opt_max_file_bytes", "8388608" }, .{ "opt_language", "en" } } }, s.rest);
-    try testing.expectEqualStrings("path = \"/home/me/notes\"\npdf_text = true\noffice = false\nmax_file_bytes = 8388608\nlanguage = \"en\"\nmystery = \"x y\"\n", back);
+    try testing.expectEqualStrings("path = \"/home/me/notes\"\npdf_text = true\noffice = false\nmarkdown_images = false\nmax_file_bytes = 8388608\nlanguage = \"en\"\nmystery = \"x y\"\n", back);
 }

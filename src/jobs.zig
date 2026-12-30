@@ -152,6 +152,9 @@ pub const Active = struct {
     progress_total: u64 = 0,
 };
 
+/// A file of this name in the data directory asks an import run from the command line to stop.
+pub const stop_file = "stop-import";
+
 pub const Manager = struct {
     gpa: Allocator,
     io: Io,
@@ -626,6 +629,15 @@ pub const Manager = struct {
     /// if nothing is running. What waits to follow it is forgotten too.
     pub fn cancel(self: *Manager) bool {
         return self.cancelLane(false);
+    }
+
+    /// Asks the running import to stop and goes on to the next one waiting. False if nothing is running.
+    pub fn skipCurrent(self: *Manager) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const r = self.running orelse return false;
+        r.control.cancel();
+        return true;
     }
 
     /// Stops the download (and what waits to be downloaded), leaving other work alone.

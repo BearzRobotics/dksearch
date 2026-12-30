@@ -31,6 +31,7 @@
 //!                      1073741824 (default 134217728)
 
 const std = @import("std");
+const events = @import("../events.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const config = @import("../config.zig");
@@ -119,6 +120,24 @@ pub fn validate(source: config.Source, diag: *config.Diagnostic) config.Error!vo
             },
         };
     }
+}
+
+const max_zstd_window = 128 * 1024 * 1024;
+
+/// The window a zstd frame says it needs, from its header; 0 if the header cannot be read.
+fn zstdWindow(frame: []const u8) u64 {
+    if (frame.len < 6 or !std.mem.startsWith(u8, frame, "\x28\xb5\x2f\xfd")) return 0;
+    const descriptor = frame[4];
+    if (descriptor & 0x20 == 0) {
+        const base = @as(u64, 1) << @intCast(10 + @as(u32, frame[5] >> 3));
+        return base + base / 8 * (frame[5] & 7);
+    }
+    const dictionary: usize = ([_]usize{ 0, 1, 2, 4 })[descriptor & 3];
+    const width: usize = ([_]usize{ 1, 2, 4, 8 })[descriptor >> 6];
+    if (frame.len < 5 + dictionary + width) return 0;
+    var size: u64 = 0;
+    for (frame[5 + dictionary ..][0..width], 0..) |b, i| size |= @as(u64, b) << @intCast(8 * i);
+    return if (width == 2) size + 256 else size;
 }
 
 pub const ZimConnector = struct {
@@ -231,7 +250,8 @@ pub const ZimConnector = struct {
             const blobs = zim.loadCluster(a, self.gpa, &zstd_buf, cluster, self.max_cluster_bytes) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => {
-                    for (group) |_| control.reject(.encoding);
+                    events.add(self.io, .warning, .import, "source {s}: a block of {d} pages could not be unpacked ({t})", .{ self.name, group.len, e });
+                    for (group) |_| control.reject(if (e == error.TooBig) .too_large else .encoding);
                     continue;
                 },
             };
@@ -597,10 +617,17 @@ pub const Zim = struct {
                 };
             },
             5 => blk: {
-                const win = std.compress.zstd.default_window_len + std.compress.zstd.block_size_max;
-                if (zstd_buf.* == null) zstd_buf.* = try gpa.alloc(u8, win);
+                // Older files were packed with a much larger window than zstd's usual 8 MiB.
+                const window: u32 = @intCast(@max(zstdWindow(raw[1..]), std.compress.zstd.default_window_len));
+                if (window > max_zstd_window) return error.TooBig;
+                const need = window + std.compress.zstd.block_size_max;
+                if (zstd_buf.* == null or zstd_buf.*.?.len < need) {
+                    if (zstd_buf.*) |old| gpa.free(old);
+                    zstd_buf.* = null;
+                    zstd_buf.* = try gpa.alloc(u8, need);
+                }
                 var in: std.Io.Reader = .fixed(raw[1..]);
-                var d = std.compress.zstd.Decompress.init(&in, zstd_buf.*.?, .{});
+                var d = std.compress.zstd.Decompress.init(&in, zstd_buf.*.?, .{ .window_len = window });
                 break :blk d.reader.allocRemaining(a, .limited(max_bytes)) catch |e| switch (e) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.StreamTooLong => return error.TooBig,
@@ -741,6 +768,15 @@ test "the zstd cluster is read (it holds only metadata and an image: nothing ind
     try testing.expectEqual(@as(u32, 3), blobs.count);
     try testing.expectEqualStrings("Sample Sea Library", blobs.get(0));
     try testing.expectEqualStrings("eng", blobs.get(1));
+}
+
+test "the window a zstd frame asks for is read from its header" {
+    const magic = "\x28\xb5\x2f\xfd";
+    // A window descriptor of exponent 17 and mantissa 0: 128 MiB, as in older ZIM files.
+    try testing.expectEqual(@as(u64, 128 * 1024 * 1024), zstdWindow(magic ++ "\x00\x88"));
+    // One segment: the window is the content, here 1000 bytes.
+    try testing.expectEqual(@as(u64, 1000), zstdWindow(magic ++ "\x60\xe8\x02"));
+    for ([_][]const u8{ "", "abc", magic, magic ++ "\x00", magic ++ "\xe0\x01" }) |bad| try testing.expectEqual(@as(u64, 0), zstdWindow(bad));
 }
 
 test "the library name from the metadata is recorded as the dataset" {

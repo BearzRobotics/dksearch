@@ -707,6 +707,23 @@ pub const App = struct {
         };
         const name = params.get("source") orelse "";
         const all = if (params.get("all")) |v| std.mem.eql(u8, v, "1") else false;
+        if (params.get("new")) |v| if (std.mem.eql(u8, v, "1")) {
+            const snap = self.snapshot(arena, 0);
+            var queued: usize = 0;
+            for (snap.sources, 0..) |s, i| {
+                if (!awaitsImport(snap, i)) continue;
+                queued = self.opts.jobs.?.queueImport(s.name) catch |e| return actionFailure(arena, is_api, switch (e) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => .{ .status = .service_unavailable, .code = "unavailable", .message = "cannot queue the sources" },
+                });
+            }
+            if (is_api) {
+                var r = try handler.jsonResponse(arena, .accepted, .{ .started = "new", .queued = queued });
+                r.status = .accepted;
+                return r;
+            }
+            return redirect(arena, "/jobs", null);
+        };
         const started: union(enum) { one, many: usize } = blk: {
             if (all) {
                 const n = self.opts.jobs.?.refreshAll() catch |e| return actionFailure(arena, is_api, switch (e) {
@@ -895,6 +912,8 @@ pub const App = struct {
         writePage(w, "Settings", csrf, "settings") catch return error.OutOfMemory;
         const text = self.readConfigText(arena);
         const editable = self.canEditSources() and text != null;
+        // Some things are simply not offered without it, which looks like a fault unless it is said.
+        if (self.opts.owner) |o| if (!o.hasPassword()) w.writeAll("<p class=\"notice\">No owner password is set, so General chat and Devil\u{2019}s advocate are not offered and the owner\u{2019}s chats are not kept. Set one on the <a href=\"/access\">Access</a> page, or with <code>dksearch owner-password</code>.</p>") catch return error.OutOfMemory;
         writeSettings(arena, w, csrf orelse "", text, editable, self.opts.config_path != null, done, problem, posted) catch return error.OutOfMemory;
         if (text) |t| docservercard.write(arena, w, csrf orelse "", t, editable and csrf != null, if (self.runningDocServer()) |s| s.settings else null) catch return error.OutOfMemory;
         if (text) |t| editorcard.write(self.io, arena, w, csrf orelse "", t, editable and csrf != null, self.opts.data_dir) catch return error.OutOfMemory;
@@ -1084,7 +1103,7 @@ pub const App = struct {
         var aw: Io.Writer.Allocating = .init(arena);
         const w = &aw.writer;
         writePage(w, "Sources", csrf, "sources") catch return error.OutOfMemory;
-        writeSources(self, w, snap, csrf, params.get("done")) catch return error.OutOfMemory;
+        writeSources(self, arena, w, snap, csrf, params.get("done")) catch return error.OutOfMemory;
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
     }
@@ -1150,10 +1169,26 @@ pub const App = struct {
             .ok => {},
             .refused => |r| return r,
         }
+        if (query.parseForm(arena, std.mem.trimEnd(u8, req.body, "\r\n"))) |f| {
+            // One waiting source, the running one alone, or an import started on the command line.
+            const one: ?bool = if (f.get("remove")) |name| self.opts.jobs.?.unqueue(name) else if (f.get("skip") != null) self.opts.jobs.?.skipCurrent() else if (f.get("external") != null) self.stopExternal(arena) else null;
+            if (one) |done| {
+                if (is_api) return handler.jsonResponse(arena, .ok, .{ .cancelling = done });
+                return redirect(arena, "/jobs", null);
+            }
+        } else |_| {}
         const downloads = if (query.parseForm(arena, std.mem.trimEnd(u8, req.body, "\r\n"))) |f| f.get("download") != null else |_| false;
         const was_running = if (downloads) self.opts.jobs.?.cancelDownload() else self.opts.jobs.?.cancel();
         if (is_api) return handler.jsonResponse(arena, .ok, .{ .cancelling = was_running });
         return redirect(arena, "/", null);
+    }
+
+    /// Leaves the file that an import on the command line looks for. False if it cannot be written.
+    fn stopExternal(self: *App, arena: Allocator) bool {
+        const dir = std.fs.path.dirname(self.opts.state_path) orelse ".";
+        const path = std.fmt.allocPrint(arena, "{s}/{s}", .{ dir, dk.jobs.stop_file }) catch return false;
+        Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = "" }) catch return false;
+        return true;
     }
 
     fn backgroundAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
@@ -3797,6 +3832,7 @@ pub const App = struct {
         var aw: Io.Writer.Allocating = .init(arena);
         const w = &aw.writer;
         writePage(w, "Jobs", csrf, "jobs") catch return error.OutOfMemory;
+        writeQueue(self, arena, w, snap, csrf) catch return error.OutOfMemory;
         writeJobs(w, snap.jobs) catch return error.OutOfMemory;
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
@@ -4324,13 +4360,119 @@ fn writeDashboard(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot
     try w.print("<p class=\"muted\">{d} active session(s). A job shown as running may belong to an import that was killed; the next command that opens the data marks it interrupted.</p>\n", .{app.sessionCount()});
 }
 
-fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8, done: ?[]const u8) !void {
+/// An enabled source with nothing to search: never imported, or its last import kept nothing and skipped things.
+fn awaitsImport(snap: App.Snapshot, i: usize) bool {
+    const s = snap.sources[i];
+    if (!s.enabled or App.docsFor(snap, s.name) > 0 or i >= snap.last.len) return false;
+    const last = snap.last[i] orelse return true;
+    return last.state != .running and last.submitted == 0 and last.rejected > 0;
+}
+
+/// What an import is doing now and which sources wait for theirs.
+const Queue = struct {
+    running: []const u8 = "",
+    waiting: []const dk.jobs.Manager.Waiting = &.{},
+
+    fn read(app: *App, arena: Allocator) Allocator.Error!Queue {
+        const m = app.opts.jobs orelse return .{};
+        return .{ .running = if (try m.current(arena)) |c| (if (c.op == .import) c.source else "") else "", .waiting = try m.waiting(arena) };
+    }
+
+    fn holds(self: Queue, name: []const u8) bool {
+        for (self.waiting) |q| if (q.op == .import and std.mem.eql(u8, q.name, name)) return true;
+        return false;
+    }
+};
+
+/// Says how many sources cannot be searched yet, with one button for all of them.
+fn writeAwaiting(w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8, queue: Queue) !void {
+    var n: usize = 0;
+    for (snap.sources, 0..) |s, i| {
+        if (awaitsImport(snap, i) and !queue.holds(s.name) and !std.mem.eql(u8, queue.running, s.name)) n += 1;
+    }
+    if (n == 0) return;
+    try w.print("<div class=\"notice\" role=\"status\"><p>{d} {s} nothing that can be searched yet: a source is read only when it is imported.</p>", .{ n, if (n == 1) "source has" else "sources have" });
+    if (csrf) |token| {
+        try w.writeAll("<form action=\"/actions/import\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+        try html.writeEscaped(w, token);
+        try w.print("\"><input type=\"hidden\" name=\"new\" value=\"1\"><button type=\"submit\" class=\"btn\">Import {s}</button></form>", .{if (n == 1) "it" else "them, one after another"});
+    }
+    try w.writeAll("</div>\n");
+}
+
+/// A button that posts `name`=`value` to stop or remove one import.
+fn writeStopButton(w: *Io.Writer, token: []const u8, name: []const u8, value: []const u8, label: []const u8) !void {
+    try w.writeAll(" <form class=\"inline\" action=\"/actions/cancel\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+    try html.writeEscaped(w, token);
+    try w.print("\"><input type=\"hidden\" name=\"{s}\" value=\"", .{name});
+    try html.writeEscaped(w, value);
+    try w.print("\"><button type=\"submit\" class=\"btn secondary\">{s}</button></form>", .{label});
+}
+
+/// Above the job history: what runs, what waits, and what was never started.
+fn writeQueue(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8) !void {
+    const queue: Queue = try .read(app, arena);
+    const may = if (page_user) |u| mayUse(u, .library) else true;
+    const token: ?[]const u8 = if (may and app.opts.jobs != null) csrf else null;
+    if (app.opts.jobs != null) try writeAwaiting(w, snap, token, queue);
+    // A job recorded as running that this server does not run was started on the command line.
+    var elsewhere: ?dk.state_sqlite.Job = null;
+    for (snap.jobs) |j| if (j.state == .running and !std.mem.eql(u8, j.source, queue.running)) {
+        elsewhere = j;
+        break;
+    };
+    if (queue.running.len == 0 and queue.waiting.len == 0 and elsewhere == null) return;
+    try w.writeAll("<section class=\"card\"><h2>Now</h2><ul>");
+    if (elsewhere) |j| {
+        try w.writeAll("<li><strong>");
+        try html.writeEscaped(w, j.source);
+        try w.writeAll("</strong> is importing, started on the command line");
+        if (token) |t| try writeStopButton(w, t, "external", "1", "Stop it");
+        try w.writeAll("</li>");
+    }
+    if (queue.running.len > 0) {
+        try w.writeAll("<li><strong>");
+        try html.writeEscaped(w, queue.running);
+        try w.writeAll("</strong> is importing (<a href=\"/\">progress</a>)");
+        if (token) |t| try writeStopButton(w, t, "skip", "1", "Stop this one");
+        if (token) |t| if (queue.waiting.len > 0) try writeStopButton(w, t, "all", "1", "Stop all");
+        try w.writeAll("</li>");
+    }
+    for (queue.waiting) |q| {
+        try w.writeAll("<li>");
+        try html.writeEscaped(w, q.name);
+        try w.writeAll(" is waiting");
+        if (token) |t| try writeStopButton(w, t, "remove", q.name, "Remove");
+        try w.writeAll("</li>");
+    }
+    try w.writeAll("</ul><p class=\"muted small\">A stopped import keeps what it has read and goes on from there when it is imported again.</p></section>\n");
+}
+
+/// A source's state in the list of sources: disabled, importing, waiting, or why it holds nothing.
+fn writeSourceState(app: *App, w: *Io.Writer, snap: App.Snapshot, i: usize, queue: Queue) !void {
+    const s = snap.sources[i];
+    if (!s.enabled) return w.writeAll("<span class=\"badge off\">disabled</span>");
+    if (std.mem.eql(u8, queue.running, s.name)) return w.writeAll("<span class=\"badge ok\">importing</span>");
+    if (queue.holds(s.name)) return w.writeAll("<span class=\"badge\">waiting</span>");
+    for ([_][]const u8{ "path", "dump", "seeds_file" }) |k| if (s.optionString(k)) |v| {
+        _ = Io.Dir.cwd().statFile(app.io, v, .{}) catch return w.writeAll("<span class=\"badge off\">file or folder not found</span>");
+    };
+    if (!awaitsImport(snap, i)) return w.writeAll("<span class=\"badge ok\">enabled</span>");
+    const last = snap.last[i] orelse return w.writeAll("<span class=\"badge off\">not imported yet</span>");
+    try w.print("<span class=\"badge off\">nothing indexed</span> <a href=\"/jobs/skipped?job={d}\">{d} skipped</a>", .{ last.id, last.rejected });
+    if (last.reasons) |t| try w.print(" <span class=\"muted\">({s})</span>", .{t});
+}
+
+fn writeSources(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8, done: ?[]const u8) !void {
     if (done) |d| {
         // Only fixed words are ever shown, never the request's own text.
-        const msg: ?[]const u8 = if (std.mem.eql(u8, d, "saved")) "Saved. The change is in effect now; the previous file is kept next to it as .bak." else if (std.mem.eql(u8, d, "deleted")) "Deleted from the configuration. Documents it imported stay until you remove them under Maintenance." else if (std.mem.eql(u8, d, "enabled")) "Enabled." else if (std.mem.eql(u8, d, "disabled")) "Disabled." else null;
+        const msg: ?[]const u8 = if (std.mem.eql(u8, d, "saved")) "Saved. The change is in effect now; the previous file is kept next to it as .bak. A new source can be searched once it has been imported." else if (std.mem.eql(u8, d, "deleted")) "Deleted from the configuration. Documents it imported stay until you remove them under Maintenance." else if (std.mem.eql(u8, d, "enabled")) "Enabled." else if (std.mem.eql(u8, d, "disabled")) "Disabled." else null;
         if (msg) |m| try w.print("<p class=\"notice ok\" role=\"status\">{s}</p>\n", .{m});
     }
     const editable = app.canEditSources() and csrf != null;
+    const queue: Queue = try .read(app, arena);
+    const may_import = app.opts.jobs != null and csrf != null and (if (page_user) |u| mayUse(u, .library) else true);
+    if (app.opts.jobs != null) try writeAwaiting(w, snap, if (may_import) csrf else null, queue);
     if (editable) try w.writeAll("<p><a class=\"btn\" href=\"/sources/new\">Add a source</a></p>\n");
     if (snap.sources.len == 0) {
         try w.writeAll("<p>No sources are configured. dksearch works without them; a source tells it what to index.</p>\n");
@@ -4338,7 +4480,7 @@ fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8,
         try w.writeAll("<div class=\"tablewrap\"><table class=\"data\"><thead><tr><th>Name</th><th>Kind</th><th>Where from</th><th>Documents</th><th>State</th>");
         if (editable) try w.writeAll("<th></th>");
         try w.writeAll("</tr></thead><tbody>\n");
-        for (snap.sources) |s| {
+        for (snap.sources, 0..) |s, i| {
             try w.writeAll("<tr><td><strong>");
             try html.writeEscaped(w, s.name);
             try w.writeAll("</strong></td><td>");
@@ -4352,12 +4494,17 @@ fn writeSources(app: *App, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8,
                 }
             }
             try w.print("</td><td class=\"num\">{d}</td><td>", .{App.docsFor(snap, s.name)});
-            try w.writeAll(if (s.enabled) "<span class=\"badge ok\">enabled</span>" else "<span class=\"badge off\">disabled</span>");
+            try writeSourceState(app, w, snap, i, queue);
             try w.writeAll("</td>");
             if (editable) {
                 try w.writeAll("<td class=\"actions\"><a class=\"btn secondary\" href=\"/sources/edit?name=");
                 try query.writeEncoded(w, s.name);
                 try w.writeAll("\">Edit</a> ");
+                if (may_import and s.enabled and !queue.holds(s.name) and !std.mem.eql(u8, queue.running, s.name)) {
+                    try w.print("<form class=\"inline\" action=\"/actions/import\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"source\" value=\"", .{csrf.?});
+                    try html.writeEscaped(w, s.name);
+                    try w.writeAll("\"><button type=\"submit\" class=\"btn\">Import</button></form> ");
+                }
                 try w.print("<form class=\"inline\" action=\"/actions/source-test\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><input type=\"hidden\" name=\"source\" value=\"", .{csrf.?});
                 try html.writeEscaped(w, s.name);
                 try w.writeAll("\"><button type=\"submit\" class=\"btn secondary\">Test</button></form> ");
@@ -5400,6 +5547,26 @@ test "actions need authentication, the right method, and for sessions a form tok
     try testing.expect((try f.manager.current(a)) == null);
 }
 
+test "a source awaits import until it holds something, and also when a run kept nothing" {
+    const sources = [_]dk.config.Source{
+        .{ .name = "new", .kind = "files" },
+        .{ .name = "full", .kind = "files" },
+        .{ .name = "refused", .kind = "zim" },
+        .{ .name = "empty", .kind = "files" },
+        .{ .name = "off", .kind = "files", .enabled = false },
+    };
+    const run: dk.state_sqlite.Job = .{ .id = 1, .source = "", .connector = "", .state = .completed, .started_at = 0, .finished_at = 1, .submitted = 0, .rejected = 0, .checkpoint = null, .error_message = null, .reasons = null };
+    var refused = run;
+    refused.rejected = 7;
+    const snap: App.Snapshot = .{ .sources = &sources, .counts = &.{.{ .source = "full", .documents = 3 }}, .jobs = &.{}, .last = &.{ null, run, refused, run, null }, .sizes = .{ null, null, null } };
+    for ([_]bool{ true, false, true, false, false }, 0..) |want, i| try testing.expectEqual(want, awaitsImport(snap, i));
+    var aw: Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try writeAwaiting(&aw.writer, snap, "t", .{});
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "2 sources have nothing that can be searched yet") != null);
+    try testing.expect(std.mem.indexOf(u8, aw.written(), "name=\"new\" value=\"1\"") != null);
+}
+
 test "start an import through the API, watch it finish, and see it on the dashboard" {
     var f: Fixture = undefined;
     try f.init();
@@ -5419,6 +5586,10 @@ test "start an import through the API, watch it finish, and see it on the dashbo
     const off = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "source=wiki" });
     try testing.expectEqual(http.Status.conflict, off.status); // disabled in the configuration
     try testing.expect(std.mem.indexOf(u8, off.body, "source_disabled") != null);
+
+    // Asking for the sources never imported queues none here: "notes" already holds documents.
+    const none_new = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "new=1" });
+    try testing.expect(std.mem.indexOf(u8, none_new.body, "\"queued\":0") != null);
 
     const ok = try f.call(a, .POST, "/api/v1/admin/imports", .{ .auth = auth, .body = "source=notes" });
     try testing.expectEqual(http.Status.accepted, ok.status);

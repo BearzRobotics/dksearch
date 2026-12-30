@@ -73,6 +73,10 @@ pub const Problem = struct {
 
 const reserved = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share", "preferred" };
 
+/// Options that name a program the server runs, or what is given to it. They are written in the file by someone who
+/// can write the file: an edit made here keeps them or removes them, and cannot add or change them.
+const program_options = [_][]const u8{ "render_command", "render_args", "whisper_command" };
+
 /// Applies `edit` to the configuration text and returns the new text (caller
 /// frees it). The result has been validated as a whole configuration.
 pub fn apply(gpa: Allocator, text: []const u8, edit: Edit, problem: *Problem) Error![]u8 {
@@ -121,6 +125,10 @@ pub fn apply(gpa: Allocator, text: []const u8, edit: Edit, problem: *Problem) Er
             if (indexOf(array, spec.name)) |same| {
                 if (existing == null or existing.? != same) return problem.set("a source named \"{s}\" already exists", .{spec.name});
             }
+            var had: [program_options.len]?toml.Value = @splat(null);
+            if (existing) |i| for (program_options, &had) |key, *value| {
+                value.* = array.items.items[i].table.entries.get(key);
+            };
             const t: *toml.Table = if (existing) |i| blk: {
                 const old = array.items.items[i].table;
                 old.entries.clearRetainingCapacity();
@@ -159,6 +167,11 @@ pub fn apply(gpa: Allocator, text: []const u8, edit: Edit, problem: *Problem) Er
                     .boolean => |b| .{ .boolean = b },
                     else => return problem.set("option \"{s}\": only text, whole numbers and true/false are allowed", .{key}),
                 };
+                for (program_options, had) |program, old| {
+                    if (!std.mem.eql(u8, key, program)) continue;
+                    const same = if (old) |o| o == .string and v == .string and std.mem.eql(u8, o.string, v.string) else false;
+                    if (!same) return problem.set("\"{s}\" names a program this server runs, so it can only be set in the configuration file, not here", .{key});
+                }
                 try t.entries.put(a, try doc.dupe(key), v);
             }
         },
@@ -572,6 +585,22 @@ test "add, update, toggle and delete a source; other comments survive" {
     defer testing.allocator.free(none);
     try testing.expect(std.mem.indexOf(u8, none, "[[source]]") == null);
     try testing.expect(std.mem.indexOf(u8, none, "data_dir") != null);
+}
+
+test "an edit keeps or removes the option naming a program, and cannot add or change it" {
+    const text = "[[source]]\nname = \"talks\"\nkind = \"files\"\npath = \"/srv/talks\"\nwhisper_command = \"/opt/whisper-cli\"\n";
+    var problem: Problem = .{};
+    const save = struct {
+        fn edit(original: ?[]const u8, name: []const u8, options: []const u8) Edit {
+            return .{ .save = .{ .original = original, .spec = .{ .name = name, .kind = "files", .options = options } } };
+        }
+    }.edit;
+    for ([_][]const u8{ "path = \"/srv/talks\"\nwhisper_command = \"/opt/whisper-cli\"", "path = \"/srv/talks\"" }) |options| {
+        testing.allocator.free(try apply(testing.allocator, text, save("talks", "talks", options), &problem));
+    }
+    try testing.expectError(error.Invalid, apply(testing.allocator, text, save("talks", "talks", "path = \"/srv/talks\"\nwhisper_command = \"/bin/sh\""), &problem));
+    try testing.expectError(error.Invalid, apply(testing.allocator, text, save(null, "more", "path = \"/srv/talks\"\nwhisper_command = \"/opt/whisper-cli\""), &problem));
+    try testing.expect(std.mem.indexOf(u8, problem.message(), "configuration file") != null);
 }
 
 test "refused edits say why and produce nothing" {

@@ -211,6 +211,10 @@ pub const Services = struct {
     translate_url: ?[]const u8 = null,
     /// The word list spelling suggestions come from (`search.spelling_file`).
     spelling: ?*const dk.spelling.Dictionary = null,
+    /// `[search] dictionaries`; empty: no Dictionary mode.
+    dictionaries: []const u8 = "",
+    /// This question is a word to look up.
+    dictionary: bool = false,
     /// A document server that office files can be opened in (`[docserver]`).
     docserver: ?*const dk.docserver.Service = null,
     /// How a saved draft is fetched from the document server; tests put their own here.
@@ -1532,6 +1536,8 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     const svc = services.answers orelse return .off;
     const q = std.mem.trim(u8, question, " \t\r\n");
     if (q.len < 3 or q.len > 1000) return .bad_question;
+    // A word to look up is quoted from the dictionaries, with no model asked.
+    if (services.dictionary) return dictionaryAnswer(arena, searcher, services, q);
     // Before any model is asked anything: finding the passages already takes several calls.
     if (services.throttled or svc.spent()) return .busy;
     // A question that cites a case is answered from that case; one that names a court, from its cases. If that
@@ -1579,13 +1585,15 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
             const by_suggestion: []const std.json.Value = if (suggested.words.len == 0) &.{} else try retrieveChunks(arena, searcher, services, wanted, suggested.words, null, null, &timed_out);
             // The provisions the model takes to govern the question, those of them that are here.
             const by_citation: []const std.json.Value = if (try citedStatutes(arena, suggested.cited)) |cited| try retrieveChunks(arena, searcher, services, wanted, cited.find, try std.fmt.allocPrint(arena, "{s} {s}", .{ cited.about, suggested.words }), null, &timed_out) else &.{};
-            chunks = try inTurn(arena, &.{ by_citation, by_meaning, by_words, by_suggestion }, wanted);
+            const formal = try dk.answer.statuteWording(arena, typed);
+            const by_wording: []const std.json.Value = if (formal) |f| try retrieveChunks(arena, searcher, services, wanted, f, null, null, &timed_out) else &.{};
+            chunks = try inTurn(arena, &.{ by_citation, by_wording, by_meaning, by_words, by_suggestion }, wanted);
             // A question that names a state: its sources come first, and a third of the places stay for the rest.
             if (dk.jurisdiction.named(q)) |state| {
                 const words = try dk.retrieve.candidateQuery(arena, typed);
                 const there = if (std.mem.indexOfAny(u8, words, "\"()") != null) words else try std.fmt.allocPrint(arena, "({s}) ({s})", .{ state.search, words });
                 const by_state = try retrieveChunks(arena, searcher, services, wanted, there, typed, null, &timed_out);
-                const everything = try inTurn(arena, &.{ by_citation, by_state, by_meaning, by_words, by_suggestion }, 4 * wanted);
+                const everything = try inTurn(arena, &.{ by_citation, by_wording, by_state, by_meaning, by_words, by_suggestion }, 4 * wanted);
                 chunks = try stateFirst(arena, state, everything, chunks, wanted);
             }
         }
@@ -1669,6 +1677,63 @@ fn answerFor(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     return .{ .ok = .{ .text = text, .model = svc.model, .passages = list.items, .partial = timed_out } };
 }
 
+/// The most entries shown, and the most from one dictionary.
+const max_entries = 8;
+const max_entries_per_dictionary = 2;
+
+/// Entries for the word `question` asks about, from the dictionaries (`[search] dictionaries`), those of a headword
+/// first and word for word. When no entry is headed by it, the passages that mention it are shown and said to be that.
+fn dictionaryAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services, question: []const u8) error{OutOfMemory}!AnswerOutcome {
+    if (services.dictionaries.len == 0) return .off;
+    const word = try dk.dictionary.term(arena, question) orelse return .bad_question;
+    var timed_out = false;
+    const find = try std.fmt.allocPrint(arena, "{s} {s}", .{ services.dictionaries, word });
+    const chunks = try retrieveChunks(arena, searcher, services, 50, find, word, null, &timed_out);
+    var found: std.ArrayList(dk.answer.Passage) = .empty;
+    var headed = true;
+    // Headed entries first; only if there are none, mentions.
+    while (true) : (headed = false) {
+        for (chunks) |c| {
+            if (found.items.len >= max_entries) break;
+            const o = switch (c) {
+                .object => |x| x,
+                else => continue,
+            };
+            const field = struct {
+                fn get(map: std.json.ObjectMap, name: []const u8) []const u8 {
+                    return switch (map.get(name) orelse .null) {
+                        .string => |s| s,
+                        else => "",
+                    };
+                }
+            }.get;
+            const text = field(o, "text");
+            const at = if (headed) dk.dictionary.headword(text, word) orelse continue else std.ascii.findIgnoreCase(text, word) orelse continue;
+            const title = if (field(o, "title").len > 0) field(o, "title") else field(o, "source");
+            var same: usize = 0;
+            for (found.items) |have| same += @intFromBool(std.mem.eql(u8, have.title.?, title));
+            if (same >= max_entries_per_dictionary) continue;
+            // A mention is quoted from a little before the word, an entry from its head.
+            var from = if (headed) at else at -| 200;
+            while (from < at and (text[from] & 0xC0) == 0x80) from += 1;
+            const page: ?u32 = switch (o.get("page") orelse .null) {
+                .integer => |n| if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else null,
+                else => null,
+            };
+            const source = field(o, "source");
+            const has_pdf = if (services.originals) |orig| field(o, "url").len > 0 and try orig.pdfPath(arena, source, field(o, "url")) != null else false;
+            try found.append(arena, .{ .title = title, .source = source, .text = dk.dictionary.entry(text, from), .view_url = field(o, "view_url"), .url = field(o, "url"), .page = page, .has_pdf = has_pdf, .origin = originOf(services, source), .year = yearOfSource(arena, title, o.get("url")) });
+        }
+        if (found.items.len > 0 or !headed) break;
+    }
+    if (found.items.len == 0) return if (timed_out) .timed_out else .no_passages;
+    var text: std.Io.Writer.Allocating = .init(arena);
+    const w = &text.writer;
+    if (!headed) w.print("No entry headed \"{s}\" was found. These passages mention it.\n\n", .{word}) catch return error.OutOfMemory;
+    for (found.items, 1..) |p, n| w.print("{s} [{d}]\n{s}\n\n", .{ p.title.?, n, p.text }) catch return error.OutOfMemory;
+    return .{ .ok = .{ .text = std.mem.trimEnd(u8, text.written(), "\n"), .model = "", .passages = found.items, .partial = timed_out } };
+}
+
 const PdfLinks = struct { image: ?[]const u8 = null, pdf: ?[]const u8 = null };
 
 /// Where the page a passage came from, and its whole PDF, are served.
@@ -1728,6 +1793,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     asking.balanced = mode == .balanced;
     asking.general = mode == .general;
     asking.against = mode == .against;
+    asking.dictionary = mode == .dictionary;
     asking.draw = params.get("draw") != null;
     asking.thinker = params.get("thinker") orelse "";
     const outcome = try answerFor(arena, searcher, asking, params.get("q") orelse "");
@@ -1749,7 +1815,7 @@ fn apiAnswer(arena: Allocator, searcher: dk.search.Searcher, services: Services,
                 const links = try pdfLinks(arena, p);
                 s.* = .{ .n = @intCast(n), .title = p.title, .source = p.source, .view_url = p.view_url, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image_url = links.image, .pdf_url = links.pdf };
             }
-            var r = try jsonResponse(arena, .ok, .{ .answer = ok.text, .model = ok.model, .sources = sources, .notice = "Written by a language model from these passages; it can be wrong." });
+            var r = try jsonResponse(arena, .ok, .{ .answer = ok.text, .model = ok.model, .sources = sources, .notice = if (asking.dictionary) "Quoted from the dictionaries; no model wrote it." else "Written by a language model from these passages; it can be wrong." });
             r.headers = headersWith(arena, &.{no_store});
             return r;
         },
@@ -3936,6 +4002,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     const balanced = mode == .balanced;
     const general = mode == .general;
     const against = mode == .against;
+    const dictionary = mode == .dictionary;
     // Someone with a settings page chooses diagrams there; others, beside the question.
     const draw = full and if (prefs) |p| p.diagrams else params.get("draw") != null;
     const files_dir = try filesDir(arena, services);
@@ -3973,7 +4040,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
     // Chosen with the question, or else what the chat was last asked with.
     chat.thinker = if (dk.thinkers.find(params.get("thinker") orelse if (chat.turns.len > 0) chat.turns[chat.turns.len - 1].thinker else "")) |t| t.key else "";
     const files = try std.mem.join(arena, ",", refs_kept.items);
-    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and chat.turns[chat.turns.len - 1].against == against and std.mem.eql(u8, chat.turns[chat.turns.len - 1].thinker, chat.thinker) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
+    const again = chat.turns.len > 0 and chat.turns[chat.turns.len - 1].full == full and chat.turns[chat.turns.len - 1].draw == draw and chat.turns[chat.turns.len - 1].balanced == balanced and chat.turns[chat.turns.len - 1].general == general and chat.turns[chat.turns.len - 1].against == against and chat.turns[chat.turns.len - 1].dictionary == dictionary and std.mem.eql(u8, chat.turns[chat.turns.len - 1].thinker, chat.thinker) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].files, files) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].project, chat.project) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].asked, asked) and std.mem.eql(u8, chat.turns[chat.turns.len - 1].from, from);
     // An account's limits are checked before the model is asked anything.
     var full_up: ?[]const u8 = null;
     if (services.user) |u| if (store) |st| {
@@ -3989,23 +4056,24 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
         chat.asked = asked;
         notes = try std.fmt.allocPrint(arena, "{s}{s}", .{ notes, why });
     } else if (asked.len > 0 and !again and !services.cross_site) {
-        const question = if (asked.len <= 1000 and !services.throttled) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
+        const question = if (asked.len <= 1000 and !services.throttled and !dictionary) try svc.standalone(arena, chat.turns[chat.turns.len -| dk.answer.max_turns..], asked) else asked;
         var asking = try choosingSources(arena, services, params);
         asking.full = full;
         asking.draw = draw;
         asking.balanced = balanced;
         asking.general = general;
         asking.against = against;
+        asking.dictionary = dictionary;
         asking.thinker = chat.thinker;
         if (prefs) |p| if (p.enabled) {
             asking.notes = p.notes;
         };
-        if (project_store) |ps| if (try ps.load(arena, chat.project)) |project| {
+        if (project_store) |ps| if (!dictionary) if (try ps.load(arena, chat.project)) |project| {
             try attached.appendSlice(arena, try projectPassages(arena, searcher, services, ps, chat.project, project, question));
         };
         asking.attached = attached.items;
         // The model picks from the tags of what this caller may see, never from the rest.
-        if (!services.throttled) if (searcher.tags(arena, 60, services.scope.sources, services.safe)) |tags| {
+        if (!services.throttled and !dictionary) if (searcher.tags(arena, 60, services.scope.sources, services.safe)) |tags| {
             asking.answer_tag = try svc.chooseTag(arena, question, tags);
         } else |_| {};
         if (asking.answer_tag) |tag| notes = try std.fmt.allocPrint(arena, "{s}Looked first under tag:{s}, then everywhere. ", .{ notes, tag });
@@ -4017,7 +4085,7 @@ fn chatAsk(arena: Allocator, searcher: dk.search.Searcher, services: Services, s
                     s.* = .{ .n = @intCast(n), .title = p.title orelse p.source, .href = p.view_url, .source = p.source, .origin = p.origin, .page = p.page, .year = p.year, .heading = p.heading, .text = p.text, .page_image = links.image, .pdf = links.pdf };
                 }
                 if (ok.partial) notes = try std.fmt.allocPrint(arena, "{s}Searching the long documents took too long, so this answer may be missing their passages. ", .{notes});
-                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .against = against, .thinker = chat.thinker, .files = files, .project = chat.project };
+                const turn: dk.answer.Turn = .{ .question = question, .asked = asked, .answer = ok.text, .model = ok.model, .sources = sources, .from = from, .full = full, .draw = draw, .balanced = balanced, .general = general, .against = against, .dictionary = dictionary, .thinker = chat.thinker, .files = files, .project = chat.project };
                 if (store) |st| {
                     var kept = turn;
                     const plain_sources = try arena.dupe(dk.answer.Cited, sources);
@@ -4076,14 +4144,16 @@ fn allowsMode(services: Services, mode: dk.answer.Depth) bool {
         .full => u.fuller,
         .general => u.general,
         .against => u.against,
+        .dictionary => services.dictionaries.len > 0,
     };
+    if (mode == .dictionary) return services.dictionaries.len > 0;
     return (mode != .general and mode != .against) or services.is_owner;
 }
 
 /// The first of `wanted` that is allowed, else the first allowed mode.
 fn pickMode(services: Services, wanted: []const []const u8) dk.answer.Depth {
     for (wanted) |name| if (std.meta.stringToEnum(dk.answer.Depth, name)) |mode| if (allowsMode(services, mode)) return mode;
-    for ([_]dk.answer.Depth{ .strict, .balanced, .full, .general, .against }) |mode| if (allowsMode(services, mode)) return mode;
+    for ([_]dk.answer.Depth{ .strict, .balanced, .full, .general, .against, .dictionary }) |mode| if (allowsMode(services, mode)) return mode;
     return .strict;
 }
 
@@ -4092,7 +4162,7 @@ fn paramMode(params: query.Params) []const u8 {
 }
 
 fn modeOf(turn: dk.answer.Turn) []const u8 {
-    return if (turn.against) "against" else if (turn.general) "general" else if (turn.full) "full" else if (turn.balanced) "balanced" else "strict";
+    return if (turn.dictionary) "dictionary" else if (turn.against) "against" else if (turn.general) "general" else if (turn.full) "full" else if (turn.balanced) "balanced" else "strict";
 }
 
 fn profilePath(arena: Allocator, store: *const dk.chats.Store) error{OutOfMemory}![]const u8 {
@@ -8315,6 +8385,29 @@ test "an answer draws only on the ticked sources" {
     try testing.expectEqual(@as(usize, 2), two.answer_sources.len);
     const one = try choosingSources(a, services, (try query.parseTarget(a, "/chat?q=x&source=fija")).params);
     try testing.expect(chosen(one, "fija") and !chosen(one, "books"));
+}
+
+test "the Dictionary mode quotes entries and asks no model" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    const id: dk.document.Id = .{ 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try mem.store().put(id, "lantern, n. a light in a case.\n\nESTOPPEL, n. A bar to denying what one said before.");
+    const hits = [_]dk.search.Hit{.{ .id = id, .connector = "library", .url = "file:///x/words.md", .title = "A Small Dictionary", .snippet = null, .score = 1 }};
+    var found: FakeSearch = .{ .result = .{ .hits = &hits, .has_more = false } };
+    // Nothing listens here: an answer proves that no model was asked.
+    var client = try dk.ollama.Client.init(testing.allocator, testing.io, "http://127.0.0.1:9");
+    defer client.deinit();
+    var svc: dk.answer.Service = .{ .client = client, .model = "m", .passages = 4, .max_chars = 4000, .timeout_s = 5, .max_per_minute = 50, .io = testing.io };
+    const services: Services = .{ .content = mem.store(), .answers = &svc, .dictionaries = "tag:dictionary" };
+    const page = handleSigned(a, found.searcher(), services, .GET, "/chat?q=define+estoppel&mode=dictionary", null, .{});
+    try testing.expect(std.mem.indexOf(u8, page.body, "<blockquote class=\"entry\">ESTOPPEL, n. A bar to denying") != null);
+    try testing.expect(std.mem.indexOf(u8, page.body, "A Small Dictionary") != null);
+    // Without dictionaries the mode is not offered.
+    const without: Services = .{ .content = mem.store(), .answers = &svc };
+    try testing.expect(std.mem.indexOf(u8, handleSigned(a, found.searcher(), without, .GET, "/chat", null, .{}).body, "value=\"dictionary\"") == null);
 }
 
 test "settings, answer modes and attached files are each account's own, within what it was given" {

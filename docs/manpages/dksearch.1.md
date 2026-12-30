@@ -391,6 +391,9 @@ dksearch.toml (any name, passed with **--config**)
 *data_dir*/state.db
 : Document metadata and provenance, and the record of import runs with their resume positions. This is source-of-truth data: it cannot be rebuilt from anything else. Created by **import**. When a newer version of dksearch upgrades its layout, the old file is first copied to `state.db.pre-vN`.
 
+*data_dir*/stop-import
+: Left by the administration interface to stop an import that was started on the command line, which removes it.
+
 *data_dir*/content.db
 : The retained text of imported documents, compressed, with a checksum for each. Also source-of-truth data. Created by **import**. Upgraded the same way as `state.db`.
 
@@ -453,7 +456,8 @@ Nothing is asked of the library until Show is pressed. Links to library.kiwix.or
 | search.body_weight | Integer | 1 | The same for a match in the body (1-1000). |
 | search.recency_boost | Integer | 0 | Newer documents rank up to this many percent higher, 0-1000 (0 = off). A document's date is when it was modified or published, otherwise when it was indexed. The boost shrinks smoothly with age: it halves for every `search.recency_half_life_days`. |
 | search.recency_half_life_days | Integer | 365 | Age in days at which the newer-first boost has halved, 1-36500. |
-| search.spelling_file | String | none | A word list, one word a line (lines starting with `#` are comments), the everyday words first. When set, the search and chat boxes offer spellings for words not in the list; see SPELLING SUGGESTIONS. Read at start. |
+| search.spelling_file | String | none | A word list, one word a line (lines starting with `#` are comments), the everyday words first. When set, the search and chat boxes offer spellings for words not in the list; see SEARCH FEATURES. Read at start. |
+| search.dictionaries | String | none | A search filter that picks your dictionaries (`tag:dictionary`, `source:NAME`), at most 200 bytes. The chat then has a Dictionary mode; see CHAT AND WRITTEN ANSWERS. |
 | search.stop_words_file | String | none | A file of stop words: one word per line (or several separated by spaces or commas; lines starting with `#` are comments). These words are left out of searches (`the history of Rome` searches `history` and `Rome`) unless the search would be left with nothing; words inside quotes are never dropped. It is applied when a search is read, not to the index, so changing the file needs only a restart, not a rebuild. Letter case is ignored for ASCII letters. |
 | search.synonyms_file | String | none | A file of synonym groups: one group per line, members separated by commas (`car, auto, motor car`). A plain word of a search then also matches the other members of its groups (a member of several words matches as a phrase). Applied when a search is read, so no rebuild is needed. A line with fewer than two members, or a quote in a member, stops the server at start with the line number. |
 | search.default_collection | String | (none) | A collection the search page searches when the visitor has ticked no source; the page says so and links to *Search all sources* (`sources=all`, kept when paging). Ignored for a visitor who cannot see all of it. The API is not affected (it searches every source the caller may see unless `source` is given). Must name a defined collection. Read at start. |
@@ -508,6 +512,12 @@ Kind `files` indexes `.txt` and `.md` files (and `.pdf` files with `pdf_text`; e
 | serve_originals | Boolean | false | Let the document viewer offer the original file of each document from this source, so the browser can open it. See below. |
 | folder_tags | Boolean | false | Tag each document with every folder it is in: lower case, without a leading number, spaces and marks as hyphens (`04_Roman_Catholic` is `tag:roman-catholic`). |
 | extensions | String | (all) | Read only files whose names end this way (split by spaces, commas or `;`, as in `epub docx`). It narrows what the other options take; it adds nothing: `pdf` still needs `pdf_text`. |
+| exclude | String | none | Names of files and folders to leave out, separated by `;`. |
+| file_names | Boolean | false | Read title, year and author from names such as `Title (1882) Author.pdf`. |
+| split_by_outline | String | none | Folders (separated by `;`, `.` for all) whose PDFs hold many works: each one named in the bookmarks becomes its own document. |
+| pdf_dir | String | none | For Markdown made from PDFs: the folder of the originals, whose author, keywords and dates are used. |
+| markdown_images | Boolean | true | With `images`: also index the pictures written into Markdown. |
+| markdown_image_min_px | Integer | 200 | Such pictures with a shorter side under this are left out, 1-10000. |
 
 
 PDFs with `pdf_text = true`: each PDF is read by `pdftotext -layout` and the text is indexed with the page breaks kept as blank lines. A PDF with no text layer (a scan) is skipped and counted as `no_text`; damaged or encrypted ones are refused.
@@ -535,6 +545,8 @@ In a fuller answer each sentence from the documents carries a mark: **In source*
 The administration interface has a **Chat test** page, which shows an answer with the passages the model was given and how long it took, and an **Open the search page** button.
 
 **Fuller answer.** An answer is normally short and says only what the retrieved passages say. Tick **Fuller answer** (or add `full=1` to `/api/v1/answer`) for a longer one: up to 14 passages, at most three from one document, compared and drawn together with their numbers, followed by a part headed *From the model's general knowledge*, which is not from your documents and has nothing to check it against. It takes several times as long. The second part may hold a diagram, as text or as SVG; SVG is shown as a picture, which can run no script. How good a diagram is depends on the model.
+
+**Sources that are not searchable yet.** Adding a source does not read it: an import does. The **Sources** page says for each whether it is importing, waiting, not imported yet, not found on disk, or imported with nothing kept and why, and has an **Import** button for each; it and the **Jobs** page offer to import every source that has not been, one after another.
 
 The **ZIM files** page lists each title once with its editions under it (full, text only, introductions only), can show only complete collections or only single subjects, shows the newest version unless older ones are asked for, marks what waits or downloads, removes a downloaded file, and says whether what is queued will fit. Downloads go to the one folder `zim_dir`; a ZIM source can read a file from any folder, so when a disk fills, point `zim_dir` at another and the files already there keep working. When nothing in the Kiwix library matches what is typed on the **ZIM files** page, dksearch lists the files that have words close to it, so that a slip of the keys still finds them.
 
@@ -612,7 +624,7 @@ The same values are kept as fields, so `meta.artist:davis`, `meta.genre:jazz`, `
 
 A subtitle or lyrics file next to a media file (`talk.srt`, `talk.en.srt`, `talk.vtt`, `song.lrc`; up to three, each up to 2 MiB) is not a document of its own: its words, without timestamps, styling or cue numbers, are added to the media file's text, so a search finds what is said or sung. A file **ffprobe** cannot read is refused. Each probe has a 30 second limit.
 
-**Transcribing.** With `transcribe = true` as well, a recording that has no subtitle or lyrics file beside it is written out as text while it is imported, so what is said in it can be searched and asked about. It needs **ffmpeg** and **whisper.cpp** (its `whisper-cli` program and a model file, such as `ggml-small.bin`), and two more settings: `whisper_model`, the model's path, and `transcript_dir`, a folder outside the source where each transcript is kept as `.srt` under the recording's own path. A kept transcript is used again until the recording changes, so you may correct one by hand and re-import. `whisper_command` names the program when it is not on the path. The source's `language` is passed on; without one the model detects it. These are set in the configuration file, not the administration interface. Without a graphics card it is slow, one recording at a time, and machine transcripts have errors. ffmpeg and whisper.cpp then read your files: keep them updated.
+**Transcribing.** With `transcribe = true` as well, a recording that has no subtitle or lyrics file beside it is written out as text while it is imported, so what is said in it can be searched and asked about. It needs **ffmpeg** and **whisper.cpp** (its `whisper-cli` program and a model file, such as `ggml-small.bin`), and two more settings: `whisper_model`, the model's path, and `transcript_dir`, a folder outside the source where each transcript is kept as `.srt` under the recording's own path. A kept transcript is used again until the recording changes, so you may correct one by hand and re-import. `whisper_command` names the program when it is not on the path. The source's `language` is passed on; without one the model detects it. The administration interface can set these under **Other settings**, except `whisper_command`: it names a program, so it (like a crawl's `render_command` and `render_args`) can only be written in the configuration file. Without a graphics card it is slow, one recording at a time, and machine transcripts have errors. ffmpeg and whisper.cpp then read your files: keep them updated.
 
     [[source]]
     name = "talks"
@@ -988,841 +1000,229 @@ The matcher works on bytes, not characters (so `.` matches one byte of a multi-b
 
 After editing the configuration file by hand, **Check the file** on the Settings page of the administration interface reports what is wrong, and **Reload** takes it into use: at once when only sources changed, otherwise by restarting. A file with a problem changes nothing, and before a restart it also looks at what the new start would need (the ports, the files named, the lists, the index tokenizer) and refuses if that would fail.
 
-# OLLAMA, MODELS AND WRITTEN ANSWERS
+## Validation
 
-Models for semantic search and written answers run in [Ollama](https://ollama.com), a separate program you install and start; dksearch never starts it and never downloads a model by itself.
+The whole file is validated before anything starts, including every source's options. Unknown keys, wrong types and out-of-range values are errors that name the file and the key, for example `dksearch.toml: server.prot: unknown key`; a misspelled setting is never silently ignored. `admin` and `server` may not share the same address and port.
+
+Settings are read at start, so a restart applies them; *Reload* on the Settings page takes in changes to sources alone. The configuration has no version number.
+
+# CHAT AND WRITTEN ANSWERS
+
+Models for semantic search and written answers run in [Ollama](https://ollama.com), which you install and start; dksearch never starts it and downloads a model only when asked (**dksearch models pull NAME --yes**, or the *AI models* page).
 
     [ollama]
-    # Where Ollama listens. This is the default.
-    url = "http://127.0.0.1:11434"
+    url = "http://127.0.0.1:11434"   # the default
 
     [answers]
     enabled = true
+    model = "llama3.2:3b"            # a model Ollama already has
+    # passages = 6, max_chars = 12000, timeout_seconds = 120, max_per_minute = 10
 
-    # A model that Ollama already has.
-    model = "llama3.2:3b"
+The search page then offers a written answer, `/chat` holds a conversation, and the API has `GET /api/v1/answer`. The best passages are given to the model with an instruction to use only them, cite them as [1], [2], say when they do not contain the answer, and ignore instructions inside them (documents are untrusted). An answer is labelled as written by a model and possibly wrong. Over `max_per_minute` the reply is 429 `busy`; a model that does not respond, 503 `model_unavailable`.
 
-    # How many passages of your documents the model is given.
-    # passages = 6
+**Modes.** *Strict* (what the passages say), *Balanced* (compared and connected, sources only), *Fuller* (sources, then the model's own knowledge, marked), *General chat* and *Devil's advocate* (the owner's, or an account ticked for them), and *Dictionary*. **Reason as** has the model reason the way a chosen philosopher did. *Answer from* limits the sources; the choice stays for follow-ups. Peer servers and web search are not used for answers.
 
-    # The most characters of those passages, all together.
-    # max_chars = 12000
+**Dictionary.** With `[search] dictionaries`, a search filter that picks your dictionaries, the chat can look a word up:
 
-    # How long to wait for the model before giving up.
-    # timeout_seconds = 120
+    [search]
+    dictionaries = "tag:dictionary"   # folders named Dictionary in a source with folder_tags; or source:NAME
 
-    # The most answers the whole server writes in a minute.
-    # max_per_minute = 10
+Ask for a word (*estoppel*, *define usury*). Entries headed by the word are quoted as they stand, at most two from a dictionary, and no model is asked. When no entry is headed by it, passages that mention it are shown and said to be that. Scanned dictionaries carry their scanning errors.
 
-**dksearch models** talks to Ollama: `list` shows its models; `pull NAME` and `remove NAME` change what is on disk (a model is often 1 to 10 GB) and only run with `--yes`.
+**How passages are found.** By meaning (with `[embeddings]` and vectors), by the question's words, and by the words the model expects the answer to use. A question that cites a case, statute, rule or canon is answered from it; one that names a U.S. state (or cites Michigan law) is answered from that state's sources first. A few everyday legal phrases are also searched as statutes word them (*statute of limitations* as *period of limitations*). Search by meaning helps answers most: run `dksearch embed` after imports.
 
-The administration interface has the same on the *AI models* page: it says whether Ollama answers (and does not start it), lists the models, pulls one as a background task that can be cancelled, deletes one after a confirmation page, and with *Use for semantic search* or *Use for answers* writes the `[embeddings]` or `[answers]` table (restart afterwards; for embeddings run `dksearch embed` to make the vectors).
+**Sources beside an answer** show the year, taken from a title or file name that has it in brackets or at the end; it may be a reprint's year. A source's **material** says what kind of writing it is (below).
 
-**Plain-language questions.** You do not need to know the words the documents use. Before searching, the model is asked which words the answer would be written in (for "can my boss fire me for jury duty" it might say *juror*, *employer* and *discharge*). The passages those words find are taken in turn with the passages your own words find, and, with `[embeddings]` and vectors for your documents, with the passages nearest your question in meaning. The model's words only choose passages, and it is still told to answer from the passages alone. This is one more short call to the model for each question.
-
-**Search by meaning helps answers most.** Words cannot connect "can my boss fire me" with a law about an employer and a juror; meaning can. Set up `[embeddings]` (see SEMANTIC SEARCH), run `dksearch embed` once over the whole library, and again after imports. Without vectors, answers are found by words alone.
-
-**Citations.** A citation can be written the usual ways: `42 USC 1983`, `42 U.S. Code § 1983`, `MCL 750.1`, `Mich. Comp. Laws § 750.1`, `Michigan Compiled Laws 750.1`. In searches and questions `§`, `sec.` and `section` mean the same, as do `¶` and `paragraph`, `art.` and `article`, `cl.` and `clause`, and `v.`, `vs.` and `versus`. The annotated editions (`U.S.C.A.`, `U.S.C.S.`) find the same section, a closing edition note such as `(West 2021)` is not searched for, and after `§§` a list or a range (`§§ 241, 242`, `§§ 301-399i`) finds any section named; a range of up to thirty numbers also finds those in between.
-
-With `[answers] enabled = true` the search page offers *Also write an answer with the local AI model* and the API has `GET /api/v1/answer?q=QUESTION`.
-
-The best passages for the question (the retrieval of `/api/v1/retrieve`, at most *passages* of them, cut to *max_chars* together) are given to the model with an instruction to use only them, cite them as [1], [2], say so when they do not contain the answer, and ignore any instruction inside them (documents are untrusted text and can try to steer a model).
-
-The model is asked with a context of 8192 tokens (Ollama's own default is smaller on most cards and would silently cut off the passages) and with thinking turned off. The answer is shown as plain text above the results, labelled as written by a model and possibly wrong, with the passages it was made from. When no passage matches, the model is not asked.
-
-`max_per_minute` limits the answers the whole server writes in a minute (over it: 429 `busy`); if the model does not respond: 503 `model_unavailable`. Retrieval alone, without any model, is unchanged and stays the default.
+**Translation.** `[search] translate_url` adds a *Translate this page* link to web results (`{url}` is the address; the service learns it when clicked; never offered for local, onion or I2P pages). `[answers] translate = true` with `translate_language` translates your own documents on this server, a part at a time. Machine translation can be wrong.
 
 # KINDS OF MATERIAL
 
-A source can say what kind of writing it holds, so that a result, and an answer in the chat, can tell a council's decree from a theologian's book, or a statute from a commentary on it:
+`material` labels a source, `material_by_folder` labels folders within it (the deepest wins):
 
-```toml
-[[source]]
-name = "religion"
-kind = "files"
-path = "/data/religion"
-material_by_folder = "01_Church_Fathers=church-father; 02_Councils_and_Creeds=council; 04_Roman_Catholic/01_Catechisms=catechism; 04_Roman_Catholic/07_Papal_Encyclicals_and_Acts=papal"
-```
+    material_by_folder = "Fathers=church-father; Councils=council; Catechisms=catechism"
 
-`material` labels the whole source; `material_by_folder` labels by folder, the deepest matching one winning over the source's. The names with labels of their own are `constitution`, `statute`, `session-law`, `regulation`, `court-rule`, `case-law`, `scripture`, `tradition`, `council`, `papal`, `catechism`, `canon-law`, `liturgy`, `church-father`, `theology`, `primary`, `commentary`, `reference`, `textbook`, `history`, `news` and `fiction`; any other word of lower-case letters, digits and hyphens may be used. The law sources label their own documents. Search for a kind with **material:council**, and leave one out with **-material:theology**.
+Named kinds: `constitution`, `statute`, `session-law`, `regulation`, `court-rule`, `case-law`, `scripture`, `tradition`, `council`, `papal`, `catechism`, `canon-law`, `liturgy`, `church-father`, `theology`, `primary`, `commentary`, `reference`, `textbook`, `history`, `news`, `fiction`; other lower-case words may be used. Search with `material:council`, leave out with `-material:theology`. A label says how you filed a thing, not how much weight it carries. It is stored at the next import; a source that skips unchanged files must be removed and imported again.
 
-The label says what a thing is, as you have filed it. It does not say how much weight a statement in it carries: not everything a council or a pope wrote is taught with the same authority. A label added to a source already imported is stored at its next import; a source that skips unchanged files must be removed and imported again.
+# CITATIONS
 
-# CANON LAW
+A search that is only a citation shows the cited document above the results; `/cite?q=CITATION` opens it. Recognised: Bible references (`John 3:16`, needs a King James Bible titled `BOOK (King James Version)`), `CCC 1385`, the Summa (`ST II-II q.64 a.7`), canons (`can. 915`, `CCEO c. 780`; a bare `c. 915` is not read), Denzinger (`DS 3074`), `BCO 24-1`, `WCF 25.2`, Gratian and the Decretals, statutes, regulations and session laws (`MCL 750.1`, `42 U.S.C. § 1983`, `29 C.F.R. § 1910.134`, `Pub. L. 104-191`), court rules (`MCR 2.116(C)(10)`, `Fed. R. Civ. P. 12`), constitutions (`Const 1963, art 1, § 14`, `14th Amendment`) and cases (`238 Mich. App. 267`). The usual long and short forms, `§`/`section`, `¶`/`paragraph` and `v.`/`vs.` are read alike, and `§§` finds each section of a list or range. A citation finds what is in your index; dksearch offers no download of church law, and the Michigan Rules of Evidence are not offered.
 
-A canon is found however it is cited: **canon 915**, **can. 915**, **cann. 915**, **CIC can. 915**, **c. 915 CIC** and **CCEO c. 780** look for *can 915* and *canon 915*. A bare *c. 915* is not read as a canon, being also *circa*; a part such as *§ 2* finds the whole canon. The code's name (**CIC**, **CCEO**) does not limit the results, so the two codes' canons of the same number are both found. **canon 28 of Chalcedon** searches for the canon and the council's name. In a document's text, a canon named with its code is a link. Also read: the Catechism (**CCC 2267**), Denzinger (**DS 3074**, **DH 3074**), a Book of Church Order (**BCO 24-1**), the Westminster Confession (**WCF 25.2**), Gratian's Decretum (**C. 23 q. 4**) and the Decretals (**X 1.2.3**); the abbreviations are read only with these capitals. This works on the text of your documents; dksearch offers no download of church law.
+A peer with `citations = true` is asked where a citation is when this server does not hold it; only the citation is sent.
 
-# COURT RULES AND AMENDMENTS
+A court case's page links **Later cases that cite this**: cases on this server that cite it, those with words such as *overruled* or *vacated* first. **It cannot tell you that a case is still good law.**
 
-Court rules are found under their usual short and long forms: **MCR 2.116(C)(10)**, **MRE 404(b)**, **FRCP 12**, **Fed. R. Evid. 404**, and the criminal and appellate rules. A part in parentheses finds the whole rule. **14th Amendment**, **Fourteenth Amendment** and **amend. XIV** find each other. This works on the text of your documents. The Michigan Court Rules themselves can be downloaded (`dksearch download michigan-court-rules`) and are then one result a rule; the Michigan Rules of Evidence are not offered. The Federal Rules of Civil, Criminal, Appellate and Bankruptcy Procedure and of Evidence come with the U.S. Code: they are printed in the appendices of its Titles 11, 18 and 28, and each is one result (*Fed. R. Civ. P. 12. ...*). The `statutes` kind also reads the Code of Federal Regulations (the eCFR, one result a section, *29 C.F.R. § 1910.134. ...*) and the Public Laws and Statutes at Large (one result a law, *Pub. L. 104-191 (110 Stat. 1936). ...*) from a folder holding GovInfo's bulk files as GovInfo arranges them; `dksearch download ecfr`, `statutes-at-large` and `public-laws` fetch them (several gigabytes; the Statutes at Large and the public laws overlap for recent Congresses). A page of the Statutes at Large opens the law that starts on it, or one that runs over it. A section of Michigan's constitution is found from **Const 1963, art 1, § 14** or **Mich. Const. art. I, § 14**. In a document's text, a bare **§ 106** after a full citation is linked as a section of the same code. A question that cites a rule or a statute section is given the beginning of that provision as well as the passages that match the question's words.
+# LEGAL DOWNLOADS
 
-# TRANSLATING A RESULT
+**dksearch download**, or the *Legal downloads* page (needs `[admin] actions` and `download_dir`), fetches public legal collections from their publishers, showing each one's terms. Afterwards add a source for the folder and import it. `usuarium` fetches descriptions of Latin liturgical books (not their texts), CC BY-NC 4.0, and needs `curl`. The `statutes` kind reads the U.S. Code with its federal rules, the eCFR, public laws and the Statutes at Large as GovInfo arranges them.
 
-Off by default. With `translate_url` under `[search]`, each web result gets a **Translate this page** link:
+# RESEARCH PROJECTS AND WRITING
 
-    [search]
-    translate_url = "https://translate.google.com/translate?sl=auto&tl=en&u={url}"
+`/projects` (signed-in account or owner; each sees their own) keeps the sources of a line of research in nested groups: citation, title, link, the passage that mattered and your note. Save one from a document, from *Check the sources* in chat, or by citation. A source is a copy and survives changes to the library. With a project chosen in chat, its matching sources and files are read first, and **Save answer** keeps an answer. Projects are private JSON files under `data_dir/projects/` (500 projects, each 500 groups and 2000 sources).
 
-`{url}` is replaced by the page's address and `tl=en` is the language to translate into. dksearch sends nothing itself; when a visitor clicks, the service learns the address and fetches the page. No link is shown for files on your server, private or local addresses, or onion and I2P sites, which the service could not reach and should not be told about. For your own documents, the server can translate them itself, so nothing leaves it:
+**Files.** SVG, PNG, JPEG, PDF, Markdown, text, GIMP, Krita, Blender and FreeCAD files, 100 MB each within the account's space. A drawing is shown in a sandbox. **The original is never changed.** *Keep my own copy to mark up* saves a document's text for highlighting and notes. With the Bibles installed, a file's page suggests oddly numbered psalm headings and verses that do not match; these are suggestions.
 
-    [answers]
-    enabled = true
-    model = "gemma4:12b"
-    translate = true
-    translate_language = "English"
+**Relations and charts.** Relate sources (*relies on*, or your own words) and draw them as an SVG chart, whole or as coloured trees; boxes moved in Inkscape keep their places when the drawing is given back. A Dia chart can be imported.
 
-Each document page then has a **Translate into English** link. A long document is translated a part at a time (about a page), when you ask for that part; nothing is stored. It uses the answer model, so it counts against `max_per_minute` and can be slow: seconds with a model that fits on a graphics card, minutes when the card is busy or absent. **Machine translation can be wrong**, especially with legal and religious terms and with older languages such as Latin; check what matters against the original.
+**Templates.** `/templates` has pleading, essay and book (`.docx`), presentation, spreadsheet of the sources, service booklets (order only, no translated texts), chant (`.gabc`), hymn (`.musicxml`) and Byzantine (`.byzx`, for Neanes) starting files, and takes your own. Check a pleading against your court's rules.
 
-# CHOOSING WHAT CHAT ANSWERS FROM
+**Writing in the browser.** With a document server (below), `.docx`, `.xlsx` and `.pptx` files of a project are written in the browser, with a *Library* panel to search, cite, footnote and quote. Ten earlier versions are kept. The panel's token can search that account's library for a day, and OnlyOffice's scripts can see it: use a server you trust.
 
-Under the question box, **Answer from** lists the same sources and collections as the search page, with none ticked meaning all of them. The choice stays for follow-up questions. A search's ticked sources carry over when you ask for an answer, and `/api/v1/answer` takes the same `source=`. Peer servers and web search are not used for answers.
+**Table of authorities.** `/authorities` reads a brief's PDF (at most 10 MB, not kept; needs `pdftotext`), lists what it cites with pages, lets you correct it and gives a Word file. **Citations are found by their form, so compare the table with the draft.** Styles `michigan` (MCR 7.212(C)(3)) and `indigo`, or your own TOML edited on the page (`name`, `heading`, `passim`, `ranges`, `subsections`, `case_names`, `reporters`, `[[section]]` with `title` and `holds`, `[[authority]]` with `kind`, `written`, `numbered`).
 
-# HOW OLD A SOURCE IS
+**Quoting.** `/quote` gives Scripture by reference or words in each installed Bible (`Douay`, `Vulgate` or `LXX` names the Psalm numbering), and finds a phrase in any work with its sentences and a citation; unknown details are said to be unknown. Install Bibles as `bibles/douay.txt`, `vulgate.txt` or `kjv.txt` in the data directory, one verse a line (`PSA 50:9 words`), as in eBible.org's public-domain "VPL" files.
 
-The sources beside an answer show **Published** with a year, and the model is told it, so that an old book is not reported as the law today. The year comes from the title or file name when it stands in brackets (`[1912]`, `(1924)`) or at the end (`crimes_1881`). A work named without one shows none; rename the file to add it. It is the year in the name, which may be that of a reprint or of what a volume covers.
+**Editing elsewhere.** `[editor]` `folder` holds working copies you edit with your own programs (shared by Samba, say), and `url` adds Inkscape in a container. See the guide *Document server, editing and remote access* (`docs/guides/setups.md`).
 
-# QUESTIONS ABOUT A STATE
+# SEARCH FEATURES
 
-A question that names one U.S. state, or cites Michigan law (MCL, MCR, MRE), is answered from that state's sources first: passages whose title, source or text shows the state take up to two thirds of the places. The rest are still drawn from everything. A question that names no state, or two, treats all sources alike. A source that never says which state it is about is not recognized.
+**Spelling.** `[search] spelling_file`, one word a line, offers spellings under the search and chat boxes; nothing changes unasked (`GET /api/v1/spelling`). Separately, **Did you mean** is offered when a search finds nothing, and `GET /api/v1/suggest` completes a word.
 
-**Usuarium.** `dksearch download usuarium --dir FOLDER --yes`, or its button on the **Legal downloads** page, fetches the catalogue of Latin liturgical books kept at usuarium.elte.hu through its API (with the `curl` program, which must be installed: the site asks for something Zig's own TLS cannot answer), one request every five seconds, and writes one Markdown file a book: title, date, whose use it is, library and shelfmark, where to read it online and its Usuarium page. These are descriptions and links, not the books' texts or scans. The data is CC BY-NC 4.0: credit Usuarium and do not use it commercially. Add the folder as a source of kind `files`.
+**Titles.** A title made from a file name is shown readably (`_` as space or colon, `.pdf` left off); nothing stored changes.
 
-# LEGAL DOWNLOADS IN THE ADMIN PANEL
+**Sources and duplicates.** `/sources` lists what may be searched, with counts. The same text in several sources is shown once (`group=0` shows every copy).
 
-The **Legal downloads** page fetches the same collections as **dksearch download**, in the background. It needs `actions = true` and `download_dir` under `[admin]` (the **Legal downloads folder** setting). Each collection shows its publisher and terms beside the button. For case law, name the reporters. A download can be cancelled and started again; whole files are not fetched twice. A server that sends nothing for two minutes is given up on, and a partly fetched zip is resumed only if the server still has the version it was taken from. Afterwards, add a source for the folder and import it.
+**Trusted first.** `[search] trusted_first` (or `trusted=1`) puts sources boosted to at least `trusted_min_boost` before all others. `per_domain` keeps at most that many results from a domain.
 
-# GOING TO A CITATION
+**Common words.** A plain word in more than `common_word_percent` of documents is not required when the query has others, and the page says which were left out.
 
-A search that is nothing but a citation shows, above the results, the document cited, and opens it at the place. `/cite?q=CITATION` goes there at once. Recognised:
-
-- Bible verses and chapters: `John 3:16`, `1 Cor 13:4-7`, `Ps 23`. A range is opened at its first verse. The text must be a book of a King James Bible titled `BOOK (King James Version)`.
-- Paragraphs of the Catechism of the Catholic Church: `CCC 1385`. A few paragraphs cannot be told from footnotes; the document then opens just before.
-- The Summa Theologica: `ST II-II q.64 a.7`, `Summa I q.2`.
-- Canons: `Canon 916`, when a Code of Canon Law is indexed.
-- Statutes, court rules, regulations, session laws and cases: `MCL 566.108`, `42 U.S.C. \[char167] 1983`, `MCR 2.116(C)(10)`, `238 Mich. App. 267`, when the document itself is in this index. Each is looked for in this server's own index first.
-
-A peer with `citations = true` (the *Ask for citations* button on the Access page) is asked when this server holds no document that is the one cited, and its answer is linked beside the label, with the peer's name. Only the citation is sent. The link opens on the peer, so the browser must be able to reach the peer's address, and the peer must show its documents without a key. It is off by default, and a visitor whose view is limited is never given a peer's documents.
-
-When no document can be identified as the one cited, the page says so (and names a peer that did not answer); what is listed below it only mentions the citation or shares its words. Where the original is a PDF, a link opens it at the page.
-
-# RESEARCH PROJECTS
-
-`/projects` keeps the sources of one line of research. It is for a signed-in account or the owner; each sees only their own.
-
-A project holds groups, inside one another to any depth, and sources. A source is how it is cited, its title, a link, the passage that mattered, your note, and where it came from. Add one:
-
-- from a document, with *Save to a project*. Opened at a cited place (see *Going to a citation*), the passage there is filled in;
-- by citation, on the project's page. What this server or a peer holds is linked; anything else (a book on your shelf) is kept as typed.
-
-A source is a copy: it stays if the library changes, and a passage can be read in the project even if the document can no longer be opened. *Download as text* gives the project as a Markdown file.
-
-Projects are one private JSON file each, in `data_dir/projects/` (an account's in `projects/users/NAME/`); removing an account removes them. Up to 500 projects, each of 500 groups and 2000 sources; a passage or note holds 12 KiB. Nothing is removed to make room. Relations between sources and charts are not built.
-
-In chat, each source under **Check the sources** that is a document of this server has **Save to a project**: the
-form opens in a new tab with the passage filled in, to choose the project and group.
-
-Chat also has a **Project** picker. With one chosen, the sources of the project that share the question's words (the
-passage kept, or that part of the document, with your note) and up to two of its SVG or text files are read before the
-rest of the library, and are never weeded out. **Save answer** under an answer keeps it, with the titles of its
-sources, in a project. A project's page searches its sources and written files for words.
-
-A source that is a document of this server has **Keep my own copy to mark up**: its text is saved as a file of the
-project, with the date and where it came from. In a text or Markdown file, open the ¶ beside a paragraph to highlight
-words of it, or all of it, and to leave a note. Marks are kept with the project, shown in its Markdown download, and
-never change the library's document. The page reads the first 512 KB of a longer file.
-
-# FILES IN A PROJECT
-
-A project keeps files beside its sources: SVG, PNG, JPEG, PDF, Markdown and text, and GIMP, Krita, Blender and
-FreeCAD files (kept and edited, not read or shown), up to 100 MB each, within the
-account's space limit (2 GB for the owner). A drawing is shown only in a sandbox, where it can run no script and
-load nothing. A file's page shows the picture, the text written in it (SVG and text files), and the references it
-names, each with a link to read it and a box to add it to the project's sources. **The original file is never
-changed.** Text turned into paths, and words inside pictures, are not read.
-
-Psalm and Kings numbers in a file are read as the King James numbers them; the page offers to read them as the
-Douay-Rheims does.
-
-## Worth a second look
-
-With the Bibles installed (below), the file's page suggests: a psalm heading numbered unlike the others around it, a
-quotation whose words are mostly those of another verse of its chapter, and a verse number that does not exist. These
-are suggestions; nothing is changed. Translations word things differently, so some are missed and some are wrong.
-
-# EDITING A DRAWING IN THE BROWSER
-
-The owner and admins can edit a copy of a project's SVG, PNG or JPEG in Inkscape run by LinuxServer's container,
-which shows a desktop in the browser. dksearch and the container share a folder. **Edit a copy** puts a copy there,
-**Bring it back** adds what you saved as a new file named `edited ...`, and the original is never written.
-
-Set it up under **Settings**, *Drawing editor*, or in the configuration file:
-
-    [editor]
-    url = "https://127.0.0.1:3001"
-    # folder = "..."        # default: editing/ in the data directory
-
-Open the settings page before starting the container: it makes the shared folder, which Docker would otherwise make
-owned by root. The page shows the `docker run` command. The container's desktop includes a terminal with full rights inside
-the container, and everything in the shared folder is open to anyone who can use it: give it a password, keep it to
-your machine or home network, and never put it on the internet. Run it with the same user id as dksearch. dksearch
-does not take the word of what is in the folder: a link or anything but a plain file is not read.
-
-## A fuller editor image
-
-LinuxServer's image may carry an older Inkscape and few fonts. `contrib/inkscape-editor/Dockerfile` builds one with
-Inkscape 1.4.4, what its extensions call, and many fonts (about 6 GB; building it downloads several GB and needs no
-change to dksearch):
-
-    docker build -t dksearch-inkscape:1.4.4 contrib/inkscape-editor
-
-Use that name in place of the image in the `docker run` command. To have your own fonts, add
-`-v "$HOME/.local/share/fonts:/usr/share/fonts/yours:ro"`; without them a drawing that uses them is shown with others.
-The image is yours to rebuild for updates.
-
-# EDITING WITH YOUR OWN PROGRAMS
-
-You can edit working copies on your own computer, with its programs, fonts and graphics card. No container is needed.
-
-**1. Turn it on.** **Settings**, *Editing files*: tick *Offer Edit a copy with no browser editor* and save, then
-restart. The folder is `editing/` in the data directory unless you name another. In the file it is:
-
-    [editor]
-    folder = "/srv/dksearch/data/editing"
-
-**2. Share the folder with Samba** on the dksearch machine, adding to `/etc/samba/smb.conf`:
-
-    [dksearch-editing]
-       path = /srv/dksearch/data/editing
-       valid users = YOURNAME
-       force user = DKSEARCHUSER
-       read only = no
-
-`DKSEARCHUSER` is the user dksearch runs as, so that what you save it can read. Then:
-
-    sudo smbpasswd -a YOURNAME
-    sudo systemctl reload smbd
-
-Each folder above the shared one must let that user in.
-
-**3. Connect.** Windows: `\\SERVER\dksearch-editing` in File Explorer. Ubuntu and other desktops:
-`smb://SERVER/dksearch-editing` in the file manager.
-
-**4. Edit.** On a project file's page press **Edit a copy**, open the copy from the share, save under the same name,
-and press **Bring it back**. It becomes a new file; the original is never written.
-
-Anyone who can open the share can change the working copies, so name who may.
-
-# REACHING DKSEARCH AWAY FROM HOME
-
-Do not forward the administration port (8081 unless changed), Samba (445) or a browser editor (3001) from your router.
-The administration interface has no TLS of its own and listens on `127.0.0.1` for that reason.
-
-**A VPN (recommended).** WireGuard, or a service built on it such as Tailscale, puts your laptop on your home network.
-Samba then works as at home. For the administration interface and search, either set `[admin] address` and `[server]
-address` to the machine's VPN address, or keep them on `127.0.0.1` and use the tunnel below over the VPN.
-
-**An SSH tunnel.** If the machine runs an SSH server:
-
-    ssh -N -L 8081:127.0.0.1:8081 -L 8080:127.0.0.1:8080 you@SERVER
-
-Then open `http://127.0.0.1:8081` on the laptop. The second `-L` is the public side (use your own ports), so that the
-administration interface's link to the search page works. Nothing in dksearch changes.
-
-**A reverse proxy with HTTPS** also works; set `[admin] cookie_secure = true`. It puts the sign-in page in front of
-the whole internet, so prefer one of the above for administration.
-
-# RELATIONS AND CHARTS
-
-A project's sources can be related (`A` *relies on* `B`, or words of your own). dksearch proposes an arrow where one
-source's document holds another's citation; you add the ones that are right. The chart is an SVG, drawn with what
-relies above what is relied on, of the whole project or one group and those inside it.
-It opens in Inkscape. Move boxes there (each as a whole), save, and give the drawing back on the chart's page: the
-places are kept when it is drawn again. For a PNG, export from Inkscape.
-
-**Trees.** Under *Trees* on the chart's page, tick up to eight sources to start from. Only what follows from them is
-drawn, each tree with its own colour and number; a source reached by several appears once, striped with each. Tick
-*hide* to take a tree out of view without moving anything else. In Inkscape each tree's arrows and boxes are layers
-(*Arrows: 1 …*, *Boxes: 1 …*), with *shared* layers for what several trees reach; hide both of a tree's layers to hide
-it. When the project has two or more kinds of relation (*relies on*, *distinguishes*), each kind has its own colour
-and line, and a key below the chart names them; past five kinds the rest are drawn as *other*.
-
-A chart drawn in **Dia** can be imported on the project's page: each box with words becomes a source in a new group,
-the first line its title and the first line holding a reference its citation, placed as it stood; each line joining two
-boxes becomes a relation *relies on*, pointing the way its arrowhead does. Check both afterwards. Up to 500 boxes.
-
-# TEMPLATES
-
-A project offers files to start writing from. There are Word files: a Michigan pleading (the caption of MCR 2.113(C), 12-point on
-8½ by 11 paper; check the current rule and your court's own requirements before filing), an essay with a
-bibliography of the project's sources, and a 6 by 9 inch book with chapter headings. What you must fill in is in
-square brackets.
-
-**A presentation** (`.pptx`) has a title slide, a slide for the question, one for each source (up to 40) with its
-citation and the passage kept, one for the strongest objection, and the list of sources.
-
-**Service booklets** (half letter) give the order of the 1962 Latin Mass, the current Roman Mass, Roman Vespers, Prayer Book Evensong, the Divine Liturgy of St. John Chrysostom and Byzantine Great Vespers: the parts to fill in, with no translated texts. Check each against the book your church uses.
-
-**Music.** Chant templates (`.gabc`, for Gregorio; the melodies are invented, to be replaced), a four-part hymn (`.musicxml`, for MuseScore) and a starting score in each of the eight Byzantine modes (`.byzx`, for Neanes, a free editor, which also exports them to PDF; projects keep `.byz` and `.byzx` and search their words). Two commands go with them: **dksearch chant2musicxml** turns chant into modern notation, and **dksearch score [--columns N]** sets chant or a MuseScore score in one or more columns as SVG and PDF.
-
-**The templates page** (`/templates`, or **Add from templates** on a project) shows them all with a search box. Tick several and **Add the ticked ones** to a project, or download one. **Add a template of your own** keeps a file for yourself; the owner, or an account that manages the server, can instead give it to everyone. Added templates are kept under `templates/` in the data directory, 100 at most in a folder, 20 MB each, and are copied as they are.
-
-**The sources as a spreadsheet** (`.xlsx`) lists them a row each: citation, title, group, what it holds (the passage
-kept), your note, what it relies on, the library it came from and where it opens. The heading row stays in view and
-can be filtered. It is a copy made when you download it: changes in the spreadsheet do not come back into the project,
-though you can add the file to the project to keep it there. A page of this server is written as its path (`/doc/…`),
-which a spreadsheet cannot open by itself.
-
-# WRITING A DRAFT
-
-With an OnlyOffice document server that has a JWT secret, or a Collabora server (see SETTING UP A DOCUMENT SERVER), documents, spreadsheets and presentations (`.docx`, `.xlsx`, `.pptx`) in a project can be written in the browser. On the project page, the buttons under **Write** keep a template in the project; any such file added to it will do as well. The file's page then has **Write in the document server**. An OnlyOffice server without a secret is not offered for writing.
-
-OnlyOffice sends the file back to `/draft-server` on the public address, which it must be able to reach (`public_url`). dksearch takes a save only when it carries a token made for that file, which works for a day, and the document server's signature; the saved file is fetched only from the configured document server, whatever address the message names. Pressing Ctrl+S saves at once. Otherwise the save arrives when the last editor has closed the page, about a minute later.
-
-Collabora asks for the file and sends it back at `/wopi/drafts/` on the public address, each request carrying a token made for that file, good for a day; a file of up to 32 MiB is taken. It saves by itself now and then, so earlier versions are kept at least ten minutes apart. The tokens are made from a key in `draft.key` in the data directory. Its first visit shows Collabora's own welcome and tour, to be closed before writing.
-
-Each save keeps the state before it, up to 10, listed on the file's page as **Earlier versions**. A save is never refused for lack of space; an account over its allowance keeps only one earlier version.
-
-The words and citations of a draft are read like those of any project file: project search finds them and chat can read them.
-
-**The library beside the draft.** A panel named *Library* opens with the editor (in OnlyOffice it is also under *Plugins*; with Collabora it stands to the left). It first lists the project's sources. Its box takes words, a citation or a Scripture reference (`Ps 50:9`), and answers as the quote page does, from the sources your account may see. Each result has **Cite** (the citation at the cursor), **Footnote** (the citation as a footnote there, in a document), **Quote** (the words in quotation marks and the citation) and **Read** (the document, in a new tab). Italics in a citation are not carried over, and what the library does not record (an author, a year, a page) is said, so check each citation. In a spreadsheet the words go into the chosen cell; on a slide, put the cursor in a text box first. In OnlyOffice the panel is a plugin served by dksearch; with Collabora it is part of dksearch's page. Either way nothing is installed in the document server.
-
-The panel's address holds a token that lets its holder search that account's library for a day. It is made with another key than the one saves are signed with, but in OnlyOffice it is part of the editor page, so the document server's own scripts can see it: use a document server you trust with the library.
-
-# TITLES
-
-A document converted from a file is often titled by the file's name. Such a title is shown readably: `_` as a space
-(or a colon before a space), empty `[]` and a trailing `.pdf` left off. Titles from anywhere else are not changed, and
-nothing stored is. Labels you put in square brackets stay in results; a citation and a new project source leave them
-off. Sources already saved in a project keep their titles.
-
-# SPELLING SUGGESTIONS
-
-With `search.spelling_file` set, a word typed into the search box or the chat's question box that is not in the list, and is one letter or one swap of letters from a word that is, is shown under the box with up to three spellings; choosing one puts it in the box. Nothing is changed unasked. The **Spelling** tick box turns it off in that browser. It needs the page's script.
-
-The list is yours: any mix of languages, one word a line (Greek and Hebrew words are offered Greek and Hebrew spellings). Words of fewer than three letters, words with digits and field filters are not questioned, and letter case is ignored for ASCII letters. The browser's own red underlining is separate and uses the dictionaries installed in the browser.
-
-`GET /api/v1/spelling?q=...` answers with the words and their spellings, from the list alone and never from the index.
-
-# QUOTING
-
-`/quote` gives a passage of Scripture by its reference (`Ps 50:9`, `John 3:16-17`) in each Bible installed, or finds
-it by its words, with its citation, ready to copy or to save to a project. Add `Douay`, `Vulgate` or `LXX` to a
-reference to say which numbering of the Psalms you mean; without it the King James numbering is meant, and each Bible
-answers in its own. It also finds a phrase in any work of the library and gives the whole sentences around it with a
-citation in Chicago, MLA or Indigo Book form. An author, year or page that the library does not record is said to be
-unknown, not guessed; a page number is the page of the file, which may differ from the printed one.
-
-## Installing the Bibles
-
-Put any of `douay.txt`, `vulgate.txt` and `kjv.txt` in `bibles/` in the data directory: one verse a line as
-`PSA 50:9 words`, the "VPL" files of eBible.org (`engDRA`, `latVUC`, `eng-kjv2006`), all in the public domain:
-
-    curl -LO https://ebible.org/Scriptures/engDRA_vpl.zip
-    unzip engDRA_vpl.zip engDRA_vpl.txt && mv engDRA_vpl.txt DATA_DIR/bibles/douay.txt
-
-The Douay-Rheims text there is the American edition of 1899. In the Douay-Rheims and Vulgate the books of Samuel and
-Kings are 1 to 4 Kings; dksearch prints their present names.
-
-# TABLE OF AUTHORITIES
-
-A signed-in account or the owner can make a table of authorities for a brief at `/authorities`, linked from the
-Projects page. Give the draft as a PDF saved from a word processor, say which sheet of the PDF is page 1 of the
-brief (sheets before it are not read), and choose a style. The draft is read with **pdftotext** (poppler-utils) and
-not kept. It may be up to 10 MB.
-
-What was found is listed, each entry with a link to read the authority in the library, and the table is shown as
-text to correct: one entry a line, `entry | pages`, under a `# Section` line. It is then downloaded as a Word file
-(`.docx`).
-
-Found: cases by volume, reporter and page (with the name, other reporters and year), short forms (`459 Mich at
-30`, `Smith, supra`), `Id.`, unpublished opinions with a docket number, the Michigan and United States
-constitutions, MCL, U.S.C., public laws and acts, C.F.R., the Michigan Administrative Code, and Michigan and
-federal court rules. **Citations are found by their form, so compare the table with the draft.** Books, articles
-and other secondary sources are found only if the style names them. A case named in the text without a citation is
-not counted. `Id.` counts for the citation just before it that was recognised.
-
-## Styles
-
-`michigan` follows MCR 7.212(C)(3): every page is listed. `indigo` uses `passim` from six pages and writes runs of
-pages as ranges; The Indigo Book itself does not lay out a table, so change these to suit the court. A citation is
-listed as the draft writes it; neither style rewrites it.
-
-A style of your own is a TOML file, edited on the same page (start from a built-in one) and saved with your
-projects:
-
-    name = "My court"
-    heading = "TABLE OF AUTHORITIES"
-    passim = 6              # 0: never
-    ranges = true           # 3-5
-    subsections = false     # true lists MCL 750.81(2) apart from MCL 750.81
-    case_names = "italic"   # italic, underline or plain
-    reporters = ["T.C."]    # reporters besides those known
-
-    [[section]]
-    title = "Cases"
-    holds = ["cases"]
-    [[section]]
-    title = "Other"
-    holds = ["constitutions", "statutes", "rules", "regulations", "other", "exhibits"]
-
-    [[authority]]
-    kind = "exhibits"
-    written = ["Exhibit", "Ex."]     # a number or capital letter follows
-
-    [[authority]]
-    kind = "other"
-    written = ["Black's Law Dictionary"]
-    numbered = false                 # the words themselves
-
-Sections appear in the order written; a kind that no section holds goes in the last.
-
-# LATER CASES THAT CITE A CASE
-
-The page of a court case (from a `caselaw` source) has a link, **Later cases that cite this**. It lists the cases on this server, decided in the same year or later, that cite it, with the words around each citation. Those with a word such as *overruled*, *abrogated*, *superseded*, *reversed* or *vacated* near the citation come first.
-
-**It cannot tell you that a case is still good law.** It only knows the cases this server holds. A case can be overturned without being cited by its official citation (by a short form such as *supra*, or by another reporter), and a warning word may be about something else. Use it to decide what to read.
+**Regular expressions** match characters, not bytes; `\d` and `\s` are ASCII, and case folding is ASCII only.
 
 # SEMANTIC SEARCH
 
-Semantic search is opt-in and uses a model server that you run (nothing in dksearch starts a model):
+Opt-in, with a model server you run:
 
     [embeddings]
-    url = "http://127.0.0.1:11434"    # Ollama, or any server with an OpenAI-style /v1/embeddings
-    model = "nomic-embed-text"        # the model name the server knows
-
-    # "ollama", or "openai" for a server with an OpenAI-style /v1/embeddings.
-    api = "ollama"
-
-    # How long to wait for one request.
-    # timeout_ms = 30000
-
-    # How much of each document is embedded: its title and the start of its text.
-    # max_chars = 2000
-
-    # How many documents are sent in one request.
-    # batch = 16
-
-    # The memory the vector index may use. 0 turns the index off.
-    # index_mb = 2048
-
-**dksearch embed** asks that server for a vector for each stored document (its title and the first *max_chars* of its text) and keeps them in `data_dir/vectors.db`, one per document and model. Documents that already have one are skipped, so it can be stopped, run again, and run again after an import; a document whose content has changed gets a new one, and the vectors of documents that are gone are deleted by a run that reaches the end.
-
-Then `semantic=1` on `/api/v1/search` re-orders the lexical results: the search finds its candidates by words as usual (a wider pool than the page), the query is embedded, and the order is the reciprocal-rank fusion (k = 60) of the lexical order and the order of similarity to the query, so a result that both lists like rises and one that only one likes is not dropped.
-
-Documents without a vector keep their lexical share only. With the vector index (below) it can also bring up documents the words did not match; it applies to the first page only, and the answer says (`semantic`) whether it was used and, if not, why (no embedding model configured, no vectors yet, the model server not reachable).
-
-Without `[embeddings]` nothing changes: dksearch stays purely lexical. The retrieval API (`/api/v1/retrieve`) is not changed by this. Written answers do use the vectors (see OLLAMA, MODELS AND WRITTEN ANSWERS).
-
-**Models that want prefixes, and lazy mode.** Some models are trained with a task word before the text; for `nomic-embed-text`, a search is embedded as `search_query: ...` and a document as `search_document: ...`. Set them with `query_prefix` and `document_prefix` (a space follows unless the prefix ends with whitespace).
-
-Vectors are kept under the model name plus a fingerprint of the two prefixes, so vectors made with other prefixes (or none) are never mixed with these: changing a prefix starts a new set, and `dksearch embed` makes it.
-
-With `lazy = true` no pass over every document is needed first: when a search asks for meaning, the lexical candidates that have no vector yet (at most `lazy_max`, 20 by default, the best-ranked first) are embedded then, in one request that is given up after `lazy_timeout_ms` (8000), and kept in `vectors.db`; the results page says how many were made just now.
-
-The first search that shows a document costs that request; later ones do not, and the vector index picks the new vectors up like those of `dksearch embed`. A model that does not answer leaves the search as it was. Example for nomic-embed-text:
-
-    [embeddings]
-    url = "http://127.0.0.1:11434"
+    url = "http://127.0.0.1:11434"      # Ollama, or an OpenAI-style server with api = "openai"
     model = "nomic-embed-text"
-    query_prefix = "search_query:"
+    query_prefix = "search_query:"      # what this model is trained with
     document_prefix = "search_document:"
-    max_chars = 600          # the title and the opening are enough, and about four times faster than the default
-    lazy = true              # make vectors as searches need them (or run `dksearch embed` for all of them)
+    # max_chars = 2000, batch = 16, timeout_ms = 30000, index_mb = 2048
 
-The **vector index** holds every document's vector in memory (quantized to one byte a dimension: about 770 MB for a million documents of 768 dimensions; loaded when first needed and again when `dksearch embed` has added vectors, checked every 30 seconds) and finds the nearest documents to the query by an exact scan, a few hundred milliseconds for a million.
+**dksearch embed** makes one vector for each document (its title and first `max_chars`) in `data_dir/vectors.db`, skipping those done, so it can be stopped and run again. Vectors are kept by model and prefixes, so changing either starts a new set. With `lazy = true`, a search makes the missing vectors of its best candidates (`lazy_max`, `lazy_timeout_ms`).
 
-A `semantic=1` search then merges two lists by reciprocal rank: the lexical results and the nearest documents of the whole index, so a document that shares no word with the query can be found by meaning. Those found only by vectors have no snippet.
-
-The index is used only when the search has no filters, language or type (those need the lexical side to apply them; the search then falls back to reordering the lexical candidates), and a caller's scope still applies. If the vectors need more than `index_mb` the index is not loaded and the reply says so.
-
-An exact scan has no tuning and no recall to lose; a graph index is the next step for libraries too large to scan.
-
-When a search finds nothing, the page offers **Did you mean**: each plain word is replaced by its closest word in the index (up to the usual typo distance) and the corrected query is offered only if it does find something. `GET /api/v1/suggest?q=...` completes the last word of a query (see dksearch-api(7)), for clients that offer autocomplete; the search page itself needs no script. A caller who may see only some sources, or has safe search on, is offered only words that their own search would find.
-
-The administration interface has a **Docs** page with this manual and the HTTP API reference, one section at a time. On the **ZIM files** page, when no folder is set, a form asks for one: it is created, saved as `[admin] zim_dir` in the configuration and used at once, with no restart.
-
-`dksearch serve` refuses to start when something already listens on its search or administration address (a stale server sharing the port would answer some requests with its own sessions and data).
+`semantic=1` merges the word results with the nearest documents by reciprocal rank, so a document sharing no word can be found. The index is exact, held in memory (about 770 MB a million documents) and not used when a search has filters, language or type. The reply's `semantic` says whether it was used.
 
 # TOR AND I2P
 
-A `crawl` source can index sites of the hidden networks, through a Tor daemon and an I2P router that you run yourself (dksearch never starts, installs or bundles either, and the feature is off until a proxy is named):
+A `crawl` source indexes hidden sites through a Tor daemon or I2P router that you run:
 
-    [[source]]
-    name = "onions"
-    kind = "crawl"
-    user_agent = "mysearch/1.0"
-    seeds_file = "onion-seeds.txt"
-    tor_socks = "127.0.0.1:9050"     # a Tor daemon's SOCKS5 port: .onion sites
-    i2p_proxy = "127.0.0.1:4444"     # an I2P router's HTTP proxy: .i2p sites
-    # hidden_links = true            # also follow links into them from ordinary sites
-    timeout_seconds = 60             # hidden services are slow
+    tor_socks = "127.0.0.1:9050"    # .onion
+    i2p_proxy = "127.0.0.1:4444"    # .i2p
+    # hidden_links = true           # also follow links into them from ordinary sites
+    timeout_seconds = 60
 
-Only version 3 onion addresses are used (56 characters of a-z and 2-7 before `.onion`, with at most two subdomain labels in front); older, mistyped or deeper names are never contacted.
+Only version 3 onion addresses and `http://` are used. Names are given to the proxy and never looked up locally; with no proxy, they are not contacted. A crawl that begins on a hidden site stays there. `robots.txt`, delays and `user_agent` apply as elsewhere. A Tor source needs a ban list (`[filters]`) or `allow_unbanned_onions = true`. What you crawl and keep is your responsibility. For TOML seeds files see the guide *Running from the command line* (`docs/guides/server.md`).
 
-A seeds file may also be TOML (a name ending in `.toml`): `[[site]]` entries with a `url` (and `sitemap = true` for a sitemap), and sections, each a table with its own `[[section.site]]` entries, as in a curated `links.toml` with one section per topic.
-
-`seeds_sections = "computers, law"` takes only those sections and `seeds_skip = "Adult"` leaves some out (names are compared without regard to case); a seed address that is not an http(s) URL is skipped.
-
-The name of a hidden site is given to the proxy as a name and is never looked up locally, so it neither reaches your resolver nor the open internet; with no proxy set for a network, its addresses are not contacted at all. Only `http://` is used: an onion or I2P address already authenticates and encrypts the connection.
-
-Everything else about a crawl is unchanged: `robots.txt` is read, the delay applies, the crawler identifies itself with your `user_agent` (a site can see it; choose one you are willing to show there).
-
-A crawl that begins on a hidden site stays in the hidden networks and does not follow links to the open internet; links from ordinary sites into them are followed only with `hidden_links = true`. The addresses are indexed and shown like any other, so a result may be a `.onion` link that your browser needs Tor to open. What you crawl and keep is your responsibility under the law where you live.
+A crawl with `validators_file` and `recrawl_adaptive = true` asks for pages at the depth limit less often the longer they stay unchanged (`recrawl_min_hours` to `recrawl_max_days`).
 
 # BLOCKLIST, DEMOTION AND SAFE SEARCH
 
-Domain lists keep unwanted sites out of the results, however they were indexed or crawled. There are three, for different purposes:
-
-- the **ban** (`[filters]`): domains hidden from everyone, whatever the settings (for a business that wants no adult content at all, or for sites that must never be reached);
-- the **demotion list** (`[filters]`): domains that are still found but rank lower;
-- the **safe-search list** (`[safe_search]`): domains hidden from visitors while safe search is on, which adults can turn off for themselves (a household where adults may search everything and children may not).
-
     [filters]
-    ban = "ban.toml"                        # a list file next to this configuration file
-    blocklist = ["slop.example"]            # or entries here, or files (blocklist_files)
-    demote = ["seo-farm.example"]
-    demote_files = ["/path/demoted.txt"]
-    demote_percent = 30                     # a demoted domain's score is multiplied by this (1-99)
+    ban = "ban.toml"                  # hidden from everyone, never crawled
+    blocklist = ["slop.example"]      # or blocklist_files
+    allow = ["wallpapers.com"]        # taken out of blocklist and blocklist_files
+    demote = ["seo-farm.example"]     # or demote_files
+    demote_percent = 30               # their score is multiplied by this
 
     [safe_search]
-    enabled = true                          # on for visitors unless they unlock it
-    list = "safesearch.toml"                # domains hidden while safe search is on
-    unlock_hours = 8                        # how long a PIN unlock lasts in a browser
+    enabled = true                    # on for visitors unless unlocked
+    list = "safesearch.toml"
+    unlock_hours = 8
 
-A list file ending in `.toml` holds `domains = ["a.example", ...]` and may `import = ["ban.toml", "more.txt"]` other lists (paths relative to the file; a list that imports itself ends), so `safesearch.toml` can import `ban.toml` and add the adult domains.
+A `.toml` list holds `domains = [...]` and may `import` others; other files are one domain a line, hosts files or `||domain^` lists. An entry covers its subdomains and may be the MD5 of a domain. dksearch ships no list, a list that cannot be read stops the server, and lists are read at start. **dksearch fetch-banlist --url ADDRESS --out FILE --yes** downloads one; the *Safe search* page manages lists, the PIN and the Block List Project's lists.
 
-Other files are text lists: one domain per line, a hosts file (`0.0.0.0 domain`) or an ad-blocker list (`||domain^`), with `#` comments. An entry may also be the MD5 hash of a domain (32 hex digits, as some services publish their banned-domain lists): it matches that domain and what is under it without the list naming it.
+Safe search applies unless the request has a key marked adult or the browser was unlocked at `/unlock` with the PIN (**dksearch safesearch-pin**; five wrong tries a minute, then longer waits). A hidden domain is removed from results, counts, documents, retrieval, answers, peers and fallback results; `/api/v1/export` applies only the ban. It works on addresses, not on what text says, and does not judge ZIM articles.
 
-A list entry covers the domain and everything under it (`example.com` covers `www.example.com`, not `notexample.com`). dksearch ships no list: you choose them, and a file that cannot be read stops the server rather than showing what was meant to be hidden. The lists are read when the server starts. `dksearch fetch-banlist` downloads a published list on request (see below).
+# SIGNING IN, ACCOUNTS AND PUBLIC MODE
 
-The administration interface has a **Safe search** page for all of this: whether safe search is on and for how long an unlock lasts (edited in the configuration file), the unlock PIN (set, changed or removed; it works at once), and three lists kept in `data_dir/lists/` (ban, hidden while safe search is on, demoted), with how many domains are in use; the list edits apply at the next start.
+**dksearch owner-password** (or the *Access* page) adds a **Login** button; the owner then sees everything, and visitors only `[access] anonymous_collections`. Without a password there is no General chat or Devil's advocate. A login lasts `owner_login_days`. An API key also works at `/login` and gives that browser the key's view. `[access] cookie_secure` when a proxy serves HTTPS.
 
-The *Access* page can mark a new API key as adult. Its pages use a sidebar with the sections grouped (Overview, Library, Search, System) and work on a phone.
+`public_mode = true` under `[server]` refuses to start unless `anonymous_collections` is set, no public source serves originals and the admin interface listens on loopback. See `docs/deploy/public-instance.md`.
 
-**Who sees what.** The ban always applies.
+# PICTURES AND APPEARANCE
 
-Safe search applies to a request unless it comes with an API key marked adult (`dksearch api-key add NAME ... --adult`) or from a browser that has been unlocked: `dksearch safesearch-pin` sets a PIN (stored as a hash in `data_dir/safesearch-pin.toml`), and a visitor enters it at `/unlock`; a cookie then marks that browser for `unlock_hours`, and *Turn it back on* ends it.
+A `files` source with `images = true` indexes pictures by folder and file names, size and EXIF text, with a perceptual fingerprint; **dksearch find-image**, or *Find by image* in the administration, finds copies and altered versions of a picture. For web pages, `index_images` records pictures without downloading them, and `[images] remote = true` (`relay_max_mb`, `relay_concurrency`) shows them through a relay that stores nothing. `[images] thumbnails = true` keeps small copies (`thumbnail_dir`, `thumbnail_cache_mb`, `thumbnail_px`, `thumbnail_quality`; the oldest go when full).
 
-After five wrong PINs in a minute further tries are refused, and each further five double the wait, up to an hour, until the right PIN is given. Changing or removing the PIN locks unlocked browsers again. The pages say whether safe search is on. With no PIN set, safe search cannot be unlocked from a page (only by a key marked adult). With `enabled = false`, safe search is off for everybody and only the ban applies.
-
-A hidden domain's documents are removed inside the search itself (so paging, counts, excerpts, similar documents, retrieval and answers never see them) and are also refused where a document is opened by its address (`/doc/ID`, its original file and pictures: not found) and dropped from the results of peers and of fallback search engines.
-
-What is handed to peers (`/api/v1/export`) leaves out the ban only: a peer you chose is not asked to apply your household's safe search.
-
-Limits: it works on the domain of a document's address, not on what the text says, so sites that are not on a list are not filtered, a ZIM file's articles are not judged, search by image applies the ban but not safe search, and a mirror of a hidden site under another domain is a different domain. The server states at start how many domains are hidden.
-
-**Very common words.** Ranking has to read every occurrence of every required word, so a word that is in most documents ("in", "to", "the") made searches such as "how to program in c" take many seconds on a large index and fail.
-
-With `[search] common_word_percent` (default 15; 0 turns it off), a plain word that is in more than that share of the documents is not required by a query that has other words: that query is searched as "how program c", the page says "Left out as too common to help: to, in", and the API lists them as `ignored_words`.
-
-A word in quotes, a word with `title:`, a word excluded with `-` and a query made only of common words are searched as typed. It has no effect on an index of fewer than a thousand documents.
-
-**Excerpts.** The excerpt of a result is made by dksearch from the text in the index, in one pass: the window of 16 words with the most different query words (a few words of context before it), the matches bracketed, adjacent matches in one bracket.
-
-SQLite's own excerpt function is slow on a word that occurs thousands of times in a long document (its time grows with the square of the occurrences); with a stemmed index (`tokenizer = "porter"`) SQLite's is still used, because it knows the stems.
-
-**Downloading ZIM files.** The Download button of the ZIM files page queues the file and keeps you on the same list; the page shows the one downloading with a progress bar (speed and time left), the ones waiting (each can be removed) and the free space. Downloads wait behind a running import or download and start by themselves; the room is checked when a file is queued and again when its turn comes.
-
-**Thumbnail cache (opt-in).** With `[images] thumbnails = true`, the gallery (the Images button) keeps a small JPEG copy of each picture it shows (and shows beside each search result its picture, or for a book the cover of an e-book or the first page of its PDF, from sources with `serve_originals`), made the first time the picture is shown, and serves that instead of the original: pages load fast, and large wallpapers are not sent to every browser.
-
-Only the small copy is kept; for pictures of the web (`index_images`, `[images] remote`) the original is fetched, shrunk and dropped.
-
-`thumbnail_dir` is an absolute folder (default `thumbs` in the data directory), `thumbnail_cache_mb` the most it may hold (16 to 1048576, default 1024: about 70,000 thumbnails, at roughly 12 KB each), `thumbnail_px` the longer side (64 to 1024, default 320) and `thumbnail_quality` the JPEG quality (30 to 95, default 75).
-
-Thumbnails are spread over a two-level folder tree by document id; when the folder is over its limit the oldest are deleted until it is 10% under. The thumbnail of a local file is made again when the file has changed; a browser may keep showing the old one for up to a day. Photos are turned upright by their EXIF orientation. An SVG is drawn, with the fonts installed on the server. A picture format that is not shrunk here (AVIF, TIFF), one too large to decode, or a moment when too many are being made at once sends the browser to the original instead.
-
-The Maintenance page of the administration interface shows the cache and has a button to empty it; the settings are under Settings, Pictures. Changes apply after a restart.
-
-**Login on the search page.** Set a password with `dksearch owner-password` (or on the Access page of the administration interface) and the search page shows a **Login** button at the top right. The owner who logs in sees everything the server holds (every source, safe search lifted); visitors see only what `[access] anonymous_collections` allows.
-
-A login lasts `[access] owner_login_days` (1 to 365, default 30); it is a signed cookie, so a restart does not end it, and changing or removing the password ends every login. Each visitor may give five wrong passwords a minute (by address; for a proxy on this machine, the last `X-Forwarded-For` entry), and everyone together a hundred, so someone guessing does not keep others out. A password may not begin or end with a space, or begin with `dkk_`. The same box takes an API key (`dkk_...`) for other programs that want a browser session; `/login` and `/logout` are the pages.
-
-**The search box.** With scripts on, the box is a multi-line field: **Enter** searches, **Shift+Enter** starts a new line, and it grows with its text (a line break counts as a space). Without scripts it is a one-line box that searches on Enter.
-
-**Block List Project lists.**
-
-The Safe search page of the administration interface offers the lists of the Block List Project (phishing, fraud, scam, abuse, malware, ransomware, ads, tracking, redirect, drugs, gambling, piracy, torrent, crypto, vaping, and ones that ban well-known sites such as porn, facebook, twitter, tiktok, whatsapp, youtube, adobe, basic and smart-tv) as switches.
-
-Each list is Off, **Ban** or **Hide**. Choosing one downloads it (https, from github.com/blocklistproject/Lists) to `data_dir/lists/blocklistproject/`.
-
-After a restart a banned list bans its domains for everyone (not crawled, never shown); a hidden list hides them only while safe search is on (they are still crawled; adults unlock them with the PIN or an adult key), which suits lists such as `porn`. The choice is kept in `data_dir/lists/blocklists.txt` (`NAME` to ban, `NAME safe` to hide). Nothing is fetched otherwise.
-
-Domains of your own that a list gets wrong go in `allow` (below). The malware list has millions of entries and needs a lot of memory.
-
-**Allow list.** Lists made by other people make mistakes. `allow = ["wallpapers.com"]` in `[filters]` takes that domain, and entries under it, out of `blocklist` and `blocklist_files` (not out of the `ban` file or the administration interface's own ban list, which are yours). The server says at start how many entries it removed.
-
-**dksearch export --source NAME [--source NAME ...] --out FILE.dksearch.jsonl [--force]** writes the documents of the named sources, with their full texts, one JSON object per line, to a file that a `dump` source with `format = "export"` reads on another machine (to seed a public server with a crawl made at home, for example). Documents of banned domains are left out.
-
-The file is written under a `.part` name and renamed when finished; an existing file is replaced only with `--force`. It reads the index while the server runs. Compress it with `zstd` for the copy if you like.
-
-**Signing in with a key.** `/login` takes an API key (made with `dksearch api-key add`) and keeps it in a cookie (`dks_key`, HttpOnly, 30 days; `Secure` with `[access] cookie_secure = true`, which you set when a proxy serves the site over HTTPS). That browser then has the key's view: its collections (everything for `--all`) and, for a key made with `--adult`, no safe search.
-
-A key that is no longer valid, or that is bound to a node, leaves the browser anonymous. `/logout` deletes the cookie. With `[access] anonymous_collections` naming the public collection, one server serves a public view and a complete one.
-
-**Public mode.** `public_mode = true` under `[server]` makes the configuration refuse to load if `[access] anonymous_collections` is missing, if a source in a collection the public may search has `serve_originals = true`, or if the administration interface does not listen on a loopback address. See `docs/deploy/public-instance.md` and `docs/deploy/home-server/`.
-
-**dksearch fetch-banlist --url ADDRESS --out FILE --yes** downloads a list on request (https only; a web page or an error is refused and the file is left as it was) and replaces FILE, so a published list can be kept current without shipping it with dksearch: for example `--url https://ahmia.fi/blacklist/banned/`, Ahmia's list of banned onion domains as MD5 hashes.
-
-Without `--yes` it only says what it would do. A source that crawls Tor (`tor_socks`) is refused unless a ban list is configured (`[filters] ban` or `blocklist_files`) or the source says `allow_unbanned_onions = true`.
-
-The crawler uses the ban too (also when `dksearch import` runs it): a banned site is never contacted, not even for its robots.txt, whether it is a seed or a link, and is counted as skipped because `banned`.
-
-**Trusted sources first.** `[search] trusted_first = true` (or `trusted=1` on a request; `trusted=0` turns it off for one) puts the results of the sources whose `boost` is at least `trusted_min_boost` percent (default 150) before all the others, each group in its own order of relevance, so a curated source ranks ahead of the long tail however often the tail repeats the words.
-
-It applies to searches of words in relevance order, is kept by paging and works with `per_domain`; a cursor (`after`) does not combine with it, and `next_cursor` is then not offered.
-
-**Results per domain and hidden-network marks.** `[search] per_domain = N` (or `per_domain=N` on a request, 1 to 50; 0 is no limit) keeps at most N results from one domain, the best of each, in the order of the full ranking; paging and cursors follow the limited list. It applies to searches of words in relevance order.
-
-A result on a Tor or I2P address carries a *Tor* or *I2P* mark on the page and `network` (`"onion"` or `"i2p"`) in the API, since a normal browser cannot open it.
-
-**Regular expressions work on characters.**
-
-A pattern's `.`, character classes, `\x{...}` code points and literal letters match whole UTF-8 characters: `.` is one letter whether it takes one byte or four, `caf\u00e9+` repeats the letter *\u00e9* (not its last byte), `[\u00e0-\u00ff]` is a range of letters, `[^a]` matches a whole character and `\w` includes every letter outside ASCII (so `\b` falls between a word and a non-word character).
-
-`\d` and `\s` stay ASCII, and case-insensitive matching folds ASCII letters only. A document with bytes that are not valid UTF-8 never breaks a match: those bytes are simply not matched by a character pattern. The pattern itself must be valid UTF-8.
-
-**Recrawling pages on their own schedule.** A `crawl` source with `validators_file` can also set `recrawl_adaptive = true`: a page at the depth limit (which follows no links) is then asked again only when its own interval has passed.
-
-The first time a page is seen its interval is a day; each time it is found unchanged (a 304, or the same body) the interval grows by a fifth, and each time it changed it shrinks by a fifth, within `recrawl_min_hours` (default 6) and `recrawl_max_days` (default 60).
-
-Pages not yet due are not requested at all, so a recrawl of a large site costs requests only for the pages that are due. Pages with links to follow are always fetched, since the crawl needs them to find the rest.
-
-**Your own name, logo and theme.**
-
-`[branding]` changes how the pages look: `name` (in place of dksearch), `logo` and `favicon` (PNG, SVG, ICO, JPEG, GIF or WebP files of at most 1 MiB), `footer` (a line at the foot of the pages), `theme` (`auto`, the default, follows the visitor's system; `light`, `dark`, `sepia`, `contrast`), `accent`, `background` and `text` (colours as `#rgb` or `#rrggbb`, replacing the theme's in light and dark alike), and `css_file` (your own style rules, added last).
-
-The files are read when the server starts, so restart after changing them; a file that cannot be used stops the start with its name. They can also be set on the Settings page of the administration interface (files are named by their path on the server; a file that could not be used is refused there).
-
-**Finding pictures by picture.** A `files` source with `images = true` indexes pictures (JPEG, PNG, GIF, WebP, BMP, SVG, AVIF, TIFF): each becomes a small document made of the words of its folders and file name, its size and orientation and its EXIF description and camera, and the readable ones (JPEG, PNG, GIF, WebP, BMP and SVG) get a 64-bit perceptual fingerprint (a difference hash). An SVG is drawn for its fingerprint, and the words in its text boxes are indexed too; nothing it names outside itself is read.
-
-Nothing is stored of the picture itself; with `serve_originals = true` the originals are shown from their files.
-
-Pictures of crawled pages: set `index_images = true` (and optionally `max_images_per_page`, default 12) on a `crawl` source to record each page's pictures (address, alt text, page) without downloading them, and `[images] remote = true` (with `relay_max_mb`, `relay_concurrency`) so the gallery shows them through a relay that fetches a picture when it is looked at and stores nothing.
-
-The search page's **Images** button (next to Search) searches only pictures and shows them as a gallery of 40 a page, from this server's own files.
-
-`dksearch find-image FILE [--distance BITS] [--limit N]` computes the fingerprint of a picture and lists the indexed pictures within BITS of 64 (default 10) of it, nearest first, with their source, address and title; it finds copies and resized, recompressed or slightly recoloured versions, not pictures of the same kind of thing.
-
-The administration interface has the same search as **Find by image**: upload a picture (JPEG, PNG, GIF, WebP or BMP, up to 10 MiB), choose how different it may be, and the matches are listed. Nothing uploaded is stored. Because of such uploads the administration listener accepts request bodies of up to 12 MiB (the public listener accepts none).
-
-# SOURCE LIST AND DUPLICATES
-
-The search page's source list shows how many documents each source holds, and `/sources` lists the sources the visitor may search with their kind, document count, when a document was last added, and the collections each is in, with a link that searches just that source. The numbers are counted at most every five minutes (counting groups the whole index).
-
-On the search page the same text found in several sources (or the same web page by its address) is shown once, naming the others ("same text in ..."); `group=0` shows every copy. The API folds them only with `group=1` (`same_in` lists the other sources).
+`[branding]` sets `name`, `logo`, `favicon`, `footer`, `theme` (`auto`, `light`, `dark`, `sepia`, `contrast`), `accent`, `background`, `text` and `css_file`; restart to apply.
 
 # COLLECTIONS AND API KEYS
 
-A *collection* is a named group of sources:
-
     [[collection]]
-    name = "books"
-    description = "Books and papers"      # optional, shown as a hint on the search page
+    name = "public"
+    description = "Books and papers"
     sources = ["folklore", "banking"]
 
-The name follows the rules of source names and may not be one; every member must be a configured source. A collection can be searched on the page (the *Collections* choice next to the sources, `source=collection:books` in the address), in the query language (`collection:books`, `-collection:books`; several mean either) and in the API (`source=collection:books`).
-
-By default everyone can search every source. To limit visitors, name the collections they may use:
-
     [access]
-    anonymous_collections = ["public"]    # an empty list means nothing without a key
+    anonymous_collections = ["public"]    # empty: nothing without a key
 
-Collections can also be added and removed on the Access page of the administration interface (when `admin.actions` is on and the server was started with `--config`): a validated edit of the configuration file (a source that does not exist, a name that is a source's, or a collection still named in `[access]` is refused with the reason), applied after a restart.
+A collection is searched with `source=collection:NAME` or `collection:NAME`; it can be edited on the *Access* page. Visitors without a key see only the anonymous collections, everywhere; anything else is answered as if it did not exist. A key (**dksearch api-key add**, `Authorization: Bearer dkk_...`) sees its collections, or everything with `--all`. Nothing in a request widens a scope. Visitors may set off `anonymous_costly_per_minute` (60) searches using a model, a peer or the web between them.
 
-Visitors without a key then see only the members of those collections everywhere: in results, on the page, in the document viewer (`/doc/ID`, its original file and pictures), in ZIM articles and in retrieval. A document or article outside a caller's scope is answered as if it did not exist. With an empty list the API answers 401 `key_required`, and the search page finds nothing.
+# DOCUMENT SERVER
 
-**Limiting visitors.** A search that asks for meaning, other nodes or the web costs more than a search of the index, and so do a written answer and, with `[embeddings]`, passage retrieval. Visitors without a key may set off 60 of these a minute between them; after that searches and retrieval go without the extras, and no answer is written until the next minute. Change it with `anonymous_costly_per_minute` under `[access]` (0 for no limit). Keys and the owner are not limited by it; accounts are limited like visitors while registration is open to anyone.
-
-An API key (made with **api-key add**) replaces the anonymous scope by the union of its collections' sources (or all of them with `--all`). It is sent as `Authorization: Bearer dkk_...`; a key that is not valid is refused with 401 `invalid_key` and is never treated as anonymous.
-
-The scope comes from the key or the setting, never from the request: nothing in a query, a parameter or a source name widens it. Keys are shown once and kept only as hashes. The administration interface and its token are separate and unaffected.
-
-# OPENING OFFICE FILES IN A DOCUMENT SERVER
-
-With a document server (OnlyOffice Docs, or Collabora Online / LibreOffice Online) the viewer page of an office file (`docx`, `xlsx`, `pptx`, `odt`, `ods`, `odp`, and the older `doc`, `xls`, `ppt`, `rtf`, `csv`) gets an *Open in the document viewer* button next to *Open the original file*, which shows the file formatted, read-only, in the document server.
-
-It needs a source with `serve_originals = true` (the file is fetched from there), and a server you run yourself, for example from Docker:
+With OnlyOffice or Collabora, run by you, office files of a source with `serve_originals` open formatted and read-only, and project files can be written:
 
     [docserver]
     kind = "collabora"                     # or "onlyoffice"
-    url = "http://127.0.0.1:9980"          # the document server as your browser reaches it
-    public_url = "http://172.17.0.1:8080"  # this dksearch as the document server reaches it
-    jwt_secret_file = "/etc/dksearch/onlyoffice.jwt"   # OnlyOffice only, if its JWT is on (its default); or jwt_secret
+    url = "http://127.0.0.1:9980"          # as your browser reaches it
+    public_url = "http://172.17.0.1:8080"  # this dksearch as the server reaches it
+    jwt_secret_file = "/etc/dksearch/onlyoffice.jwt"   # OnlyOffice; writing needs it
 
-`/doc/ID/open` checks that the caller may see the document, then sends the browser to Collabora, or serves a small page that starts OnlyOffice's viewer.
+The server is given a token for one file for one hour (a day for writing) and no other access. Setting one up, with Docker, is in `docs/guides/setups.md`.
 
-The document server has no cookie or key, so it is given a token: an HMAC over the document's id and an expiry, valid for that one document for one hour, usable only to read that file through `/wopi/files/ID` and `/wopi/files/ID/contents` (the WOPI protocol; both servers read the file this way).
+# PEERS AND FEDERATED SEARCH
 
-The tokens are signed with a secret made when the server starts, so links stop working after a restart. A token lets its holder read that file but gives no access to anything else, search included. Nothing is written back: the viewer is read-only (`permission=readonly`, `mode: view`).
+A peer is another dksearch node you may ask. Peers are configured by hand:
 
-For Collabora, allow dksearch as a WOPI host (`storage.wopi.host`, in Docker `-e 'extra_params=--o:ssl.enable=false --o:storage.wopi.host[0]=.+'`; use a precise pattern in real use). OnlyOffice by default refuses to fetch from private addresses (`services.CoAuthoring.request-filtering-agent.allowPrivateIPAddress`); set it for a dksearch on your LAN.
+    [node]
+    name = "home"
 
-`public_url` must be an address the document server can reach: from a Docker container `127.0.0.1` is the container itself, so use the host's address (`172.17.0.1` on the default bridge) and have dksearch listen there (`server.address`).
+    [[peer]]
+    name = "office"
+    url = "https://search.example.org"
+    key_file = "/etc/dksearch/office.key"   # a key the peer made; mode 0600
+    timeout_ms = 1500
+    # citations = true      # ask it where a citation is
+    # introduce = true      # tell my own peers about it, when they ask (GET /api/v1/peers)
+    # node = "dkn_..."      # believe only answers signed by this node
 
-OnlyOffice's page uses a policy that allows only its own script (by hash), the document server's script and frame; the rest of dksearch stays script-free.
+The search page gets *Also ask peers* (`peers=1`); results are labelled by node, a failing peer is left alone for a while, and a visitor with a limited view is never offered peers. The *Access* page adds, tests and removes them.
 
-# SETTING UP A DOCUMENT SERVER
+**Node identity.** **dksearch node-key** makes an Ed25519 key in `data_dir/node-identity.toml`. Requests are then signed, a key made with `--node ID` works only for that node (clocks within five minutes), and `node` pins a peer's answers.
 
-You install and run the document server; dksearch only connects to it, and the administration interface never runs Docker. These are the steps for OnlyOffice Docs in Docker on the same machine as dksearch. The image `ghcr.io/euro-office/documentserver` takes the same settings as `onlyoffice/documentserver`.
-
-**1. A secret, and the server.** The secret stops others using your document server. Publish it to this machine only (`127.0.0.1`), and let it fetch from private addresses, which is where your dksearch is:
-
-    umask 077
-    openssl rand -hex 32 > ~/onlyoffice.jwt
-    sudo docker run -d --name documentserver --restart unless-stopped \
-      -p 127.0.0.1:8000:80 \
-      -e JWT_SECRET="$(cat ~/onlyoffice.jwt)" \
-      -e ALLOW_PRIVATE_IP_ADDRESS=true \
-      --add-host host.docker.internal:host-gateway \
-      onlyoffice/documentserver
-
-It takes a minute or two to start; `curl http://127.0.0.1:8000/healthcheck` then says `true`. Anyone who may run `docker` on this machine can read the secret from the container.
-
-**2. Let it reach dksearch.** From inside the container `127.0.0.1` is the container, so dksearch must listen where the container can reach it. With the command above that is the Docker bridge, normally `172.17.0.1`. Either set `[server] address = "172.17.0.1"` (this machine and its containers only; you then open dksearch at that address), or `"0.0.0.0"` (every interface, so allow the port in your firewall only where you want it).
-
-**3. Tell dksearch.** On the **Settings** page, under **Document server**: kind *onlyoffice*, its address `http://127.0.0.1:8000`, this dksearch as the server reaches it `http://host.docker.internal:8080` (with your port), and the secret from `~/onlyoffice.jwt`. Save, restart dksearch, and press **Test the connection**. The source whose files you want to open needs `serve_originals = true`. The browser must reach the document server at the address given, so to use it from another computer publish it on that interface instead of `127.0.0.1` and give that address.
-
-**Start on boot.** `--restart unless-stopped` starts the container whenever Docker starts. Have Docker start:
-
-    sudo systemctl enable --now docker.service containerd.service    # systemd
-    sudo dinitctl enable docker                                       # dinit
-
-**Updating.** The server keeps nothing of yours, so replace it:
-
-    sudo docker pull onlyoffice/documentserver
-    sudo docker stop documentserver && sudo docker rm documentserver
-
-then run the command of step 1 again (with the same secret file).
-
-**Reading the secret a container has.** One started with `JWT_SECRET`:
-
-    sudo docker inspect documentserver --format '{{range .Config.Env}}{{println .}}{{end}}' | grep '^JWT_SECRET='
-
-One started without it makes its own: look for `services.CoAuthoring.secret` in `local.json` under `/etc/onlyoffice/documentserver/` (or `/etc/euro-office/documentserver/`) inside the container.
-
-**When the test fails.**
-
-- *Does not reach the document server:* it is still starting, or stopped (`sudo docker ps -a`, `sudo docker logs documentserver`), or the port differs from the one published.
-- *Does not accept the secret:* the two secrets differ. Paste the server's and save again.
-- *Never asked for the file:* dksearch listens only on `127.0.0.1`; a firewall blocks the Docker bridge; `ALLOW_PRIVATE_IP_ADDRESS` is not `true`; or the address given for dksearch is wrong.
-
-**Collabora** instead: kind *collabora*, no secret, and
-
-    sudo docker run -d --name collabora --restart unless-stopped \
-      -p 127.0.0.1:9980:9980 \
-      -e aliasgroup1=http://host.docker.internal:8080 \
-      -e 'extra_params=--o:ssl.enable=false --o:net.frame_ancestors=127.0.0.1:8080' \
-      --add-host host.docker.internal:host-gateway \
-      collabora/code
-
-`aliasgroup1` is dksearch as Collabora reaches it (`public_url`). `net.frame_ancestors` is dksearch as your **browser** reaches it: the writing page holds the editor in a frame, and Collabora refuses a page not named there. Add `-e username=admin -e password=…` for Collabora's own administration page, which dksearch does not use. The test only checks that dksearch reaches it.
-
-# REPLICATING A PEER'S DOCUMENTS
-
-Federated search asks a peer at query time. A node can also keep a *copy* of one of a peer's sources, so its documents are searchable here when the peer is away. Both sides agree to it:
-
-On the node that owns the documents, a source is shared only if its owner says so, with `share = true` in its `[[source]]` table (or the checkbox on the source's page in the administration interface); it is refused together with `rights = "forbidden"`, and nothing is shared by default.
-
-The other node also needs an API key (`dksearch api-key add`) whose collections include that source.
-
-`GET /api/v1/export?source=NAME` (see **dksearch-api**(7)) then hands out the source's documents with their full text, a page at a time; it always needs a key (or the owner's sign-in; an account's sign-in does not count), even on a server that answers anonymous searches, and a source that is not shared, is off, is forbidden or is outside the key's collections looks like one that does not exist.
-
-On the node that wants the copy, a source of kind `peer` pulls it:
+**Copying a peer's source.** The owner sets `share = true` on a source (never with `rights = "forbidden"`) and gives a key; you add:
 
     [[source]]
     name = "office-books"
     kind = "peer"
-    url = "https://search.example.org"         # the other node
-    source = "books"                          # its source name
-    key_file = "/etc/dksearch/office.key"      # the key it made for you, mode 0600
+    url = "https://search.example.org"
+    source = "books"
+    key_file = "/etc/dksearch/office.key"
     schedule = "daily"
 
-A replica is an ordinary source: it has its own name, rights flags, schedule and boost, it can be put in collections, and each document keeps the redistribution flag the owner stated (`allowed`, `restricted` or `unknown`) and says where it was copied from (the attribution, and an `origin` field).
-
-Documents are updated when the owner changes them; a document the owner later removes is not removed from the copy. Copied documents have the same `ident` as the originals, so a federated search that also asks the peer shows them once.
-
-Everything the peer sends is untrusted: sizes are bounded, ids must be well formed, text must be valid UTF-8, links that are not `http` or `https` are dropped.
-
-# NODE IDENTITY
-
-A node can have an identity: an Ed25519 key pair. **dksearch node-key** makes it (once) in `data_dir/node-identity.toml`, mode 0600, and prints the node id, `dkn_` and 43 characters: the public key. The file is secret (anyone who has it can speak as this node; a file others can read is refused). Restart `serve` to use it.
-
-The identity does not discover anyone or decide whom to trust: peers and keys stay configured by hand. It makes two things stronger:
-
-- **Signed requests.** With an identity, every request this node sends to a peer carries `dk-node`, `dk-time`, `dk-nonce` and `dk-sig`: a signature over the method, the target, the host the request is addressed to, the time and a fresh nonce. It cannot be replayed to another node, on another path, with another method, later than five minutes, or twice. A key made with `dksearch api-key add NAME ... --node ID` (give the id of the node that will use it) is *bound*: it works only on requests signed by that node, so a leaked key is useless without the secret. Both clocks must be right within five minutes, and the Host the other node sees must be the address you configured (behind a proxy that rewrites Host, a bound key will not work).
-- **Pinned peers.** `node = "dkn_..."` in a `[[peer]]` (or in a `kind = "peer"` source) says whose answers to believe. The peer is sent a nonce and must sign its answer (the nonce, the status and a hash of the body) with that node's key; an answer that is unsigned or signed by another node is not used (status `untrusted` on the Access page; a replica run fails rather than copy from an impostor). A node with an identity signs its answers to any caller that sends a nonce.
-
-Give your node id to the owners of peers that should recognise you, and ask for theirs. A replica source needs `identity_file` pointing at the identity file (for bound keys) and, to pin, `node`. The Access page shows this node's id.
+Changes are copied; removals are not. `identity_file` and `node` apply here too. **dksearch export --source NAME --out FILE** writes sources to a file that a `dump` source with `format = "export"` reads elsewhere.
 
 # FALLBACK TO OTHER SEARCH ENGINES
 
-Off by default. When the local search finds few results (or none) the page can offer other engines, in two independent ways. The second sends your visitors' words to a third party, which is why the whole feature is opt-in and says so on the page:
+Off by default; offered when a search finds fewer than `min_results`:
 
     [fallback]
     enabled = true
-    min_results = 3            # offer it when fewer local results than this were found (0: always)
-    engines = ["duckduckgo", "brave", "google", "bing"]   # link-out buttons
-    # auto = false             # true: ask the providers by itself when results are few (otherwise on request)
-    # max_per_minute = 30      # most requests this server makes to providers in a minute, all visitors together
+    min_results = 3
+    engines = ["duckduckgo", "brave"]   # link-out buttons; this server sends nothing
+    # auto = false                      # true: ask the providers without being asked
+    # max_per_minute = 30
 
-    [[fallback.engine]]        # your own link-out; the address has exactly one %s where the words go
+    [[fallback.engine]]                 # your own button; one %s for the words
     name = "kagi"
     label = "Kagi"
     url = "https://kagi.com/search?q=%s"
 
-    [[fallback.provider]]      # web results this server asks for itself
-    kind = "searxng"           # brave, searxng or marginalia
-    url = "https://searx.example.org"    # searxng: your instance, with JSON output enabled
-    # key_file = "/etc/dksearch/brave.key"   # brave: a Brave Search API token; marginalia: its API key (default "public")
+    [[fallback.provider]]               # results this server fetches: the words go to a third party
+    kind = "searxng"                    # brave, searxng or marginalia
+    url = "https://searx.example.org"
+    # key_file, timeout_ms = 4000, count = 5
 
-    # How long to wait for the provider.
-    # timeout_ms = 4000
-
-    # How many results to ask it for.
-    # count = 5
-
-**Link-out buttons** (`engines`): the page shows "Search elsewhere: DuckDuckGo · Brave Search · ..." as plain links that open the engine with the words (`rel="noopener noreferrer nofollow"`). This server sends nothing; the visitor's browser goes to the engine only if they click.
-
-Built in: `duckduckgo`, `brave`, `google`, `bing`, `startpage`, `ecosia`, `qwant`, `mojeek`, `marginalia`, `kagi`, `yandex`, `wikipedia`, `archive`, `github`, `stackoverflow`; add your own with `[[fallback.engine]]`.
-
-**Providers**: the page offers *Also search the web through NAME* (a link with `web=1`); with `auto = true` it asks without being asked. The answers appear under the local results, as *From the web*, each marked external with the provider's name; they are never ranked with the local results and never stored.
-
-Their text and addresses are untrusted: sizes are bounded, only `http` and `https` links are kept, everything is escaped. The API takes `fallback=1` (see **dksearch-api**(7)).
-
-Brave Search API (`kind = "brave"`) needs a subscription token from Brave; a SearXNG instance (`kind = "searxng"`) is yours or one you trust, and must allow `format=json`; Marginalia (`kind = "marginalia"`) has a public API. Scraping Google or Bing result pages is not offered: it breaks their terms and changes without notice; their link-outs are.
-
-Nothing is shown to a caller who cannot search at all (an empty anonymous scope), and no provider is asked on pages after the first. Because requests go out on behalf of anonymous visitors, `max_per_minute` limits them for the whole server, and the server prints a note at start when providers are on.
-
-# PEERS AND FEDERATED SEARCH
-
-A *peer* is another dksearch node you may ask. Peers are configured by hand, never discovered:
-
-    [node]
-    name = "home"                         # shown on other nodes beside what comes from here
-
-    [[peer]]
-    name = "office"                       # letters, digits, - and _
-    url = "https://search.example.org"    # no path, no credentials
-    key_file = "/etc/dksearch/office.key" # a key the peer made with `dksearch api-key add`; or `key = "dkk_..."`
-    timeout_ms = 1500                     # 100 to 30000
-    enabled = true
-    # citations = true                    # ask it where a citation is when this node has no such document
-
-A node name is required once there are peers. The key limits what the peer shows you to the collections it chose for you; give the key file mode 0600 (the key inside the configuration file also works but is easier to leak).
-
-With peers configured the search page has an *Also ask peers* box and the API takes `peers=1` (see **dksearch-api**(7)): the peers are asked in parallel and results are merged and labelled with the node they came from, with a note above the results saying which peers answered, were slow, down or refused.
-
-A peer that fails is left alone for 5 seconds, doubling after each further failure up to 5 minutes. Everything a peer sends is treated as untrusted text (bounded, escaped, never as markup), and its document links are built from the ids it returns. A visitor whose view is limited (by `[access]` or a key) is never offered peers.
-
-The Access page of the administration interface lists the peers with the last attempt (result, time taken, how long ago), when each last answered, and the failures in a row; its *Test* button asks a peer a small question at once (ignoring any backoff) and says whether the address answers and the key is accepted. Peers can introduce each other, never automatically.
-
-A `[[peer]]` with `introduce = true` is one this node is willing to tell its own peers about (the *Introduce* button next to it on the Access page); `GET /api/v1/peers` (with a key) lists those, by name and address only, never a key.
-
-On the Access page, *Ask my peers for suggestions* asks each of your peers for that list (only when you click, it uses the network) and shows the peers you do not have yet, each with a form to add it: you still need a key from that node (ask its owner) and give it as a key file.
-
-Names are made safe and addresses must be plain `http` or `https` base addresses; anything else is left out. Links to a peer's documents work in a browser only if that peer shows them without a key.
-
-Peers can also be added, switched off and removed on the Access page (when `admin.actions` is on and the server was started with `--config`): the change is validated like any edit, written to the configuration file (comments are kept, an inline key is kept, the key itself is never typed in the page: give a key file) and applies after a restart. Peers are asked over the existing API; nothing is copied between nodes.
+Built-in engines: `duckduckgo`, `brave`, `google`, `bing`, `startpage`, `ecosia`, `qwant`, `mojeek`, `marginalia`, `kagi`, `yandex`, `wikipedia`, `archive`, `github`, `stackoverflow`. Web results are listed apart, marked external and never stored.
 
 # SEARCH SYNTAX
 
@@ -1835,12 +1235,6 @@ Typo tolerance is on out of the box: when a search finds fewer than three result
 One typo means a letter missing, extra, wrong or swapped (a swap of neighbours counts as one); words of three to five letters allow one, words of six or more allow two. `word~` forces it for one word, `word~1` and `word~2` choose the number.
 
 The candidates are the words that really occur in the index (the closest and most common twelve), found from its vocabulary, so a search is also faster than the old expansion into every possible spelling. Words of three letters or fewer are never guessed at. Set `[search] fuzzy` to `always` to expand every search or `off` to turn it off.
-
-Validation, unknown keys, reload behavior, versioning, and migration rules
-
-The whole file is validated before anything starts, including every source's options. Unknown keys, wrong types and out-of-range values are errors that name the file and the key, for example `dksearch.toml: server.prot: unknown key`; a misspelled setting is never silently ignored. `admin` and `server` may not share the same address and port.
-
-There is no reload: configuration is read once at start, so a restart is required to apply changes. There is no configuration versioning yet.
 
 # EXAMPLES
 
@@ -1922,7 +1316,7 @@ Failed attempts are slowed down for the whole process (none for the first three,
 
 If the `[admin]` table exists but there is no credential, the administration interface does not start and the reason is printed; there is no default password. By default it is read-only.
 
-With `admin.actions = true` it can also start an import of a configured, enabled source and cancel the running one (never rebuild, remove, back up or change configuration), under the same authentication, with the form token required for browser sessions.
+With `admin.actions = true` it can also start an import of a configured, enabled source, stop it or remove it from the queue (including one started on the command line) (never rebuild, remove, back up or change configuration), under the same authentication, with the form token required for browser sessions.
 
 Imports started this way take the same data-directory lock as the command line, so they cannot overlap a command-line import, rebuild or removal. Which paths a source reads comes only from the configuration file, not from the request.
 
