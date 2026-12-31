@@ -693,6 +693,8 @@ fn authorities(arena: Allocator, style: Style, t: []const u8, out: *std.ArrayLis
 pub const Entry = struct {
     /// Index into the style's sections.
     section: usize,
+    /// cases, constitutions, statutes, rules, regulations, other or exhibits.
+    kind: []const u8 = "",
     text: []const u8,
     /// The pages it is on, rising.
     pages: []const u32,
@@ -793,18 +795,24 @@ fn sectionOf(style: Style, kind: []const u8) usize {
     return style.sections.len -| 1;
 }
 
-/// The authorities cited in `pages` (one string a sheet). Sheets before `first` (1 is the first sheet) are the cover
-/// and tables: they are not read, and `first` is page 1.
-pub fn table(arena: Allocator, style: Style, pages: []const []const u8, first: usize) Allocator.Error![]const Entry {
-    const skip = @min(pages.len, first -| 1);
-    const flat = try flatten(arena, pages[skip..]);
+/// One place an authority is cited: a byte of the text searched, and which entry it is.
+pub const Occurrence = struct { at: usize, entry: usize };
+
+pub const Gathered = struct {
+    /// In the order of the table, without pages.
+    entries: []const Entry,
+    /// In the order of the text.
+    occurrences: []const Occurrence,
+};
+
+/// Every authority cited in `text` (spacing already even) and every place each is cited.
+pub fn gather(arena: Allocator, style: Style, text: []const u8) Allocator.Error!Gathered {
     var found: std.ArrayList(Found) = .empty;
-    try cases(arena, style, flat.text, &found);
-    try authorities(arena, style, flat.text, &found);
+    try cases(arena, style, text, &found);
+    try authorities(arena, style, text, &found);
     std.mem.sort(Found, found.items, {}, lessFound);
 
-    const Building = struct { found: Found, pages: std.ArrayList(u32) = .empty };
-    var list: std.ArrayList(Building) = .empty;
+    var list: std.ArrayList(Found) = .empty;
     var keys: std.StringHashMapUnmanaged(usize) = .empty;
     // Full citations first, so that a short form before the full one (an introduction) is still placed.
     for (found.items) |f| {
@@ -813,13 +821,14 @@ pub fn table(arena: Allocator, style: Style, pages: []const []const u8, first: u
         const slot = try keys.getOrPut(arena, key);
         if (!slot.found_existing) {
             slot.value_ptr.* = list.items.len;
-            try list.append(arena, .{ .found = f });
+            try list.append(arena, f);
         } else {
             // A later citation may be the one that gives the name and year.
-            const have = &list.items[slot.value_ptr.*].found;
+            const have = &list.items[slot.value_ptr.*];
             if (have.name.len == 0 and f.name.len > 0) have.* = f;
         }
     }
+    var places: std.ArrayList(Occurrence) = .empty;
     var last: ?usize = null;
     for (found.items) |f| {
         const entry: ?usize = switch (f.how) {
@@ -829,9 +838,9 @@ pub fn table(arena: Allocator, style: Style, pages: []const []const u8, first: u
                 // The same volume and reporter, and by the name when two cases share those.
                 var by_volume: ?usize = null;
                 for (list.items, 0..) |b, n| {
-                    if (!std.mem.eql(u8, b.found.kind, "cases")) continue;
-                    const same_volume = f.key.len > 0 and b.found.key.len > f.key.len and b.found.key[f.key.len] == ' ' and std.mem.startsWith(u8, b.found.key, f.key);
-                    const same_name = f.name.len > 0 and std.mem.indexOf(u8, b.found.name, lastWord(f.name)) != null;
+                    if (!std.mem.eql(u8, b.kind, "cases")) continue;
+                    const same_volume = f.key.len > 0 and b.key.len > f.key.len and b.key[f.key.len] == ' ' and std.mem.startsWith(u8, b.key, f.key);
+                    const same_name = f.name.len > 0 and std.mem.indexOf(u8, b.name, lastWord(f.name)) != null;
                     if (same_name and (same_volume or f.key.len == 0)) break :short n;
                     if (same_volume and by_volume == null) by_volume = n;
                 }
@@ -840,17 +849,45 @@ pub fn table(arena: Allocator, style: Style, pages: []const []const u8, first: u
         };
         const n = entry orelse continue;
         last = n;
-        const page: u32 = @intCast(flat.pageOf(f.at) + 1);
-        const have = &list.items[n].pages;
-        if (std.mem.indexOfScalar(u32, have.items, page) == null) try have.append(arena, page);
+        try places.append(arena, .{ .at = f.at, .entry = n });
     }
-    var out: std.ArrayList(Entry) = .empty;
-    for (list.items) |b| {
-        std.mem.sort(u32, b.pages.items, {}, std.sort.asc(u32));
-        try out.append(arena, .{ .section = sectionOf(style, b.found.kind), .text = b.found.text, .pages = b.pages.items });
+    // Into the order of the table.
+    const Sorting = struct { entry: Entry, was: usize };
+    const sorted = try arena.alloc(Sorting, list.items.len);
+    for (list.items, sorted, 0..) |f, *o, n| o.* = .{ .entry = .{ .section = sectionOf(style, f.kind), .kind = f.kind, .text = f.text, .pages = &.{} }, .was = n };
+    std.mem.sort(Sorting, sorted, {}, struct {
+        fn less(_: void, a: Sorting, b: Sorting) bool {
+            return lessEntry({}, a.entry, b.entry);
+        }
+    }.less);
+    const entries = try arena.alloc(Entry, sorted.len);
+    const now = try arena.alloc(usize, sorted.len);
+    for (sorted, entries, 0..) |o, *e, n| {
+        e.* = o.entry;
+        now[o.was] = n;
     }
-    std.mem.sort(Entry, out.items, {}, lessEntry);
-    return out.items;
+    for (places.items) |*o| o.entry = now[o.entry];
+    return .{ .entries = entries, .occurrences = places.items };
+}
+
+/// The authorities cited in `pages` (one string a sheet). Sheets before `first` (1 is the first sheet) are the cover
+/// and tables: they are not read, and `first` is page 1.
+pub fn table(arena: Allocator, style: Style, pages: []const []const u8, first: usize) Allocator.Error![]const Entry {
+    const skip = @min(pages.len, first -| 1);
+    const flat = try flatten(arena, pages[skip..]);
+    const got = try gather(arena, style, flat.text);
+    const lists = try arena.alloc(std.ArrayList(u32), got.entries.len);
+    @memset(lists, .empty);
+    for (got.occurrences) |o| {
+        const page: u32 = @intCast(flat.pageOf(o.at) + 1);
+        if (std.mem.indexOfScalar(u32, lists[o.entry].items, page) == null) try lists[o.entry].append(arena, page);
+    }
+    const out = try arena.dupe(Entry, got.entries);
+    for (out, lists) |*e, l| {
+        std.mem.sort(u32, l.items, {}, std.sort.asc(u32));
+        e.pages = l.items;
+    }
+    return out;
 }
 
 /// The pages as the table writes them: `1, 3-5` or `passim`.

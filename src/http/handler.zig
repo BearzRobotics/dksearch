@@ -218,6 +218,8 @@ pub const Services = struct {
     /// A document server that office files can be opened in (`[docserver]`).
     docserver: ?*const dk.docserver.Service = null,
     /// How a saved draft is fetched from the document server; tests put their own here.
+    /// Makes a PDF of a Word file with the document server (replaced in tests).
+    draft_pdf: *const fn (Allocator, std.Io, *dk.docserver.Service, []const u8) error{OutOfMemory}!?[]const u8 = dk.docservertest.toPdf,
     draft_fetch: *const fn (Allocator, std.Io, []const u8) error{OutOfMemory}!?[]const u8 = dk.docservertest.fetchSaved,
     /// The optional AI answer over retrieved passages (`[answers]`; null when off).
     answers: ?*dk.answer.Service = null,
@@ -2824,6 +2826,8 @@ fn wopiPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, 
     const token = params.get("access_token") orelse return refused(arena);
     const for_id = dk.docserver.checkToken(&svc.secret, token, svc.now()) orelse return refused(arena);
     if (!std.mem.eql(u8, &for_id, &id)) return refused(arena);
+    // A file waiting to be converted, not a document of the library.
+    if (contents) if (try @constCast(svc).heldCopy(arena, id)) |bytes| return .{ .status = .ok, .content_type = "application/octet-stream", .body = bytes, .headers = headersWith(arena, &.{no_store}) };
     const hit = (searcher.info(arena, id) catch |e| return searchFailure(arena, e, true)) orelse return apiError(arena, .not_found, "not_found", "no such document");
     const origin = services.originals orelse return apiError(arena, .not_found, "not_found", "the original file is not available");
     const url = hit.url orelse return apiError(arena, .not_found, "not_found", "the original file is not available");
@@ -4588,14 +4592,36 @@ fn authoritiesPage(arena: Allocator, services: Services, method: http.Method, ca
             const data = for (parts) |part| {
                 if (std.mem.eql(u8, part.name, "file")) break part.data;
             } else "";
-            if (!std.mem.startsWith(u8, data, "%PDF-")) return htmlError(arena, .bad_request, "Not a PDF", "Save the draft as a PDF and give that.");
+            // A Word file gets the table and the marks put into it; its page numbers come from a PDF of it.
+            const word = std.mem.startsWith(u8, data, "PK");
+            var pdf = data;
+            if (word) {
+                pdf = for (parts) |part| {
+                    if (std.mem.eql(u8, part.name, "pdf") and part.data.len > 0) break part.data;
+                } else "";
+                if (pdf.len == 0) if (services.docserver) |ds| {
+                    pdf = try services.draft_pdf(arena, store.io, @constCast(ds), data) orelse return htmlError(arena, .service_unavailable, "Not converted", "The document server did not make a PDF of the file. Save one from your word processor and give both.");
+                };
+                if (pdf.len == 0) return htmlError(arena, .bad_request, "A PDF is needed too", "A Word file does not say where its pages break. Save a PDF of it from your word processor and give both.");
+            }
+            if (!std.mem.startsWith(u8, pdf, "%PDF-")) return htmlError(arena, .bad_request, "Not a PDF", "Give the draft as a Word file (.docx) or a PDF.");
             const first = std.fmt.parseInt(usize, std.mem.trim(u8, multipart.field(parts, "first") orelse "1", " "), 10) catch 1;
-            const pages = toa.pdfPages(arena, store.io, store.dir, data) catch |e| return switch (e) {
+            const pages = toa.pdfPages(arena, store.io, store.dir, pdf) catch |e| return switch (e) {
                 error.OutOfMemory => error.OutOfMemory,
                 error.Unreadable => htmlError(arena, .bad_request, "Not read", "The PDF could not be read: it may be damaged or locked, or pdftotext (poppler-utils) is not installed."),
                 error.Io => htmlError(arena, .service_unavailable, "Not read", "The draft could not be written to be read."),
             };
             const entries = try toa.table(arena, style, pages, first);
+            if (word) {
+                const made = dk.toaword.apply(arena, store.io, store.dir, style, data, entries) catch |e| return switch (e) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.NotWord => htmlError(arena, .bad_request, "Not read", "That is not a Word file (.docx) that can be read."),
+                    error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "The Word file unpacks to more than can be read."),
+                    error.Io => htmlError(arena, .service_unavailable, "Not read", "The draft could not be written to be read."),
+                };
+                if (made.entries == 0) return htmlError(arena, .bad_request, "Nothing found", "No citation was found in the file.");
+                return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = made.file, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = "attachment; filename=\"draft-with-authorities.docx\"" }, no_store }) };
+            }
             toapage.writeReview(&aw.writer, arena, style, style_id, entries, try toa.draftText(arena, style, entries)) catch return error.OutOfMemory;
             var resp = htmlResponse(arena, .ok, aw.written());
             resp.headers = headersWith(arena, &.{no_store});
@@ -4638,7 +4664,7 @@ fn authoritiesPage(arena: Allocator, services: Services, method: http.Method, ca
         }
     }
     const text = typed orelse try toa.styleText(arena, store.io, store.dir, style_id) orelse toa.builtins[0].text;
-    toapage.writeStart(&aw.writer, try toa.listStyles(arena, store.io, store.dir), style_id, text, notice) catch return error.OutOfMemory;
+    toapage.writeStart(&aw.writer, services.docserver != null, try toa.listStyles(arena, store.io, store.dir), style_id, text, notice) catch return error.OutOfMemory;
     var resp = htmlResponse(arena, .ok, aw.written());
     resp.headers = headersWith(arena, &.{no_store});
     return resp;

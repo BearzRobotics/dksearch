@@ -41,17 +41,22 @@ fn writeStyleChoice(w: *Writer, own: []const []const u8, chosen: []const u8) Wri
 }
 
 /// The upload form, and the style `chosen` as text to copy and change.
-pub fn writeStart(w: *Writer, own: []const []const u8, chosen: []const u8, style_text: []const u8, notice: ?[]const u8) Writer.Error!void {
+pub fn writeStart(w: *Writer, converts: bool, own: []const []const u8, chosen: []const u8, style_text: []const u8, notice: ?[]const u8) Writer.Error!void {
     try begin(w);
     if (notice) |n| {
         try w.writeAll("<p class=\"notice\"><strong>");
         try esc(w, n);
         try w.writeAll("</strong></p>");
     }
-    try w.writeAll("<p>Give the draft as a PDF, saved from your word processor, so the page numbers are the ones you will file. It is read and not kept.</p>\n" ++
+    try w.writeAll("<p>Give your draft as a <strong>Word file</strong> to get it back with its citations marked and a Table of Authorities " ++
+        "in it, or as a PDF to look the table over first and get it on its own. Nothing is kept.</p>\n" ++
         "<form action=\"/authorities\" method=\"post\" enctype=\"multipart/form-data\">" ++
-        "<p><label>Draft (PDF) <input type=\"file\" name=\"file\" accept=\".pdf,application/pdf\" required></label></p>" ++
-        "<p><label>Style ");
+        "<p><label>Draft (.docx or .pdf) <input type=\"file\" name=\"file\" accept=\".docx,.pdf\" required></label></p>");
+    try w.writeAll(if (converts)
+        "<p><label>PDF of a Word draft (optional) <input type=\"file\" name=\"pdf\" accept=\".pdf\"></label><br><span class=\"muted\">Without one the document server makes it, and its page breaks may differ from your word processor's.</span></p>"
+    else
+        "<p><label>PDF of a Word draft <input type=\"file\" name=\"pdf\" accept=\".pdf\"></label><br><span class=\"muted\">Needed with a Word file, for the page numbers: save it from your word processor.</span></p>");
+    try w.writeAll("<p class=\"muted\">Put a line holding only <code>[[TOA]]</code> where the table should go; a table already there is replaced.</p><p><label>Style ");
     try writeStyleChoice(w, own, chosen);
     try w.writeAll("</label></p><p><label>Page 1 of the brief is sheet <input type=\"number\" name=\"first\" value=\"1\" min=\"1\" max=\"999\"> of the PDF</label><br>" ++
         "<span class=\"muted\">Sheets before it (cover, contents, an old table) are not read.</span></p>" ++

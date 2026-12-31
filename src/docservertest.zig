@@ -7,6 +7,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const build_options = @import("build_options");
 const docserver = @import("docserver.zig");
+const drafts = @import("drafts.zig");
 const doc = @import("document.zig");
 
 const have_http = build_options.crawler;
@@ -90,6 +91,43 @@ pub fn run(gpa: Allocator, io: Io, arena: Allocator, service: *const docserver.S
     return out.items;
 }
 
+/// How long a conversion may take.
+const convert_timeout_s = 120;
+
+/// `docx` as a PDF made by the document server, or null when it did not make one. OnlyOffice fetches the file from
+/// dksearch (at `public_url`); Collabora is sent it.
+pub fn toPdf(arena: Allocator, io: Io, service: *docserver.Service, docx: []const u8) Allocator.Error!?[]const u8 {
+    if (!have_http) return null;
+    const s = service.settings;
+    var client: std.http.Client = .{ .allocator = std.heap.smp_allocator, .io = io };
+    defer client.deinit();
+    cabundle.load(&client.ca_bundle, std.heap.smp_allocator, io, .builtin) catch {};
+    client.now = Io.Clock.real.now(io);
+    if (s.kind == .collabora) {
+        var mark: [12]u8 = undefined;
+        io.random(&mark);
+        const edge = try std.fmt.allocPrint(arena, "dk{s}", .{&std.fmt.bytesToHex(mark, .lower)});
+        const body = try std.fmt.allocPrint(arena, "--{s}\r\nContent-Disposition: form-data; name=\"data\"; filename=\"draft.docx\"\r\nContent-Type: application/octet-stream\r\n\r\n{s}\r\n--{s}--\r\n", .{ edge, docx, edge });
+        const got = fetch.get(&client, arena, .{ .url = try std.fmt.allocPrint(arena, "{s}/cool/convert-to/pdf", .{s.url}), .user_agent = "dksearch-docserver/0.1", .accept = "application/pdf", .max_body_bytes = max_saved_bytes, .body = body, .content_type = try std.fmt.allocPrint(arena, "multipart/form-data; boundary={s}", .{edge}) }, .fromSeconds(convert_timeout_s)) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+        return if (got.status == 200 and std.mem.startsWith(u8, got.body, "%PDF-")) got.body else null;
+    }
+    const id = service.hold(docx) orelse return null;
+    defer service.release(id);
+    var token_buf: [docserver.token_len]u8 = undefined;
+    const token = docserver.makeToken(&service.secret, id, service.now() + convert_timeout_s, &token_buf);
+    const hex = std.fmt.bytesToHex(id, .lower);
+    const address = try std.fmt.allocPrint(arena, "{s}/wopi/files/{s}/contents?access_token={s}", .{ s.public_url, &hex, token });
+    const request = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .async = false, .filetype = "docx", .outputtype = "pdf", .key = &hex, .title = "draft.docx", .url = address }, .{})});
+    const got = fetch.get(&client, arena, .{ .url = try std.fmt.allocPrint(arena, "{s}/ConvertService.ashx", .{s.url}), .user_agent = "dksearch-docserver/0.1", .accept = "application/json", .max_body_bytes = 256 * 1024, .body = try signed(arena, s.jwt_secret, request) }, .fromSeconds(convert_timeout_s)) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    const Reply = struct { fileUrl: []const u8 = "", endConvert: bool = false };
+    const reply = std.json.parseFromSliceLeaky(Reply, arena, got.body, .{ .ignore_unknown_fields = true }) catch return null;
+    if (!reply.endConvert) return null;
+    // Only ever fetched from the configured server, whatever address the answer names.
+    const url = try drafts.rebase(arena, s.url, reply.fileUrl) orelse return null;
+    const pdf = try fetchSaved(arena, io, url) orelse return null;
+    return if (std.mem.startsWith(u8, pdf, "%PDF-")) pdf else null;
+}
+
 /// `body` with the signature OnlyOffice wants beside it, when there is a secret.
 fn signed(arena: Allocator, secret: ?[]const u8, body: []const u8) Allocator.Error![]const u8 {
     const key = secret orelse return body;
@@ -144,4 +182,22 @@ test "error numbers are read from either form of answer, and requests are signed
     try testing.expectEqualStrings("{\"c\":\"version\"}", try signed(a, null, "{\"c\":\"version\"}"));
     const with = try signed(a, "secret", "{\"c\":\"version\"}");
     try testing.expect(std.mem.startsWith(u8, with, "{\"c\":\"version\",\"token\":\"") and std.mem.endsWith(u8, with, "\"}"));
+}
+
+test "a Word file is converted by the server, and the result is fetched from that server only" {
+    const nettest = @import("connectors/nettest.zig");
+    var srv: nettest.TestServer = undefined;
+    try srv.start(&.{
+        .{ .path = "/ConvertService.ashx", .content_type = "application/json", .body = "{\"endConvert\":true,\"fileUrl\":\"http://elsewhere.invalid/cache/out.pdf\"}" },
+        .{ .path = "/cache/out.pdf", .content_type = "application/pdf", .body = "%PDF-1.4 made" },
+    });
+    defer srv.stop();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var ub: [64]u8 = undefined;
+    var service = try docserver.Service.init(std.testing.io, .{ .kind = .onlyoffice, .url = std.mem.trimEnd(u8, srv.url(&ub, "/"), "/"), .public_url = "http://127.0.0.1:9", .jwt_secret = "s3cret" });
+    const pdf = (try toPdf(arena.allocator(), std.testing.io, &service, "PK word")).?;
+    try std.testing.expectEqualStrings("%PDF-1.4 made", pdf);
+    // Nothing is left to be fetched afterwards.
+    for (service.held) |slot| try std.testing.expect(slot == null);
 }

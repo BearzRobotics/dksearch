@@ -157,3 +157,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0138 | A devil's advocate chat mode |
 | 0139 | Recordings are transcribed while being indexed |
 | 0140 | A Dictionary mode in the chat |
+| 0141 | A Table of Authorities inside the Word file |

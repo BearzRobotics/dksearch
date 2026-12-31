@@ -36,6 +36,44 @@ pub const Service = struct {
     io: std.Io,
     /// How often the connection test's file has been fetched.
     probed: std.atomic.Value(u32) = .init(0),
+    /// Files waiting for the document server to fetch them, to be converted (`hold`).
+    held: [held_files]?Held = @splat(null),
+    held_lock: std.Io.Mutex = .init,
+
+    pub const Held = struct { id: doc.Id, bytes: []const u8 };
+    const held_files = 4;
+
+    /// Keeps `bytes` (the caller's, until `release`) to be asked for under a new number, or null when as many are
+    /// waiting as there is room for.
+    pub fn hold(self: *Service, bytes: []const u8) ?doc.Id {
+        var id: doc.Id = undefined;
+        self.io.randomSecure(&id) catch return null;
+        self.held_lock.lockUncancelable(self.io);
+        defer self.held_lock.unlock(self.io);
+        for (&self.held) |*slot| if (slot.* == null) {
+            slot.* = .{ .id = id, .bytes = bytes };
+            return id;
+        };
+        return null;
+    }
+
+    pub fn release(self: *Service, id: doc.Id) void {
+        self.held_lock.lockUncancelable(self.io);
+        defer self.held_lock.unlock(self.io);
+        for (&self.held) |*slot| if (slot.*) |h| {
+            if (std.mem.eql(u8, &h.id, &id)) slot.* = null;
+        };
+    }
+
+    /// A copy of the file held under `id`, or null.
+    pub fn heldCopy(self: *Service, arena: Allocator, id: doc.Id) Allocator.Error!?[]const u8 {
+        self.held_lock.lockUncancelable(self.io);
+        defer self.held_lock.unlock(self.io);
+        for (self.held) |slot| if (slot) |h| {
+            if (std.mem.eql(u8, &h.id, &id)) return try arena.dupe(u8, h.bytes);
+        };
+        return null;
+    }
 
     pub fn init(io: std.Io, settings: Settings) !Service {
         var s: Service = .{ .settings = settings, .secret = undefined, .io = io };
