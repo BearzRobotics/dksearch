@@ -36,6 +36,7 @@ pub const templates = @import("templates.zig");
 pub const templatestore = @import("templatestore.zig");
 pub const toa = @import("toa.zig");
 pub const toaword = @import("toaword.zig");
+pub const stardict = @import("stardict.zig");
 pub const docmeta = @import("docmeta.zig");
 pub const originals = @import("originals.zig");
 pub const avmeta = @import("avmeta.zig");
@@ -149,6 +150,7 @@ test {
     _ = templates;
     _ = toa;
     _ = toaword;
+    _ = stardict;
     _ = docmeta;
     _ = originals;
     _ = avmeta;

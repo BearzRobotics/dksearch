@@ -22,12 +22,12 @@ const mark_ids = 900_000;
 /// Where a person wants the table.
 pub const placeholder = "[[TOA]]";
 
-pub const Made = struct { file: []const u8, entries: usize, marks: usize };
+pub const Made = struct { rows: []const toa.Row, file: []const u8, entries: usize, marks: usize };
 
 /// `data` (a .docx) with its citation marks and table. `paged` are the entries with their page numbers, read from a PDF
 /// of the same draft (`toa.table`); an entry cited in the file but not found in the PDF has no page. `dir` holds the
 /// file while it is read.
-pub fn apply(arena: Allocator, io: Io, dir: []const u8, style: toa.Style, data: []const u8, paged: []const toa.Entry) Error!Made {
+pub fn apply(arena: Allocator, io: Io, dir: []const u8, style: toa.Style, data: []const u8, chosen: Chosen) Error!Made {
     const cwd = Io.Dir.cwd();
     cwd.createDirPath(io, dir) catch return error.Io;
     var fresh: [8]u8 = undefined;
@@ -55,11 +55,11 @@ pub fn apply(arena: Allocator, io: Io, dir: []const u8, style: toa.Style, data: 
         if (std.mem.eql(u8, entry.name, "word/footnotes.xml")) notes = n;
         if (std.mem.eql(u8, entry.name, "word/endnotes.xml")) ends = n;
     }
-    const made = try rewrite(arena, style, parts[body.?][1], if (notes) |n| parts[n][1] else "", if (ends) |n| parts[n][1] else "", paged);
+    const made = try rewrite(arena, style, parts[body.?][1], if (notes) |n| parts[n][1] else "", if (ends) |n| parts[n][1] else "", chosen);
     parts[body.?][1] = made.document;
     if (notes) |n| parts[n][1] = made.footnotes;
     if (ends) |n| parts[n][1] = made.endnotes;
-    return .{ .file = try ziparchive.storedZip(arena, parts), .entries = made.entries, .marks = made.marks };
+    return .{ .file = try ziparchive.storedZip(arena, parts), .entries = made.entries, .marks = made.marks, .rows = made.rows };
 }
 
 fn zipError(e: ziparchive.Error) Error {
@@ -71,9 +71,28 @@ fn zipError(e: ziparchive.Error) Error {
     };
 }
 
-const Rewritten = struct { document: []const u8, footnotes: []const u8, endnotes: []const u8, entries: usize, marks: usize };
+/// What the person decided about one row shown for review.
+pub const Edit = struct {
+    /// The row as it was found.
+    found: []const u8,
+    text: []const u8,
+    section: usize,
+    pages: []const u8,
+    keep: bool,
+};
 
-pub fn rewrite(arena: Allocator, style: toa.Style, document: []const u8, footnotes: []const u8, endnotes: []const u8, paged: []const toa.Entry) Error!Rewritten {
+pub const Chosen = struct {
+    /// What a PDF of the draft holds, with its pages.
+    paged: []const toa.Entry = &.{},
+    /// After review: one for each row shown; `paged` is then not needed.
+    edits: []const Edit = &.{},
+    /// Rows the person wrote in. Where the draft says one word for word, it is marked.
+    added: []const toa.Row = &.{},
+};
+
+const Rewritten = struct { document: []const u8, footnotes: []const u8, endnotes: []const u8, entries: usize, marks: usize, rows: []const toa.Row };
+
+pub fn rewrite(arena: Allocator, style: toa.Style, document: []const u8, footnotes: []const u8, endnotes: []const u8, chosen: Chosen) Error!Rewritten {
     var doc = try withoutBookmarks(arena, document);
     var notes = try withoutBookmarks(arena, footnotes);
     var ends = try withoutBookmarks(arena, endnotes);
@@ -109,27 +128,55 @@ pub fn rewrite(arena: Allocator, style: toa.Style, document: []const u8, footnot
     for (found.occurrences) |o| {
         const part: usize = if (o.at < body_end) 0 else if (o.at < notes_end) 1 else 2;
         const run = words.runAt(o.at) orelse continue;
-        const entry = found.entries[o.entry];
+        var entry = found.entries[o.entry];
+        if (editOf(chosen.edits, entry.text)) |e| {
+            if (!e.keep) continue;
+            entry.text = e.text;
+            entry.section = @min(e.section, style.sections.len - 1);
+        }
         try marks[part].append(arena, .{ .at = run.end, .text = try markXml(arena, entry, !named[o.entry], number) });
         named[o.entry] = true;
         number += 1;
     }
-
-    // The table lists what the PDF has, and after it what only the file has.
-    var rows: std.ArrayList(toa.Entry) = .empty;
-    try rows.appendSlice(arena, paged);
-    for (found.entries) |e| {
-        for (paged) |p| {
-            if (std.mem.eql(u8, p.text, e.text)) break;
-        } else try rows.append(arena, e);
+    for (chosen.added) |row| {
+        const entry: toa.Entry = .{ .section = row.section, .text = row.text, .pages = &.{} };
+        var from: usize = 0;
+        var long = true;
+        while (std.mem.findPos(u8, words.text.items, from, row.text)) |here| {
+            from = here + row.text.len;
+            const run = words.runAt(here) orelse continue;
+            const part: usize = if (here < body_end) 0 else if (here < notes_end) 1 else 2;
+            try marks[part].append(arena, .{ .at = run.end, .text = try markXml(arena, entry, long, number) });
+            long = false;
+            number += 1;
+        }
     }
-    std.mem.sort(toa.Entry, rows.items, {}, lessRow);
+
+    var rows: std.ArrayList(toa.Row) = .empty;
+    if (chosen.edits.len > 0) {
+        for (chosen.edits) |e| if (e.keep) try rows.append(arena, .{ .section = @min(e.section, style.sections.len - 1), .text = e.text, .pages = e.pages });
+    } else {
+        // What the PDF has, and after it what only the file has.
+        for (chosen.paged) |p| try rows.append(arena, .{ .section = p.section, .text = p.text, .pages = try toa.pageList(arena, style, p.pages) });
+        for (found.entries) |e| {
+            for (chosen.paged) |p| {
+                if (std.mem.eql(u8, p.text, e.text)) break;
+            } else try rows.append(arena, .{ .section = e.section, .text = e.text, .pages = "" });
+        }
+    }
+    try rows.appendSlice(arena, chosen.added);
+    std.mem.sort(toa.Row, rows.items, {}, lessRow);
 
     try marks[0].append(arena, .{ .at = at.?, .text = try tableXml(arena, style, rows.items, own_break) });
-    return .{ .document = try inserted(arena, doc, marks[0].items), .footnotes = try inserted(arena, notes, marks[1].items), .endnotes = try inserted(arena, ends, marks[2].items), .entries = rows.items.len, .marks = number };
+    return .{ .document = try inserted(arena, doc, marks[0].items), .footnotes = try inserted(arena, notes, marks[1].items), .endnotes = try inserted(arena, ends, marks[2].items), .entries = rows.items.len, .marks = number, .rows = rows.items };
 }
 
-fn lessRow(_: void, a: toa.Entry, b: toa.Entry) bool {
+fn editOf(edits: []const Edit, found: []const u8) ?Edit {
+    for (edits) |e| if (std.mem.eql(u8, e.found, found)) return e;
+    return null;
+}
+
+fn lessRow(_: void, a: toa.Row, b: toa.Row) bool {
     if (a.section != b.section) return a.section < b.section;
     return std.ascii.orderIgnoreCase(a.text, b.text) == .lt;
 }
@@ -449,7 +496,7 @@ fn textRun(arena: Allocator, out: *std.ArrayList(u8), properties: []const u8, te
     try out.print(arena, "<w:r><w:rPr>{s}</w:rPr><w:t xml:space=\"preserve\">{s}</w:t></w:r>", .{ properties, try escaped(arena, text) });
 }
 
-fn tableXml(arena: Allocator, style: toa.Style, rows: []const toa.Entry, own_break: bool) Allocator.Error![]const u8 {
+fn tableXml(arena: Allocator, style: toa.Style, rows: []const toa.Row, own_break: bool) Allocator.Error![]const u8 {
     var x: std.ArrayList(u8) = .empty;
     try x.appendSlice(arena, "<w:p><w:pPr><w:spacing w:after=\"240\"/><w:jc w:val=\"center\"/></w:pPr>");
     try textRun(arena, &x, "<w:b/>", style.heading);
@@ -464,15 +511,14 @@ fn tableXml(arena: Allocator, style: toa.Style, rows: []const toa.Entry, own_bre
         try x.appendSlice(arena, "</w:p>");
         for (rows[i..end], i..end) |row, n| {
             try x.appendSlice(arena, "<w:p><w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"9350\"/></w:tabs><w:spacing w:after=\"120\"/><w:ind w:left=\"720\" w:right=\"1440\" w:hanging=\"720\"/></w:pPr>");
-            if (n == i) try x.print(arena, "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOA \\c \"{d}\"{s} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", .{ category(row), if (style.passim > 0) " \\p" else "" });
+            if (n == i) try x.print(arena, "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOA \\c \"{d}\"{s} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>", .{ category(.{ .section = row.section, .text = row.text, .pages = &.{} }), if (style.passim > 0) " \\p" else "" });
             var is_cases = false;
             for (style.sections[section].holds) |k| is_cases = is_cases or std.mem.eql(u8, k, "cases");
             const name = if (is_cases and style.case_names != .plain) toa.nameLength(row.text) else 0;
             if (name > 0) try textRun(arena, &x, if (style.case_names == .italic) "<w:i/>" else "<w:u w:val=\"single\"/>", row.text[0..name]);
             try textRun(arena, &x, "", row.text[name..]);
             try x.appendSlice(arena, "<w:r><w:tab/></w:r>");
-            const pages = if (row.pages.len == 0) "" else try toa.pageList(arena, style, row.pages);
-            try textRun(arena, &x, if (std.mem.eql(u8, pages, "passim")) "<w:i/>" else "", pages);
+            try textRun(arena, &x, if (std.mem.eql(u8, row.pages, "passim")) "<w:i/>" else "", row.pages);
             if (n + 1 == end) try x.appendSlice(arena, "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>");
             try x.appendSlice(arena, "</w:p>");
         }
@@ -508,13 +554,13 @@ test "citations are marked, the table is written out, and doing it again changes
         try para(a, "See Lantern, 459 Mich at 30."),
         "<w:sectPr/></w:body></w:document>",
     });
-    const once = try rewrite(a, style, doc, "", "", &.{});
+    const once = try rewrite(a, style, doc, "", "", .{});
     try testing.expectEqual(@as(usize, 2), once.entries);
     try testing.expectEqual(@as(usize, 3), once.marks);
     try testing.expectEqual(@as(usize, 1), count(once.document, " TA \\l \"People v Lantern, 459 Mich 23 (1998)\""));
     try testing.expectEqual(@as(usize, 2), count(once.document, " TOA \\c "));
     try testing.expect(std.mem.indexOf(u8, once.document, " TOA ").? < std.mem.indexOf(u8, once.document, "the court applied").?);
-    const again = try rewrite(a, style, once.document, "", "", &.{});
+    const again = try rewrite(a, style, once.document, "", "", .{});
     try testing.expectEqualStrings(once.document, again.document);
 }
 
@@ -530,7 +576,7 @@ test "the table goes where the placeholder or Word's own table was, and pages co
         "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> TOA \\h \\c \"2\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>Old entry</w:t></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
     }) |spot| {
         const doc = try std.mem.concat(a, u8, &.{ "<w:document><w:body>", try para(a, "Cover"), spot, cited, "</w:body></w:document>" });
-        const got = try rewrite(a, style, doc, "", "", paged);
+        const got = try rewrite(a, style, doc, "", "", .{ .paged = paged });
         try testing.expect(std.mem.indexOf(u8, got.document, placeholder) == null);
         try testing.expect(std.mem.indexOf(u8, got.document, "Old entry") == null);
         try testing.expect(std.mem.indexOf(u8, got.document, "Cover").? < std.mem.indexOf(u8, got.document, " TOA ").?);
@@ -549,7 +595,7 @@ test "footnotes are marked too; a mark for something else stays, and one for the
     const doc = try std.fmt.allocPrint(a, "<w:document><w:body><w:p><w:r><w:t>MCL 750.81 is cited.</w:t></w:r>" ++ mark ++ mark ++ mark ++ "</w:p></w:body></w:document>", .{ "MCL 750.81", "Black's Law Dictionary", "MCL 750.999" });
     const notes = try std.mem.concat(a, u8, &.{ "<w:footnotes><w:footnote>", try para(a, "See MCL 600.5805."), "</w:footnote></w:footnotes>" });
     const ends = try std.mem.concat(a, u8, &.{ "<w:endnotes><w:endnote>", try para(a, "See MRE 404."), "</w:endnote></w:endnotes>" });
-    const got = try rewrite(a, style, doc, notes, ends, &.{});
+    const got = try rewrite(a, style, doc, notes, ends, .{});
     try testing.expect(std.mem.indexOf(u8, got.endnotes, " TA \\l \"MRE 404\"") != null);
     try testing.expectEqual(@as(usize, 3), got.marks);
     try testing.expectEqual(@as(usize, 1), count(got.document, "\\s \"MCL 750.81\""));
@@ -557,4 +603,24 @@ test "footnotes are marked too; a mark for something else stays, and one for the
     // The draft no longer cites it, so its old mark goes.
     try testing.expectEqual(@as(usize, 0), count(got.document, "750.999"));
     try testing.expect(std.mem.indexOf(u8, got.footnotes, "MCL 600.5805") != null);
+}
+
+test "after review: a removed row is neither marked nor listed, a corrected one is both, and a written-in one is marked" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const style = try testStyle(a);
+    const doc = try std.mem.concat(a, u8, &.{ "<w:document><w:body>", try para(a, "MCL 750.81 and MRE 404 apply, as does the Lantern Protocol."), "</w:body></w:document>" });
+    const got = try rewrite(a, style, doc, "", "", .{
+        .edits = &.{
+            .{ .found = "MCL 750.81", .text = "MCL 750.81a", .section = 0, .pages = "4", .keep = true },
+            .{ .found = "MRE 404", .text = "MRE 404", .section = 0, .pages = "4", .keep = false },
+        },
+        .added = &.{.{ .section = 0, .text = "Lantern Protocol", .pages = "4" }},
+    });
+    try testing.expectEqual(@as(usize, 2), got.entries);
+    try testing.expectEqual(@as(usize, 2), got.marks);
+    try testing.expect(std.mem.indexOf(u8, got.document, " TA \\l \"MCL 750.81a\"") != null);
+    try testing.expect(std.mem.indexOf(u8, got.document, " TA \\l \"Lantern Protocol\"") != null);
+    try testing.expectEqual(@as(usize, 0), count(got.document, " TA \\l \"MRE 404\""));
 }

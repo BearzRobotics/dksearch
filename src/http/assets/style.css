@@ -638,3 +638,9 @@ ul.cards.templates label { flex-basis: 100%; }
 .note .note, .note > details { margin-left: 1rem; }
 .note > .doctext { margin: 0.4rem 0; }
 .note-source { width: 100%; font: 0.9rem/1.5 ui-monospace, monospace; }
+.toa-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.3rem 0; }
+.toa-row .toa-text { flex: 1 1 24rem; }
+.toa-row .toa-pages { width: 8rem; }
+.definition { line-height: 1.55; overflow-wrap: anywhere; }
+.definition div { margin-left: 0.9rem; }
+.definition > div { margin-left: 0; }

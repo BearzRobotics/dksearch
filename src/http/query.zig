@@ -66,6 +66,14 @@ pub fn parseForm(arena: Allocator, body: []const u8) Error!Params {
     return parsePairs(arena, body, max_form_params);
 }
 
+/// `parseForm` for a page whose form has a row for each of many things.
+pub fn parseRows(arena: Allocator, body: []const u8) Error!Params {
+    if (body.len > max_form_bytes) return error.BadEncoding;
+    for (body) |b| if (b <= 0x20 or b == 0x7f) return error.BadEncoding;
+    return parsePairs(arena, body, max_row_params);
+}
+pub const max_row_params = 3000;
+
 fn parsePairs(arena: Allocator, qs: []const u8, limit: usize) Error!Params {
     var pairs: std.ArrayList(Pair) = .empty;
     var it = std.mem.splitScalar(u8, qs, '&');

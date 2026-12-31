@@ -288,6 +288,10 @@ pub const SearchSettings = struct {
     /// A search filter that picks the dictionaries (such as `tag:dictionary` or `source:dicts`), which the chat's
     /// Dictionary mode quotes from. Empty: the mode is not offered.
     dictionaries: []const u8 = "",
+    /// A folder of StarDict dictionaries, looked words up in exactly (`define: word`).
+    stardict: []const u8 = "",
+    /// The dictionary shown first: a part of its name.
+    default_dictionary: []const u8 = "",
     synonyms_file: ?[]const u8 = null,
     /// "advanced": the query language (OR, NOT, grouping, prefix*, word~, "a b"~5, +, -);
     /// "simple": every word is plain text, as in earlier versions.
@@ -566,7 +570,7 @@ const server_keys = [_][]const u8{
 const admin_keys = server_keys ++ [_][]const u8{ "secrets_file", "session_idle_minutes", "session_max_hours", "cookie_secure", "actions", "backup_dir", "zim_dir", "download_dir" };
 const storage_keys = [_][]const u8{"data_dir"};
 const index_keys = [_][]const u8{"tokenizer"};
-const search_keys = [_][]const u8{ "common_word_percent", "word_forms", "fuzzy", "title_weight", "body_weight", "recency_boost", "tag_boost", "recency_half_life_days", "stop_words_file", "synonyms_file", "spelling_file", "dictionaries", "chunk_index_min_kb", "retrieve_cache_mb", "per_domain", "trusted_first", "trusted_min_boost", "peer_cache_seconds", "default_collection", "translate_url", "query_syntax", "query_timeout_ms", "regex", "regex_max_pattern", "regex_max_candidates", "regex_budget_ms", "regex_max_steps", "regex_concurrency" };
+const search_keys = [_][]const u8{ "common_word_percent", "word_forms", "fuzzy", "title_weight", "body_weight", "recency_boost", "tag_boost", "recency_half_life_days", "stop_words_file", "synonyms_file", "spelling_file", "dictionaries", "stardict", "default_dictionary", "chunk_index_min_kb", "retrieve_cache_mb", "per_domain", "trusted_first", "trusted_min_boost", "peer_cache_seconds", "default_collection", "translate_url", "query_syntax", "query_timeout_ms", "regex", "regex_max_pattern", "regex_max_candidates", "regex_budget_ms", "regex_max_steps", "regex_concurrency" };
 const top_keys = [_][]const u8{ "server", "admin", "storage", "index", "search", "source", "collection", "access", "node", "peer", "docserver", "editor", "embeddings", "fallback", "ollama", "answers", "filters", "safe_search", "images", "branding" };
 
 /// Parses and validates configuration text. `source_name` is only used in
@@ -726,6 +730,8 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
         if (try intIn(src, "search", t, "chunk_index_min_kb", 0, 1024 * 1024, diag)) |n| cfg.search.chunk_index_min_kb = @intCast(n);
         if (try intIn(src, "search", t, "retrieve_cache_mb", 0, 65536, diag)) |n| cfg.search.retrieve_cache_mb = @intCast(n);
         if (try intIn(src, "search", t, "per_domain", 0, 50, diag)) |n| cfg.search.per_domain = @intCast(n);
+        if (try str(src, "search", t, "stardict", diag)) |v| cfg.search.stardict = try a.dupe(u8, v);
+        if (try str(src, "search", t, "default_dictionary", diag)) |v| cfg.search.default_dictionary = try a.dupe(u8, v);
         if (try str(src, "search", t, "dictionaries", diag)) |v| {
             if (v.len > 200) {
                 diag.set("", "search.dictionaries", "a search filter of at most 200 bytes", .{});

@@ -49,7 +49,8 @@ pub fn writeStart(w: *Writer, converts: bool, own: []const []const u8, chosen: [
         try w.writeAll("</strong></p>");
     }
     try w.writeAll("<p>Give your draft as a <strong>Word file</strong> to get it back with its citations marked and a Table of Authorities " ++
-        "in it, or as a PDF to look the table over first and get it on its own. Nothing is kept.</p>\n" ++
+        "in it, or as a PDF to get the table on its own. You look the entries over first. A PDF is not kept; a Word draft is held " ++
+        "here only until its file is made or you give another.</p>\n" ++
         "<form action=\"/authorities\" method=\"post\" enctype=\"multipart/form-data\">" ++
         "<p><label>Draft (.docx or .pdf) <input type=\"file\" name=\"file\" accept=\".docx,.pdf\" required></label></p>");
     try w.writeAll(if (converts)
@@ -82,7 +83,7 @@ pub fn writeStart(w: *Writer, converts: bool, own: []const []const u8, chosen: [
 }
 
 /// What `/cite` is asked for an entry: a case by its first reporter citation, anything else as written.
-fn lookFor(text: []const u8) []const u8 {
+pub fn lookFor(text: []const u8) []const u8 {
     const name = toa.nameLength(text);
     if (name == 0) return text;
     var rest = text[name + 2 ..];
@@ -96,22 +97,50 @@ fn writeQuery(w: *Writer, s: []const u8) Writer.Error!void {
     }
 }
 
+/// Whether an authority is in the library here: `unchecked` when it is not a citation that can be looked up (a book,
+/// an article) or there were too many to look up.
+pub const Check = struct { state: enum { found, missing, unchecked } = .unchecked, href: []const u8 = "" };
+
+fn writeCheck(w: *Writer, c: Check) Writer.Error!void {
+    switch (c.state) {
+        .found => {
+            try w.writeAll("<a target=\"_blank\" rel=\"noopener noreferrer\" href=\"");
+            try esc(w, c.href);
+            try w.writeAll("\">in your library</a>");
+        },
+        .missing => try w.writeAll("<strong>not found</strong>"),
+        .unchecked => try w.writeAll("<span class=\"muted\">not checked</span>"),
+    }
+}
+
+fn writeCheckNote(w: *Writer, checks: []const Check) Writer.Error!void {
+    var missing: usize = 0;
+    for (checks) |c| missing += @intFromBool(c.state == .missing);
+    if (missing > 0) try w.print("<p class=\"notice\">{d} not found in your library.</p>", .{missing});
+    try w.writeAll("<p class=\"muted\">The check looks only in your own library, by citation. <em>Not found</em> does not mean the authority does not exist, " ++
+        "and <em>in your library</em> does not mean it is still good law or says what your draft says.</p>");
+}
+
 /// What was found, each with a link to read it, and the table as text to correct.
-pub fn writeReview(w: *Writer, arena: Allocator, style: toa.Style, style_id: []const u8, entries: []const toa.Entry, draft: []const u8) (Writer.Error || Allocator.Error)!void {
+pub fn writeReview(w: *Writer, arena: Allocator, style: toa.Style, style_id: []const u8, entries: []const toa.Entry, checks: []const Check, draft: []const u8) (Writer.Error || Allocator.Error)!void {
     try begin(w);
     if (entries.len == 0) {
         try w.writeAll("<p class=\"notice\">No citation was found. Check that the PDF holds text (not a scan) and the sheet given for page 1.</p>");
         return end(w);
     }
-    try w.print("<p>{d} {s} found. Citations are found by their form, so some may be missed or read wrongly: compare them with your draft.</p><ul>", .{ entries.len, if (entries.len == 1) "authority" else "authorities" });
-    for (entries) |e| {
+    try w.print("<p>{d} {s} found. Citations are found by their form, so some may be missed or read wrongly: compare them with your draft.</p>", .{ entries.len, if (entries.len == 1) "authority" else "authorities" });
+    try writeCheckNote(w, checks);
+    try w.writeAll("<ul>");
+    for (entries, checks) |e, c| {
         try w.writeAll("<li><a target=\"_blank\" href=\"/cite?q=");
         try writeQuery(w, lookFor(e.text));
         try w.writeAll("\">");
         try esc(w, e.text);
         try w.writeAll("</a> <span class=\"muted\">");
         try esc(w, try toa.pageList(arena, style, e.pages));
-        try w.writeAll("</span></li>");
+        try w.writeAll("</span> &middot; ");
+        try writeCheck(w, c);
+        try w.writeAll("</li>");
     }
     try w.writeAll("</ul><h3>The table</h3><p class=\"muted\">One entry a line, its pages after <code>|</code>, under a <code># Section</code> line. Correct, remove or add lines.</p>" ++
         "<form action=\"/authorities\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"make\"><input type=\"hidden\" name=\"style\" value=\"");
@@ -119,5 +148,37 @@ pub fn writeReview(w: *Writer, arena: Allocator, style: toa.Style, style_id: []c
     try w.print("\"><p><textarea name=\"table\" rows=\"{d}\" cols=\"100\" spellcheck=\"false\">", .{@min(40, entries.len + 12)});
     try esc(w, draft);
     try w.writeAll("</textarea></p><p><button type=\"submit\" class=\"btn\">Make the Word file</button></p></form>\n");
+    try end(w);
+}
+
+/// The rows of a Word draft's table, to keep, correct, move or add to before the file is made.
+pub fn writeWordReview(w: *Writer, style: toa.Style, style_id: []const u8, token: []const u8, rows: []const toa.Row, checks: []const Check) Writer.Error!void {
+    try begin(w);
+    try w.print("<p>{d} {s} found. Compare them with your draft: untick what does not belong, correct what was read wrongly, and add what was missed.</p>", .{ rows.len, if (rows.len == 1) "authority" else "authorities" });
+    try writeCheckNote(w, checks);
+    try w.writeAll("<form action=\"/authorities\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"make-word\"><input type=\"hidden\" name=\"style\" value=\"");
+    try esc(w, style_id);
+    try w.print("\"><input type=\"hidden\" name=\"token\" value=\"{s}\"><input type=\"hidden\" name=\"rows\" value=\"{d}\">", .{ token, rows.len });
+    for (rows, checks, 0..) |row, c, i| {
+        try w.print("<div class=\"toa-row\"><input type=\"checkbox\" name=\"keep{d}\" value=\"1\" checked aria-label=\"Keep\"><input type=\"hidden\" name=\"found{d}\" value=\"", .{ i, i });
+        try esc(w, row.text);
+        try w.print("\"><input type=\"text\" class=\"toa-text\" name=\"text{d}\" aria-label=\"Authority\" required value=\"", .{i});
+        try esc(w, row.text);
+        try w.print("\"><select name=\"section{d}\" aria-label=\"Section\">", .{i});
+        for (style.sections, 0..) |section, n| {
+            try w.print("<option value=\"{d}\"{s}>", .{ n, if (n == row.section) " selected" else "" });
+            try esc(w, section.title);
+            try w.writeAll("</option>");
+        }
+        try w.print("</select><input type=\"text\" class=\"toa-pages\" name=\"pages{d}\" aria-label=\"Pages\" value=\"", .{i});
+        try esc(w, row.pages);
+        try w.writeAll("\"> ");
+        try writeCheck(w, c);
+        try w.writeAll("</div>");
+    }
+    try w.writeAll("<h3>Add what was missed</h3><p class=\"muted\">Under a <code># Section</code> line, one a line with its pages after <code>|</code>. " ++
+        "Written as your draft writes it, it is marked there too.</p><p><textarea name=\"added\" rows=\"5\" cols=\"100\" spellcheck=\"false\">\n# ");
+    try esc(w, style.sections[style.sections.len - 1].title);
+    try w.writeAll("\n</textarea></p><p><button type=\"submit\" class=\"btn\">Make the Word file</button></p></form>\n");
     try end(w);
 }

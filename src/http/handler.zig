@@ -214,6 +214,11 @@ pub const Services = struct {
     spelling: ?*const dk.spelling.Dictionary = null,
     /// `[search] dictionaries`; empty: no Dictionary mode.
     dictionaries: []const u8 = "",
+    /// To read files as a request asks (StarDict dictionaries).
+    io: ?std.Io = null,
+    /// `[search] stardict` and `default_dictionary`.
+    stardict: []const u8 = "",
+    default_dictionary: []const u8 = "",
     /// This question is a word to look up.
     dictionary: bool = false,
     /// A document server that office files can be opened in (`[docserver]`).
@@ -660,7 +665,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
     return switch (r) {
         .home => blk: {
             var aw: std.Io.Writer.Allocating = .init(arena);
-            html.writeHomeForm(&aw.writer, null, .{ .semantic_offered = services.embed != null, .login = loginNote(services), .safe_note = safeNote(services), .back = backFor(services.request_target), .answers_offered = services.answers != null and !services.scope.none(), .dictionary_offered = services.dictionaries.len > 0, .regex_enabled = regex != null, .sources = try sourceChoicesFor(arena, services, searcher), .collections = try collectionChoices(arena, services), .peer_names = try peerNames(arena, services) }) catch return error.OutOfMemory;
+            html.writeHomeForm(&aw.writer, null, .{ .semantic_offered = services.embed != null, .login = loginNote(services), .safe_note = safeNote(services), .back = backFor(services.request_target), .answers_offered = services.answers != null and !services.scope.none(), .dictionary_offered = hasDictionaries(services), .regex_enabled = regex != null, .sources = try sourceChoicesFor(arena, services, searcher), .collections = try collectionChoices(arena, services), .peer_names = try peerNames(arena, services) }) catch return error.OutOfMemory;
             break :blk htmlResponse(arena, .ok, aw.written());
         },
         .style => .{ .status = .ok, .content_type = css_ct, .body = html.style_css, .headers = headersWith(arena, &.{asset_cache}) },
@@ -719,7 +724,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .project_template => try projectTemplate(arena, services, t.params),
         .project_file => try projectFile(arena, services, method, caller, t.params),
         .templates_page => try templatesPage(arena, services, method, caller, t.params),
-        .authorities_page => try authoritiesPage(arena, services, method, caller, t.params),
+        .authorities_page => try authoritiesPage(arena, searcher, services, method, caller, t.params),
         .chat_attach => try chatAttach(arena, services, method, caller),
         .chat_keep => try chatKeep(arena, services, method, caller),
         .chat_file => try chatFile(arena, services, t.params),
@@ -1753,22 +1758,77 @@ fn dictionarySources(arena: Allocator, passages: []const dk.answer.Passage) erro
     return out;
 }
 
-/// `/dictionary?q=`: a word's entries from the dictionaries, word for word. No model is asked.
+fn hasDictionaries(services: Services) bool {
+    return services.dictionaries.len > 0 or services.stardict.len > 0;
+}
+
+/// The name the documents of `search.dictionaries` go by beside the StarDict dictionaries.
+const library_dictionaries = "Dictionaries in your library";
+
+/// `/dictionary?q=&d=`: a word's entry from the dictionary chosen, word for word, and the others that have it. No
+/// model is asked. StarDict dictionaries are read by headword; those in the library are searched.
 fn dictionaryPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
-    if (services.dictionaries.len == 0) return htmlError(arena, .not_found, "No dictionaries", "No dictionaries are set up here (search.dictionaries).");
-    const asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
-    var note: []const u8 = "";
-    var turn: ?dk.answer.Turn = null;
-    if (asked.len > 200) {
-        note = "That is too long for a word to look up.";
-    } else if (asked.len > 0) switch (try dictionaryAnswer(arena, searcher, services, asked)) {
-        .ok => |ok| turn = .{ .question = asked, .asked = asked, .answer = ok.text, .model = "", .sources = try dictionarySources(arena, ok.passages), .dictionary = true },
-        .bad_question => note = "Type a word or a short phrase.",
-        .timed_out => note = "The dictionaries took too long to search.",
-        else => note = "No dictionary has that word.",
-    };
+    if (!hasDictionaries(services)) return htmlError(arena, .not_found, "No dictionaries", "No dictionaries are set up here (search.dictionaries, search.stardict).");
+    var page: html.DictionaryPage = .{ .asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n") };
+    if (std.ascii.startsWithIgnoreCase(page.asked, "define:")) page.asked = std.mem.trim(u8, page.asked["define:".len..], " \t");
+    const word: ?[]const u8 = if (page.asked.len > 0 and page.asked.len <= 200) try dk.dictionary.term(arena, page.asked) else null;
+    if (page.asked.len > 0 and word == null) page.note = "Type a word or a short phrase.";
+    if (word != null and !services.scope.none()) {
+        var names: std.ArrayList([]const u8) = .empty;
+        var entries: std.ArrayList([]const u8) = .empty;
+        if (services.stardict.len > 0) if (services.io) |io| {
+            for (try dk.stardict.find(arena, io, services.stardict)) |d| {
+                const raw = try dk.stardict.lookup(arena, io, d, word.?) orelse continue;
+                const shown = try dk.stardict.html(arena, d.kind, raw);
+                const name = dk.stardict.title(d.name);
+                // The parts of a dictionary split in two are one.
+                for (names.items, entries.items) |have, *entry| {
+                    if (std.mem.eql(u8, have, name)) {
+                        entry.* = try std.mem.concat(arena, u8, &.{ entry.*, "<hr>", shown });
+                        break;
+                    }
+                } else {
+                    try names.append(arena, name);
+                    try entries.append(arena, shown);
+                }
+            }
+        };
+        const asked_for = params.get("d") orelse "";
+        // Searching the library takes far longer than reading a headword, so it is done when chosen or when nothing else
+        // has the word.
+        const wants_library = std.mem.eql(u8, asked_for, library_dictionaries) or names.items.len == 0;
+        if (services.dictionaries.len > 0 and !wants_library) {
+            try names.append(arena, library_dictionaries);
+            try entries.append(arena, "");
+        } else if (services.dictionaries.len > 0) switch (try dictionaryAnswer(arena, searcher, services, page.asked)) {
+            .ok => |ok| {
+                page.library = .{ .question = page.asked, .asked = page.asked, .answer = ok.text, .model = "", .sources = try dictionarySources(arena, ok.passages), .dictionary = true };
+                try names.append(arena, library_dictionaries);
+                try entries.append(arena, "");
+            },
+            .timed_out => page.note = "The dictionaries in your library took too long to search.",
+            else => {},
+        };
+        page.names = names.items;
+        // The one asked for, or the default, or the first.
+        for ([_][]const u8{ asked_for, services.default_dictionary }) |want| {
+            if (want.len == 0) continue;
+            for (names.items, 0..) |name, n| {
+                if (std.ascii.findIgnoreCase(name, want) == null) continue;
+                page.chosen = n;
+                break;
+            } else continue;
+            break;
+        }
+        if (names.items.len == 0) {
+            page.note = if (page.note.len > 0) page.note else "No dictionary has that word.";
+        } else {
+            page.entry = entries.items[page.chosen];
+            if (!std.mem.eql(u8, names.items[page.chosen], library_dictionaries)) page.library = null;
+        }
+    }
     var aw: std.Io.Writer.Allocating = .init(arena);
-    html.writeDictionary(&aw.writer, asked, note, turn) catch return error.OutOfMemory;
+    html.writeDictionary(&aw.writer, page) catch return error.OutOfMemory;
     return htmlResponse(arena, .ok, aw.written());
 }
 
@@ -3731,7 +3791,12 @@ fn asksForMedia(q: dk.search.Query) bool {
 
 fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexsearch.Service, services: Services, sources: []const html.SourceChoice, boosts: []const dk.search.SourceBoost, params: query.Params) error{OutOfMemory}!Response {
     // Looking a word up has its own page.
-    if (params.get("dictionary") != null and services.dictionaries.len > 0) return seeOther(arena, dictionaryHref(arena, params.get("q") orelse "") catch return error.OutOfMemory);
+    // `define: word` in the search box asks the dictionaries.
+    if (hasDictionaries(services)) {
+        const typed = std.mem.trim(u8, params.get("q") orelse "", " \t");
+        const defined = if (std.ascii.startsWithIgnoreCase(typed, "define:")) std.mem.trim(u8, typed["define:".len..], " \t") else null;
+        if (defined != null or params.get("dictionary") != null) return seeOther(arena, dictionaryHref(arena, defined orelse typed) catch return error.OutOfMemory);
+    }
     // Asking for an answer is a conversation, on its own screen.
     if (params.get("answer")) |v| if (std.mem.eql(u8, v, "1") and services.answers != null and !services.scope.none())
         return chatPage(arena, searcher, services, params);
@@ -3852,7 +3917,7 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
     if (services.answers != null and !services.scope.none()) {
         form.answers_offered = true;
     }
-    form.dictionary_offered = services.dictionaries.len > 0;
+    form.dictionary_offered = hasDictionaries(services);
     form.snippets = snippetCount(params);
     form.mode = mode;
     if (gallery) {
@@ -4613,7 +4678,7 @@ fn projectsPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
             error.TooLarge => "<p class=\"muted\">This note cannot be shown formatted; see the raw Markdown.</p>",
         };
         const shown: projectspage.Notes = .{ .rendered = rendered, .open = std.fmt.parseInt(u32, params.get("note") orelse "0", 10) catch 0 };
-        projectspage.writeProject(&aw.writer, id, project, shown, services.dictionaries.len > 0, notice, find, try findInProject(arena, store, id, project, find[0..@min(find.len, 200)])) catch return error.OutOfMemory;
+        projectspage.writeProject(&aw.writer, id, project, shown, hasDictionaries(services), notice, find, try findInProject(arena, store, id, project, find[0..@min(find.len, 200)])) catch return error.OutOfMemory;
     } else projectspage.writeList(&aw.writer, try store.list(arena)) catch return error.OutOfMemory;
     var resp = htmlResponse(arena, .ok, aw.written());
     resp.headers = headersWith(arena, &.{no_store});
@@ -4621,7 +4686,7 @@ fn projectsPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
 }
 
 /// `/authorities`: a table of authorities from a draft (docs/decisions/0117). For those who may keep projects.
-fn authoritiesPage(arena: Allocator, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+fn authoritiesPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
     const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to make a table of authorities.");
     const toa = dk.toa;
     var aw: std.Io.Writer.Allocating = .init(arena);
@@ -4661,22 +4726,28 @@ fn authoritiesPage(arena: Allocator, services: Services, method: http.Method, ca
             };
             const entries = try toa.table(arena, style, pages, first);
             if (word) {
-                const made = dk.toaword.apply(arena, store.io, store.dir, style, data, entries) catch |e| return switch (e) {
+                const made = dk.toaword.apply(arena, store.io, store.dir, style, data, .{ .paged = entries }) catch |e| return wordFailure(arena, e);
+                if (made.rows.len == 0) return htmlError(arena, .bad_request, "Nothing found", "No citation was found in the file.");
+                if (made.rows.len > max_review_rows) return htmlError(arena, .payload_too_large, "Too many", "The draft cites more authorities than can be reviewed at once. Give it as a PDF.");
+                const token = keepDraft(arena, store.io, store.dir, data) catch |e| return switch (e) {
                     error.OutOfMemory => error.OutOfMemory,
-                    error.NotWord => htmlError(arena, .bad_request, "Not read", "That is not a Word file (.docx) that can be read."),
-                    error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "The Word file unpacks to more than can be read."),
-                    error.Io => htmlError(arena, .service_unavailable, "Not read", "The draft could not be written to be read."),
+                    else => htmlError(arena, .service_unavailable, "Not read", "The draft could not be held for review."),
                 };
-                if (made.entries == 0) return htmlError(arena, .bad_request, "Nothing found", "No citation was found in the file.");
-                return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = made.file, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = "attachment; filename=\"draft-with-authorities.docx\"" }, no_store }) };
+                const texts = try arena.alloc(Asked, made.rows.len);
+                for (made.rows, texts) |row, *t| t.* = .{ .text = row.text, .case = holdsCases(style, row.section) };
+                toapage.writeWordReview(&aw.writer, style, style_id, token, made.rows, try checkAuthorities(arena, store.io, searcher, services, texts)) catch return error.OutOfMemory;
+            } else {
+                const texts = try arena.alloc(Asked, entries.len);
+                for (entries, texts) |e, *t| t.* = .{ .text = e.text, .case = holdsCases(style, e.section) };
+                toapage.writeReview(&aw.writer, arena, style, style_id, entries, try checkAuthorities(arena, store.io, searcher, services, texts), try toa.draftText(arena, style, entries)) catch return error.OutOfMemory;
             }
-            toapage.writeReview(&aw.writer, arena, style, style_id, entries, try toa.draftText(arena, style, entries)) catch return error.OutOfMemory;
             var resp = htmlResponse(arena, .ok, aw.written());
             resp.headers = headersWith(arena, &.{no_store});
             return resp;
         }
-        const form = query.parseForm(arena, std.mem.trimEnd(u8, caller.body, "\r\n")) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+        const form = query.parseRows(arena, std.mem.trimEnd(u8, caller.body, "\r\n")) catch return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
         const action = form.get("action") orelse "";
+        if (std.mem.eql(u8, action, "make-word")) return makeWord(arena, store, form);
         const name = std.mem.trim(u8, form.get("name") orelse "", " ");
         if (std.mem.eql(u8, action, "make")) {
             const style = switch (try styleNamed(arena, store, form.get("style") orelse "")) {
@@ -4716,6 +4787,127 @@ fn authoritiesPage(arena: Allocator, services: Services, method: http.Method, ca
     var resp = htmlResponse(arena, .ok, aw.written());
     resp.headers = headersWith(arena, &.{no_store});
     return resp;
+}
+
+/// The most rows a Word draft's review shows, and the most authorities looked up and for how long.
+const max_review_rows = 500;
+const max_checked = 200;
+const check_seconds = 20;
+
+const Asked = struct { text: []const u8, case: bool };
+
+fn holdsCases(style: dk.toa.Style, section: usize) bool {
+    if (section >= style.sections.len) return false;
+    for (style.sections[section].holds) |k| if (std.mem.eql(u8, k, "cases")) return true;
+    return false;
+}
+
+/// A volume, a reporter and a page.
+fn reporterForm(text: []const u8) bool {
+    if (text.len < 5 or text.len > 48) return false;
+    const first = std.mem.indexOfScalar(u8, text, ' ') orelse return false;
+    const last = std.mem.lastIndexOfScalar(u8, text, ' ').?;
+    if (first == last) return false;
+    for ([_][]const u8{ text[0..first], text[last + 1 ..] }) |number| {
+        if (number.len == 0) return false;
+        for (number) |c| if (!std.ascii.isDigit(c)) return false;
+    }
+    return std.mem.indexOfAny(u8, text, ",;:()\"") == null;
+}
+
+/// Whether each authority is in the library here. Peers are not asked: what a draft cites stays on this machine.
+fn checkAuthorities(arena: Allocator, io: std.Io, searcher: dk.search.Searcher, services: Services, texts: []const Asked) error{OutOfMemory}![]const toapage.Check {
+    const out = try arena.alloc(toapage.Check, texts.len);
+    @memset(out, .{});
+    if (services.scope.none()) return out;
+    var base: dk.search.Query = .{ .text = "" };
+    try limitQuery(arena, &base, services);
+    const started = std.Io.Clock.awake.now(io).toSeconds();
+    for (texts, out, 0..) |entry, *check, n| {
+        if (n >= max_checked or std.Io.Clock.awake.now(io).toSeconds() - started > check_seconds) break;
+        const asked = toapage.lookFor(entry.text);
+        const c = (try dk.cited.parse(arena, asked)) orelse
+            if (try dk.citelink.at(arena, asked)) |l| dk.cited.Cite{ .legal = l } else
+            // `459 Mich 23`: a reporter written without full stops is known to be one only because a case gave it.
+            if (entry.case and reporterForm(asked)) dk.cited.Cite{ .legal = .{ .phrase = asked, .len = asked.len, .statute = false } } else continue;
+        const targets = try citedTargets(arena, searcher, services, base, c);
+        check.* = if (targets.len > 0) .{ .state = .found, .href = try citedHref(arena, targets[0]) } else .{ .state = .missing };
+    }
+    return out;
+}
+
+const pending_name = "toa-pending.docx";
+
+/// Holds a Word draft while its rows are reviewed, one for each account, and says which it is.
+fn keepDraft(arena: Allocator, io: std.Io, dir: []const u8, data: []const u8) ![]const u8 {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(io, dir);
+    const path = try std.fmt.allocPrint(arena, "{s}/" ++ pending_name, .{dir});
+    const f = try cwd.createFile(io, path, .{ .permissions = std.Io.File.Permissions.fromMode(0o600) });
+    defer f.close(io);
+    try f.setPermissions(io, std.Io.File.Permissions.fromMode(0o600));
+    try f.writePositionalAll(io, data, 0);
+    return draftToken(arena, data);
+}
+
+fn draftToken(arena: Allocator, data: []const u8) error{OutOfMemory}![]const u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
+    return arena.dupe(u8, &std.fmt.bytesToHex(digest[0..16].*, .lower));
+}
+
+fn wordFailure(arena: Allocator, e: dk.toaword.Error) error{OutOfMemory}!Response {
+    return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotWord => htmlError(arena, .bad_request, "Not read", "That is not a Word file (.docx) that can be read."),
+        error.TooLarge => htmlError(arena, .payload_too_large, "Too large", "The Word file unpacks to more than can be read."),
+        error.Io => htmlError(arena, .service_unavailable, "Not read", "The draft could not be written to be read."),
+    };
+}
+
+/// The Word file made from the draft held for review and what the person decided about its rows.
+fn makeWord(arena: Allocator, store: *dk.projects.Store, form: query.Params) error{OutOfMemory}!Response {
+    const toa = dk.toa;
+    const style = switch (try styleNamed(arena, store, form.get("style") orelse "")) {
+        .style => |s| s,
+        .refused => |r| return r,
+    };
+    const path = try std.fmt.allocPrint(arena, "{s}/" ++ pending_name, .{store.dir});
+    const gone = "The draft is no longer held here. Give it again.";
+    const data = std.Io.Dir.cwd().readFileAlloc(store.io, path, arena, .limited(64 * 1024 * 1024)) catch |e| {
+        return if (e == error.OutOfMemory) error.OutOfMemory else htmlError(arena, .not_found, "Give it again", gone);
+    };
+    if (!std.mem.eql(u8, try draftToken(arena, data), form.get("token") orelse "")) return htmlError(arena, .not_found, "Give it again", gone);
+    const count = std.fmt.parseInt(usize, form.get("rows") orelse "", 10) catch 0;
+    if (count == 0 or count > max_review_rows) return htmlError(arena, .bad_request, "Bad request", "The form could not be read.");
+    // The form's fields by name, so that each row is not a search through them all.
+    var fields: std.StringHashMapUnmanaged([]const u8) = .empty;
+    for (form.pairs) |pair| try fields.put(arena, pair.name, pair.value);
+    const edits = try arena.alloc(dk.toaword.Edit, count);
+    for (edits, 0..) |*edit, i| {
+        const of = struct {
+            fn get(a: Allocator, m: *const std.StringHashMapUnmanaged([]const u8), name: []const u8, n: usize) error{OutOfMemory}![]const u8 {
+                return m.get(try std.fmt.allocPrint(a, "{s}{d}", .{ name, n })) orelse "";
+            }
+        }.get;
+        const found = try of(arena, &fields, "found", i);
+        const text = std.mem.trim(u8, try of(arena, &fields, "text", i), " \t\r\n");
+        edit.* = .{
+            .found = found,
+            .text = if (text.len > 0) text else found,
+            .section = std.fmt.parseInt(usize, try of(arena, &fields, "section", i), 10) catch 0,
+            .pages = std.mem.trim(u8, try of(arena, &fields, "pages", i), " "),
+            .keep = (try of(arena, &fields, "keep", i)).len > 0,
+        };
+    }
+    var line: []const u8 = "";
+    const added = toa.rowsOf(arena, style, form.get("added") orelse "", &line) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.BadLine => htmlError(arena, .bad_request, "Not made", try std.fmt.allocPrint(arena, "This line is under no section of the style; go back and put it under one: {s}", .{line})),
+    };
+    const made = dk.toaword.apply(arena, store.io, store.dir, style, data, .{ .edits = edits, .added = added }) catch |e| return wordFailure(arena, e);
+    std.Io.Dir.cwd().deleteFile(store.io, path) catch {};
+    return .{ .status = .ok, .content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document", .body = made.file, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = "attachment; filename=\"draft-with-authorities.docx\"" }, no_store }) };
 }
 
 const Styled = union(enum) { style: dk.toa.Style, refused: Response };
@@ -8811,4 +9003,43 @@ test "the dictionary page quotes entries, and the search bar leads to it" {
     const page = handleSigned(a, idx.searcher(), services, .GET, "/dictionary?q=%3Cb%3E", null, .{});
     try testing.expectEqual(std.http.Status.ok, page.status);
     try testing.expect(std.mem.indexOf(u8, page.body, "<b>") == null);
+}
+
+test "a Word draft's authorities are looked for in the library, cases written without full stops too" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    var mem = dk.memory.MemoryContentStore.init(testing.allocator);
+    defer mem.deinit();
+    const d: dk.document.Document = .{ .connector = "law", .source_id = "1", .title = "People v Lantern, 459 Mich. 23", .text = "459 Mich. 23. Opinion." };
+    try idx.indexer().add(d.id(), d);
+    try mem.store().put(d.id(), d.text.?);
+    const got = try checkAuthorities(a, testing.io, idx.searcher(), .{ .content = mem.store() }, &.{
+        .{ .text = "People v Lantern, 459 Mich 23 (1998)", .case = true },
+        .{ .text = "Roe v Invented, 300 Mich App 1 (2013)", .case = true },
+        .{ .text = "Writer, A Title, 100 Mich L Rev 5 (2001)", .case = false },
+    });
+    try testing.expect(got[0].state == .found and got[1].state == .missing and got[2].state == .unchecked);
+}
+
+test "define: in the search box leads to the dictionary page, which shows a StarDict entry" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var idx = try dk.index_sqlite.SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    const body = "A light in a case.";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d.ifo", .data = "bookname=Invented Dictionary\nsametypesequence=m\n" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d.idx", .data = "lantern\x00\x00\x00\x00\x00\x00\x00\x00\x12" });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "d.dict", .data = body });
+    const services: Services = .{ .io = testing.io, .stardict = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
+    const sent = handleSigned(a, idx.searcher(), services, .GET, "/search?q=define%3A+lantern", null, .{});
+    try testing.expectEqual(std.http.Status.see_other, sent.status);
+    const page = handleSigned(a, idx.searcher(), services, .GET, "/dictionary?q=lantern", null, .{});
+    try testing.expect(std.mem.indexOf(u8, page.body, "Invented Dictionary") != null);
+    try testing.expect(std.mem.indexOf(u8, page.body, body) != null);
 }

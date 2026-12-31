@@ -160,3 +160,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0141 | A Table of Authorities inside the Word file |
 | 0142 | Notes in projects, and a dictionary page |
 | 0143 | Books, articles and the like in the table of authorities |
+| 0144 | Review and a library check before a table of authorities |
+| 0145 | StarDict dictionaries and `define:` |

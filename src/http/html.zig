@@ -649,20 +649,54 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
 const max_svg = 64 * 1024;
 
 /// A fuller answer: its words as `writeClaims` shows them, and what is between lines of three backticks as a diagram.
-/// The dictionary page: the box, and the entries for what was asked.
-pub fn writeDictionary(w: *Writer, asked: []const u8, note: []const u8, turn: ?dk.answer.Turn) Writer.Error!void {
+pub const DictionaryPage = struct {
+    asked: []const u8,
+    note: []const u8 = "",
+    /// The dictionaries that have the word, and the one shown.
+    names: []const []const u8 = &.{},
+    chosen: usize = 0,
+    /// Its entry as safe HTML, from a StarDict dictionary.
+    entry: []const u8 = "",
+    /// Or the entries found in the library.
+    library: ?dk.answer.Turn = null,
+};
+
+/// The dictionary page: the box, the dictionaries that have the word, and the chosen one's entry.
+pub fn writeDictionary(w: *Writer, page: DictionaryPage) Writer.Error!void {
     try writeHead(w, "Dictionary");
     try w.writeAll("<body>");
     try writeTopBar(w, .all);
     try w.writeAll("<main class=\"docpage\"><h2 class=\"doctitle\">Dictionary</h2><form action=\"/dictionary\" method=\"get\" role=\"search\"><div class=\"row\"><input type=\"search\" name=\"q\" maxlength=\"200\" aria-label=\"Word to look up\" required autofocus value=\"");
-    try writeEscaped(w, asked);
-    try w.writeAll("\"> <button type=\"submit\" class=\"btn\">Look up</button></div></form>");
-    if (note.len > 0) {
+    try writeEscaped(w, page.asked);
+    try w.writeAll("\">");
+    if (page.names.len > 1) {
+        try w.writeAll(" <select name=\"d\" aria-label=\"Dictionary\">");
+        for (page.names, 0..) |name, n| {
+            try w.writeAll("<option value=\"");
+            try writeEscaped(w, name);
+            try w.writeAll(if (n == page.chosen) "\" selected>" else "\">");
+            try writeEscaped(w, name);
+            try w.writeAll("</option>");
+        }
+        try w.writeAll("</select>");
+    }
+    try w.writeAll(" <button type=\"submit\" class=\"btn\">Look up</button></div></form>");
+    if (page.note.len > 0) {
         try w.writeAll("<p class=\"muted\">");
-        try writeEscaped(w, note);
+        try writeEscaped(w, page.note);
         try w.writeAll("</p>");
     }
-    if (turn) |t| {
+    if (page.names.len > 0) {
+        try w.writeAll("<h3>");
+        try writeEscaped(w, page.names[page.chosen]);
+        try w.writeAll("</h3>");
+    }
+    if (page.entry.len > 0) {
+        try w.writeAll("<div class=\"definition\">");
+        try w.writeAll(page.entry);
+        try w.writeAll("</div>");
+    }
+    if (page.library) |t| {
         try writeEntries(w, t, 0);
         try w.writeAll("<h3>From</h3><ul>");
         for (t.sources) |s| {
