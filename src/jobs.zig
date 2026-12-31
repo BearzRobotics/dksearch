@@ -755,7 +755,8 @@ pub const Manager = struct {
         defer content.close();
         var index = index_sqlite.SqliteIndex.open(self.opts.index_path, .{
             .tokenizer = self.opts.tokenizer,
-            .sync = if (self.opts.sync_off) .off else .normal,
+            // As durable as state.db: after a power cut, a document state.db calls stored is not imported again.
+            .sync = if (self.opts.sync_off) .off else .full,
             .chunk_min_bytes = self.opts.chunk_min_bytes,
         }) catch |e| {
             self.fail(out, if (e == error.TokenizerMismatch)
@@ -1168,7 +1169,8 @@ pub const Manager = struct {
         defer content.close();
         var index = index_sqlite.SqliteIndex.open(self.opts.index_path, .{
             .tokenizer = self.opts.tokenizer,
-            .sync = if (self.opts.sync_off) .off else .normal,
+            // As durable as state.db: after a power cut, a document state.db calls stored is not imported again.
+            .sync = if (self.opts.sync_off) .off else .full,
             .chunk_min_bytes = self.opts.chunk_min_bytes,
         }) catch return self.fail(out, "cannot open index.db (if the tokenizer changed, run `dksearch rebuild`)");
         defer index.close();

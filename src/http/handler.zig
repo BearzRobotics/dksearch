@@ -2321,8 +2321,11 @@ fn similarTo(arena: Allocator, searcher: dk.search.Searcher, services: Services,
     for (cands, words) |c, *w| w.* = c.word;
     const df = searcher.docFreq(arena, words) catch return &.{};
     if (df.len != cands.len) return &.{};
+    // The numbers kept for the front page: counting a large index takes a minute.
     var docs: u64 = 0;
-    for (searcher.sourceStats(arena) catch &.{}) |s| docs += s.docs;
+    const counted: []const dk.search.SourceStat = if (services.source_stats) |cache| try cache.get(arena, searcher) else searcher.sourceStats(arena) catch &.{};
+    for (counted) |s| docs += s.docs;
+    for (df) |n| docs = @max(docs, n); // not counted yet
     const picked = try dk.similar.pick(arena, cands, df, docs, 8);
     if (picked.len == 0) return &.{};
     var q: dk.search.Query = .{ .text = try std.mem.join(arena, " OR ", picked), .limit = limit + 1 };
@@ -2359,6 +2362,8 @@ fn plainWord(w: []const u8) bool {
     return true;
 }
 
+const suggest_budget_ns: i96 = 1500 * std.time.ns_per_ms;
+
 /// `GET /api/v1/suggest?q=...`: the query with its last word completed, most common completions first (at most 8).
 fn apiSuggest(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
     const q = std.mem.trim(u8, params.get("q") orelse "", " \t");
@@ -2372,8 +2377,11 @@ fn apiSuggest(arena: Allocator, searcher: dk.search.Searcher, services: Services
             // search of their own finds, so that a suggestion never tells them what a hidden document says.
             const restricted = services.scope.sources != null or services.safe or services.lists != null;
             const found = searcher.words(arena, lower, .prefix, if (restricted) 32 else 8) catch &.{};
+            const started: ?i96 = if (services.io) |io| std.Io.Timestamp.now(io, .awake).nanoseconds else null;
             for (found) |w| {
                 if (out.items.len >= 8) break;
+                // Suggestions are a convenience: a slow index gives fewer of them rather than a long wait.
+                if (restricted) if (started) |from| if (std.Io.Timestamp.now(services.io.?, .awake).nanoseconds - from > suggest_budget_ns) break;
                 if (restricted and !try seenBySearch(arena, searcher, services, w)) continue;
                 try out.append(arena, try std.fmt.allocPrint(arena, "{s}{s}", .{ q[0..cut], w }));
             }

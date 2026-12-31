@@ -11,7 +11,8 @@
 //! Each `SqliteIndex` is one connection. SQLite serializes access, but a
 //! single connection is still intended for one job at a time.
 //!
-//! Durability: WAL + synchronous=NORMAL (see `initSchema`). Because every
+//! Durability: WAL + synchronous=NORMAL by default (see `initSchema`); imports ask for FULL, since the record that a
+//! document was stored is kept in another file and must not outlive the index entry. Because every
 //! `add` is its own transaction, bulk imports should expect per-document
 //! commit overhead; batching is a later optimization.
 //!
@@ -43,6 +44,8 @@ const derive = docmeta.derive;
 const max_meta_fields = 32;
 /// Most conditions in one search.
 const max_filters = 16;
+/// The longest a suggestion's look through the vocabulary may take.
+const prefix_budget_ms = 800;
 /// Ticked sources are alternatives of one condition, so they are bounded apart from the other filters: a kind alone
 /// can be a hundred sources.
 const max_source_filters = 1024;
@@ -923,8 +926,15 @@ pub const SqliteIndex = struct {
                 st.text(1, word) catch |e| return searchError(e);
                 st.text(2, upper) catch |e| return searchError(e);
                 st.int(3, limit) catch |e| return searchError(e);
+                // A short prefix of common words is a scan of much of the vocabulary: give up with nothing.
+                var guard: Deadline = undefined;
+                if (self.timeout) |t| {
+                    guard = .{ .io = t.io, .deadline_ns = Io.Timestamp.now(t.io, .awake).nanoseconds + @as(i96, @min(t.ms, prefix_budget_ms)) * std.time.ns_per_ms };
+                    c.sqlite3_progress_handler(self.db, 2000, progressCallback, &guard);
+                } else guard = .{ .io = undefined, .deadline_ns = 0 };
+                defer if (self.timeout != null) c.sqlite3_progress_handler(self.db, 0, null, null);
                 var out: std.ArrayList([]const u8) = .empty;
-                while (st.step() catch |e| return searchError(e)) {
+                while (st.step() catch |e| if (guard.fired) return &.{} else return searchError(e)) {
                     const t = st.colText(0) orelse continue;
                     try out.append(arena, try arena.dupe(u8, t));
                 }

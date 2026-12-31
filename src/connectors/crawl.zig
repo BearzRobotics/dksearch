@@ -711,7 +711,15 @@ pub const CrawlConnector = struct {
                     ctx.cut.store(true, .monotonic);
                     return;
                 }
-                task = ctx.deferred.pop();
+                // The oldest whose site can be asked now, so that a worker does not sleep through another's delay; with
+                // none, the oldest of all. In order, since the pages near the top of a site were queued first.
+                var pick: usize = 0;
+                for (ctx.deferred.items[0..@min(ctx.deferred.items.len, 256)], 0..) |d, i| {
+                    if (r.hostBusy(d.url)) continue;
+                    pick = i;
+                    break;
+                }
+                task = ctx.deferred.orderedRemove(pick);
             }
             const result = r.fetchOne(task.?, &ctx.outs[w]) catch {
                 sh.out_of_memory.store(true, .monotonic);
@@ -1148,6 +1156,8 @@ const Host = struct {
     lock: Io.Mutex = .init,
     /// True while a worker holds `lock` for a request, so others can look for other work instead of waiting.
     busy: std.atomic.Value(bool) = .init(false),
+    /// Monotonic milliseconds before which this origin is not asked again (its delay); 0: at once.
+    ready_ms: std.atomic.Value(i64) = .init(0),
     /// Whether the name resolves to a private, loopback or link-local address; asked once, under `lock`.
     resolves_private: ?bool = null,
     /// Politeness learned from the site's own answers (docs/decisions/0057): extra spacing on top of `delay_ms`, doubled
@@ -1410,10 +1420,19 @@ const Run = struct {
 
     /// Sleeps until `host` may be contacted again, in short steps so a
     /// cancellation is noticed. Returns false if cancelled.
+    fn nowMs(io: Io) i64 {
+        return @intCast(@divTrunc(Io.Timestamp.now(io, .awake).nanoseconds, std.time.ns_per_ms));
+    }
+
+    /// The time left between two requests to `host`.
+    fn gapNs(self: *Run, host: *const Host) i64 {
+        const delay_s: u64 = if (host.rules.crawl_delay_s) |s| @min(s, max_crawl_delay_s) else 0;
+        return (@as(i64, @max(self.conn.delay_ms, @as(u32, @intCast(delay_s * 1000)))) + host.extra_delay_ms) * std.time.ns_per_ms;
+    }
+
     fn waitTurn(self: *Run, host: *Host) bool {
         const io = self.conn.io;
-        const delay_s: u64 = if (host.rules.crawl_delay_s) |s| @min(s, max_crawl_delay_s) else 0;
-        const gap_ns: i96 = (@as(i96, @max(self.conn.delay_ms, @as(u32, @intCast(delay_s * 1000)))) + host.extra_delay_ms) * std.time.ns_per_ms;
+        const gap_ns: i96 = self.gapNs(host);
         const last = host.last orelse (if (host.not_before_ns == 0) return !self.control.isCancelled() else null);
         while (true) {
             if (self.control.isCancelled()) return false;
@@ -1431,7 +1450,7 @@ const Run = struct {
         return .fromSeconds(self.conn.timeout_s);
     }
 
-    /// True if the origin of `url` is known and a worker is asking it right now.
+    /// True if the origin of `url` is known and a worker is asking it right now, or its delay has not passed.
     fn hostBusy(self: *Run, url: []const u8) bool {
         const u = parseUrl(url) orelse return false;
         var buf: [300]u8 = undefined;
@@ -1445,7 +1464,7 @@ const Run = struct {
         self.sh.mutex.lockUncancelable(io);
         defer self.sh.mutex.unlock(io);
         const h = self.sh.hosts.get(origin) orelse return false;
-        return h.busy.load(.monotonic);
+        return h.busy.load(.monotonic) or h.ready_ms.load(.monotonic) > nowMs(io);
     }
 
     /// The (cached) robots rules for the origin of `u`.
@@ -1608,6 +1627,7 @@ const Run = struct {
                 .if_modified_since = if (hops == 0) (if (cond) |c| c.last_modified else null) else null,
             }, self.timeout());
             host.last = Io.Timestamp.now(self.conn.io, .awake);
+            host.ready_ms.store(nowMs(self.conn.io) + @divTrunc(self.gapNs(host), std.time.ns_per_ms), .monotonic);
             const got = resp catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Canceled => return .stopped,
@@ -3702,6 +3722,33 @@ test "max_pages_per_host: a site gets that many requests in a run and the rest o
     _ = try conn.connector().run(got.sink(), &ctl, null);
     try testing.expectEqual(@as(usize, 2), got.ids.items.len);
     try testing.expectEqual(@as(usize, 0), srv.count("/q3") + srv.count("/q4"));
+}
+
+test "a site waiting out its delay does not hold up another site's page" {
+    var slow: TestServer = undefined;
+    try slow.start(&.{ .{ .path = "/robots.txt", .status = 404 }, .{ .path = "/a1", .body = "<p>a1</p>" }, .{ .path = "/a2", .body = "<p>a2</p>" }, .{ .path = "/a3", .body = "<p>a3</p>" } });
+    defer slow.stop();
+    var other: TestServer = undefined;
+    try other.start(&.{ .{ .path = "/robots.txt", .status = 404 }, .{ .path = "/b1", .body = "<p>b1</p>" } });
+    defer other.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var seeds: std.ArrayList(u8) = .empty;
+    defer seeds.deinit(testing.allocator);
+    var b: [4][96]u8 = undefined;
+    for ([_][]const u8{ "/a1", "/a2", "/a3" }, 0..) |path, i| try seeds.print(testing.allocator, "{s}\n", .{slow.url(&b[i], path)});
+    try seeds.print(testing.allocator, "{s}\n", .{other.url(&b[3], "/b1")});
+    var conn = try testConnector(&tmp, seeds.items, "t/1");
+    defer conn.deinit();
+    conn.max_depth = 0;
+    conn.delay_ms = 300;
+    var got: Collect = .{};
+    defer got.deinit();
+    var ctl: api.Control = .{};
+    _ = try conn.connector().run(got.sink(), &ctl, null);
+    try testing.expectEqual(@as(usize, 4), got.ids.items.len);
+    // The other site's page did not wait behind the two delays of the first.
+    try testing.expect(std.mem.endsWith(u8, got.ids.items[1], "/b1"));
 }
 
 test "pages a full site refuses do not use up max_pages, and running out before every seed is not finished" {
