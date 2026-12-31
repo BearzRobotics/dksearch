@@ -79,7 +79,7 @@ const JobSink = struct {
     arena: Allocator,
 
     fn sink(self: *JobSink) connector_mod.Sink {
-        return .{ .ptr = self, .vtable = &.{ .submit = submit, .checkpoint = checkpoint, .remove = remove } };
+        return .{ .ptr = self, .vtable = &.{ .submit = submit, .checkpoint = checkpoint, .remove = remove, .unchanged = unchanged, .kept = kept, .remember = remember } };
     }
 
     fn submit(ptr: *anyopaque, d: doc.Document) connector_mod.Sink.Error!void {
@@ -93,6 +93,24 @@ const JobSink = struct {
         self.submitted += 1;
         self.pending += 1;
         if (self.pending >= max_batch) try self.flush(null);
+    }
+
+    fn unchanged(ptr: *anyopaque, source: []const u8, path: []const u8, stamp: u64) ?u32 {
+        const self: *JobSink = @ptrCast(@alignCast(ptr));
+        if (self.control.reread) return null;
+        // What cannot be looked up is read again.
+        return self.state.stamped(source, path, stamp) catch null;
+    }
+
+    fn kept(ptr: *anyopaque, n: u32) void {
+        const self: *JobSink = @ptrCast(@alignCast(ptr));
+        self.submitted += n;
+        self.pipe.stats.unchanged += n;
+    }
+
+    fn remember(ptr: *anyopaque, source: []const u8, path: []const u8, stamp: u64, ids: []const @import("document.zig").Id) connector_mod.Sink.Error!void {
+        const self: *JobSink = @ptrCast(@alignCast(ptr));
+        self.state.putStamp(source, path, stamp, ids) catch return error.Stopped;
     }
 
     /// Commits the open batch, then records progress (and `position`, if given).

@@ -388,6 +388,7 @@ fn run(init: std.process.Init) u8 {
         var source: ?[]const u8 = null;
         var all = false;
         var prune = false;
+        var reread = false;
         while (args.next()) |a| {
             if (eq(a, "--config")) {
                 config_path = args.next() orelse return usageError(io, "--config needs a FILE");
@@ -397,6 +398,8 @@ fn run(init: std.process.Init) u8 {
                 all = true;
             } else if (eq(a, "--prune")) {
                 prune = true;
+            } else if (eq(a, "--reread")) {
+                reread = true;
             } else if (std.mem.startsWith(u8, a, "-")) {
                 err(io, "unknown option for import: {s}", .{a});
                 return exit_usage;
@@ -408,7 +411,7 @@ fn run(init: std.process.Init) u8 {
         }
         if (config_path == null) return usageError(io, "import needs --config FILE (sources are defined there)");
         if (all == (source != null)) return usageError(io, "import needs exactly one of SOURCE or --all");
-        return importCmd(io, gpa, config_path.?, source, all, prune);
+        return importCmd(io, gpa, config_path.?, source, all, prune, reread);
     }
 
     if (eq(first, "init")) {
@@ -2862,7 +2865,7 @@ fn testSourceCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, name: 
     return if (r.verdict == .ok) exit_ok else exit_io;
 }
 
-fn importCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, one: ?[]const u8, all: bool, prune: bool) u8 {
+fn importCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, one: ?[]const u8, all: bool, prune: bool, reread: bool) u8 {
     var diag: dk.config.Diagnostic = .{};
     var cfg = loadAndValidate(gpa, io, config_path, &diag) catch |e| return configFailure(io, e, &diag);
     defer cfg.deinit();
@@ -2922,6 +2925,7 @@ fn importCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, one: ?[]co
     };
 
     var worst: u8 = exit_ok;
+    import_control.reread = reread;
     for (selected.items) |source| {
         if (import_control.isCancelled()) break;
         var inst = dk.connectors.create(gpa, io, source) catch {

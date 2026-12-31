@@ -37,7 +37,27 @@ pub const Sink = struct {
         checkpoint: ?*const fn (ptr: *anyopaque, position: []const u8) Error!void = null,
         /// Optional. Removes a document the source says is withdrawn. One that is not held is not an error.
         remove: ?*const fn (ptr: *anyopaque, connector: []const u8, source_id: []const u8) Error!void = null,
+        /// Optional. How many documents the item at `path` made last time, when it was `stamp` then and every one of
+        /// them is still held: the connector need not read it again. Null: read it.
+        unchanged: ?*const fn (ptr: *anyopaque, connector: []const u8, path: []const u8, stamp: u64) ?u32 = null,
+        /// Optional. Counts `documents` left as they were because their item was not read.
+        kept: ?*const fn (ptr: *anyopaque, documents: u32) void = null,
+        /// Optional. Records that the item at `path`, as `stamp`, made exactly the documents `ids`.
+        remember: ?*const fn (ptr: *anyopaque, connector: []const u8, path: []const u8, stamp: u64, ids: []const @import("document.zig").Id) Error!void = null,
     };
+
+    pub fn unchanged(self: Sink, connector: []const u8, path: []const u8, stamp: u64) ?u32 {
+        const f = self.vtable.unchanged orelse return null;
+        return f(self.ptr, connector, path, stamp);
+    }
+
+    pub fn kept(self: Sink, documents: u32) void {
+        if (self.vtable.kept) |f| f(self.ptr, documents);
+    }
+
+    pub fn remember(self: Sink, connector: []const u8, path: []const u8, stamp: u64, ids: []const @import("document.zig").Id) Error!void {
+        if (self.vtable.remember) |f| return f(self.ptr, connector, path, stamp, ids);
+    }
 
     pub fn remove(self: Sink, connector: []const u8, source_id: []const u8) Error!void {
         if (self.vtable.remove) |f| return f(self.ptr, connector, source_id);
@@ -118,6 +138,8 @@ pub fn parseReasons(text: []const u8) ReasonCounts {
 /// Cooperative control and progress, shared between the runner and a connector.
 pub const Control = struct {
     cancelled: std.atomic.Value(bool) = .init(false),
+    /// Read every item again, whatever was remembered about it (`import --reread`).
+    reread: bool = false,
     /// The server is shutting down: the run was stopped by that, not by the person (see `Manager.deinit`). The job is then
     /// recorded as interrupted, which the scheduler resumes at once, and not as cancelled, which it leaves alone.
     stopping: std.atomic.Value(bool) = .init(false),

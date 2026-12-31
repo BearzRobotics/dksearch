@@ -53,6 +53,16 @@ const migrations = [_][:0]const u8{
     \\  what   TEXT NOT NULL
     \\);
     \\CREATE INDEX job_skips_job ON job_skips(job);
+    ,
+    // 4: what each file was when its documents were stored, so that an unchanged one is not read again. `ids` is the
+    // documents' ids, end to end.
+    \\CREATE TABLE file_stamps(
+    \\  connector TEXT NOT NULL,
+    \\  path      TEXT NOT NULL,
+    \\  stamp     INTEGER NOT NULL,
+    \\  ids       BLOB NOT NULL,
+    \\  PRIMARY KEY (connector, path)
+    \\) WITHOUT ROWID;
 };
 
 pub const OpenError = sqlite.MigrateError;
@@ -269,9 +279,47 @@ pub const SqliteStateStore = struct {
     /// Forgets the job history of `source`, so the next import of a source
     /// with that name starts from the beginning.
     pub fn forgetSource(self: *SqliteStateStore, source: []const u8) sqlite.Error!void {
+        {
+            const stamps = try Stmt.prepare(self.db, "DELETE FROM file_stamps WHERE connector = ?1");
+            defer stamps.deinit();
+            try stamps.text(1, source);
+            _ = try stamps.step();
+        }
         const st = try Stmt.prepare(self.db, "DELETE FROM jobs WHERE source = ?1");
         defer st.deinit();
         try st.text(1, source);
+        _ = try st.step();
+    }
+
+    /// How many documents `path` made when it was `stamp`, if every one of them is still held.
+    pub fn stamped(self: *SqliteStateStore, connector: []const u8, path: []const u8, stamp: u64) sqlite.Error!?u32 {
+        const st = try Stmt.prepare(self.db, "SELECT ids FROM file_stamps WHERE connector = ?1 AND path = ?2 AND stamp = ?3");
+        defer st.deinit();
+        try st.text(1, connector);
+        try st.text(2, path);
+        try st.int(3, @bitCast(stamp));
+        if (!try st.step()) return null;
+        const ids = st.colBlob(0) orelse return null;
+        if (ids.len == 0 or ids.len % @sizeOf(doc.Id) != 0) return null;
+        const held = try Stmt.prepare(self.db, "SELECT 1 FROM documents WHERE id = ?1");
+        defer held.deinit();
+        var at: usize = 0;
+        while (at < ids.len) : (at += @sizeOf(doc.Id)) {
+            _ = c.sqlite3_reset(held.s);
+            try held.blob(1, ids[at..][0..@sizeOf(doc.Id)]);
+            if (!try held.step()) return null;
+        }
+        return @intCast(ids.len / @sizeOf(doc.Id));
+    }
+
+    /// Part of the open batch, so that it lasts only if the documents do.
+    pub fn putStamp(self: *SqliteStateStore, connector: []const u8, path: []const u8, stamp: u64, ids: []const doc.Id) sqlite.Error!void {
+        const st = try Stmt.prepare(self.db, "INSERT OR REPLACE INTO file_stamps(connector, path, stamp, ids) VALUES(?1, ?2, ?3, ?4)");
+        defer st.deinit();
+        try st.text(1, connector);
+        try st.text(2, path);
+        try st.int(3, @bitCast(stamp));
+        try st.blob(4, std.mem.sliceAsBytes(ids));
         _ = try st.step();
     }
 

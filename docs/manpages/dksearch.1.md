@@ -8,7 +8,7 @@ dksearch - self-hosted search engine: import documents, serve a search index ove
 
     dksearch serve [--config FILE]
 
-    dksearch import --config FILE (SOURCE | --all) [--prune]
+    dksearch import --config FILE (SOURCE | --all) [--prune] [--reread]
 
     dksearch remove --config FILE (SOURCE | --blocked) [--yes]
 
@@ -146,13 +146,15 @@ import
 
 Run one source, or every enabled source, and add its documents to the index. Progress is recorded durably, so a run that is interrupted or fails resumes from its last saved position the next time the same source is imported. A source that completed starts over, and documents that have not changed are recognised and skipped.
 
-Usage: dksearch import --config FILE (SOURCE | --all) [--prune]
+Usage: dksearch import --config FILE (SOURCE | --all) [--prune] [--reread]
 
 Arguments: SOURCE, the `name` of a `[[source]]` in FILE. A source with `enabled = false` is not run, and naming one is an error. **--all** runs every enabled source in file order. Exactly one of SOURCE or **--all** is required. **--config** is required, since sources are defined there.
 
 Options: **--prune** also removes the source's documents whose items are no longer in the source, after a run that completed. The `files` connector treats a file that no longer exists (or is no longer a regular file) as gone; the `gutenberg` connector treats a book with no remaining local file as gone.
 
 If the source itself cannot be read (the directory is missing or unmounted), nothing is removed; an empty `files` root counts as unreadable, since that is what an unmounted drive looks like. A folder inside the source that cannot be opened is reported and skipped. Without **--prune**, re-importing never deletes anything.
+
+**Unchanged files are not read again.** The `files` connector records each file's size and time when its documents are stored (with the source's settings and, for Markdown with `pdf_dir`, the original PDF's). The next import leaves such a file alone if every one of those documents is still held; they count as unchanged. Sources with `media` or `transcribe` are always read. **--reread** reads everything, for a file rewritten with the same size and time.
 
 Examples: dksearch import --config dksearch.toml my-notes
 

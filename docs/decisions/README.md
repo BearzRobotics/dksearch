@@ -167,3 +167,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0148 | A PDF reader for projects |
 | 0149 | A switch for the chat, and dinit service files |
 | 0150 | Removing deleted files after a server import, and indexes for sort orders |
+| 0151 | Files that have not changed are not read again |

@@ -47,6 +47,8 @@ pub const hard_max_file_bytes: u32 = 64 * 1024 * 1024;
 /// taken out before `max_file_bytes` is applied to the text.
 pub const max_markdown_read_bytes: u32 = 512 * 1024 * 1024;
 const checkpoint_every = 100;
+/// Part of every file's stamp: raise it when what is made of an unchanged file changes, so that it is read again.
+const reading_version: u32 = 1;
 pub const default_markdown_image_min_px = 200;
 const max_pictures_per_book = 5000;
 /// Between a book's id and a picture's number. No real file has this path: a file has nothing below it.
@@ -276,6 +278,8 @@ pub const FilesConnector = struct {
     sidecars: SidecarMap = .empty,
     /// Draws SVG pictures for their fingerprints.
     artist: drawing.Artist,
+    /// The source's settings, as part of every file's stamp.
+    settings: u64 = 0,
     /// Backs the checkpoint handed back in an `Outcome`.
     checkpoint_buf: std.ArrayList(u8) = .empty,
 
@@ -296,7 +300,21 @@ pub const FilesConnector = struct {
         const pdf_dir = try gpa.dupe(u8, source.optionString("pdf_dir") orelse "");
         errdefer gpa.free(pdf_dir);
         const extensions = try gpa.dupe(u8, source.optionString("extensions") orelse "");
+        var settings = std.hash.Wyhash.init(reading_version);
+        for (source.options) |o| {
+            settings.update(o.key);
+            switch (o.value) {
+                .string => |v| settings.update(v),
+                .integer => |v| settings.update(std.mem.asBytes(&v)),
+                .boolean => |v| settings.update(&.{@intFromBool(v)}),
+            }
+            settings.update("\x00");
+        }
+        settings.update(source.material orelse "");
+        settings.update(source.material_by_folder);
+        settings.update(&.{ @intFromBool(source.retain_text), if (source.rights) |r| @intFromEnum(r) else 255 });
         return .{
+            .settings = settings.final(),
             .split = split_folders,
             .catalog_path = catalog_path,
             .file_names = source.optionBool("file_names") orelse false,
@@ -535,39 +553,54 @@ pub const FilesConnector = struct {
 
             if (control.isCancelled()) return self.stopped(done);
 
-            // PDFs are extracted by several programs at once, a few files ahead of this one.
-            if (self.pdf_text and self.pdf_workers > 1 and hasExtension(rel, ".pdf") and !self.pdf_cache.contains(rel)) {
-                self.prefetchPdfs(arena, io, base_abs, paths, path_index, resume_from);
-            }
-            self.markdown_raw = null;
-            switch (self.readOne(file_arena, io, dir, base_abs, rel)) {
-                .skip => {},
-                .no_text => control.rejectAt(.no_text, rel),
-                .refused => control.rejectAt(.unreadable, rel),
-                .works => |list| for (list) |w| {
-                    const d = self.labelled(file_arena, rel, self.described(file_arena, io, rel, w) catch return error.OutOfMemory) catch return error.OutOfMemory;
-                    sink.submit(d) catch |e| switch (e) {
-                        error.Rejected => {},
-                        error.Stopped => return self.stopped(done),
-                        error.OutOfMemory => return error.OutOfMemory,
-                    };
-                    _ = control.submitted.fetchAdd(1, .monotonic);
-                },
-                .document => |plain_document| {
-                    const d = self.labelled(file_arena, rel, self.described(file_arena, io, rel, plain_document) catch return error.OutOfMemory) catch return error.OutOfMemory;
-                    sink.submit(d) catch |e| switch (e) {
-                        error.Rejected => {}, // the pipeline counts and reports it
-                        error.Stopped => return self.stopped(done),
-                        error.OutOfMemory => return error.OutOfMemory,
-                    };
-                    _ = control.submitted.fetchAdd(1, .monotonic);
-                    if (self.markdown_raw) |raw| self.submitPictures(sink, control, raw, d) catch |e| switch (e) {
-                        error.Rejected => {},
-                        error.Stopped => return self.stopped(done),
-                        error.OutOfMemory => return error.OutOfMemory,
-                    };
-                },
-                .out_of_memory => return error.OutOfMemory,
+            // A file that is as it was, and whose documents are all still held, is not read again.
+            const stamp = self.stampOf(file_arena, io, dir, rel) catch return error.OutOfMemory;
+            const held: ?u32 = if (stamp) |at| sink.unchanged(self.name, rel, at) else null;
+            if (held) |n| {
+                sink.kept(n);
+                _ = control.submitted.fetchAdd(n, .monotonic);
+            } else {
+                var made: Recorder = .{ .inner = sink, .arena = file_arena };
+                const into = made.sink();
+                // PDFs are extracted by several programs at once, a few files ahead of this one.
+                if (self.pdf_text and self.pdf_workers > 1 and hasExtension(rel, ".pdf") and !self.pdf_cache.contains(rel)) {
+                    self.prefetchPdfs(arena, io, dir, sink, base_abs, paths, path_index, resume_from);
+                }
+                self.markdown_raw = null;
+                switch (self.readOne(file_arena, io, dir, base_abs, rel)) {
+                    .skip => {},
+                    .no_text => control.rejectAt(.no_text, rel),
+                    .refused => control.rejectAt(.unreadable, rel),
+                    .works => |list| for (list) |w| {
+                        const d = self.labelled(file_arena, rel, self.described(file_arena, io, rel, w) catch return error.OutOfMemory) catch return error.OutOfMemory;
+                        into.submit(d) catch |e| switch (e) {
+                            error.Rejected => {},
+                            error.Stopped => return self.stopped(done),
+                            error.OutOfMemory => return error.OutOfMemory,
+                        };
+                        _ = control.submitted.fetchAdd(1, .monotonic);
+                    },
+                    .document => |plain_document| {
+                        const d = self.labelled(file_arena, rel, self.described(file_arena, io, rel, plain_document) catch return error.OutOfMemory) catch return error.OutOfMemory;
+                        into.submit(d) catch |e| switch (e) {
+                            error.Rejected => {}, // the pipeline counts and reports it
+                            error.Stopped => return self.stopped(done),
+                            error.OutOfMemory => return error.OutOfMemory,
+                        };
+                        _ = control.submitted.fetchAdd(1, .monotonic);
+                        if (self.markdown_raw) |raw| self.submitPictures(into, control, raw, d) catch |e| switch (e) {
+                            error.Rejected => {},
+                            error.Stopped => return self.stopped(done),
+                            error.OutOfMemory => return error.OutOfMemory,
+                        };
+                    },
+                    .out_of_memory => return error.OutOfMemory,
+                }
+                if (stamp) |at| if (made.whole and made.ids.items.len > 0) sink.remember(self.name, rel, at, made.ids.items) catch |e| switch (e) {
+                    error.Rejected => {},
+                    error.Stopped => return self.stopped(done),
+                    error.OutOfMemory => return error.OutOfMemory,
+                };
             }
             done = rel;
             since_checkpoint += 1;
@@ -581,6 +614,54 @@ pub const FilesConnector = struct {
         }
         return .{};
     }
+
+    /// What the file is now: its size and time, those of what else goes into its documents, and the source's
+    /// settings. Null for one that is always read (media, whose subtitles and transcripts come and go).
+    fn stampOf(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, rel: []const u8) Allocator.Error!?u64 {
+        if (self.media or self.speech != null) return null;
+        const st = dir.statFile(io, rel, .{ .follow_symlinks = false }) catch return null;
+        if (st.kind != .file) return null;
+        var h = std.hash.Wyhash.init(self.settings);
+        hashStat(&h, st);
+        h.update(self.catalog_text);
+        if (self.pdf_dir.len > 0 and hasExtension(rel, ".md")) for ([_][]const u8{ ".pdf", ".PDF" }) |ext| {
+            const path = try std.fmt.allocPrint(arena, "{s}/{s}{s}", .{ self.pdf_dir, rel[0 .. rel.len - ".md".len], ext });
+            const original = Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+            h.update(ext);
+            hashStat(&h, original);
+            break;
+        };
+        return h.final();
+    }
+
+    fn hashStat(h: *std.hash.Wyhash, st: Io.File.Stat) void {
+        const size: u64 = st.size;
+        const mtime: i64 = @truncate(st.mtime.nanoseconds);
+        h.update(std.mem.asBytes(&size));
+        h.update(std.mem.asBytes(&mtime));
+    }
+
+    /// Notes the ids of what one file made, on the way to the real sink.
+    const Recorder = struct {
+        inner: api.Sink,
+        arena: Allocator,
+        ids: std.ArrayList(doc.Id) = .empty,
+        /// Every document offered was accepted.
+        whole: bool = true,
+
+        fn sink(self: *Recorder) api.Sink {
+            return .{ .ptr = self, .vtable = &.{ .submit = submit } };
+        }
+
+        fn submit(ptr: *anyopaque, d: doc.Document) api.Sink.Error!void {
+            const self: *Recorder = @ptrCast(@alignCast(ptr));
+            self.inner.submit(d) catch |e| {
+                self.whole = false;
+                return e;
+            };
+            try self.ids.append(self.arena, d.id());
+        }
+    };
 
     fn stopped(self: *FilesConnector, done: ?[]const u8) api.Outcome {
         const d = done orelse return .{ .interrupted = true };
@@ -621,7 +702,7 @@ pub const FilesConnector = struct {
 
     /// Starts `pdftotext` on this PDF and the next few, all at once, and keeps what they print
     /// until each file's turn comes. Memory held is bounded by `pdf_workers` times the text limit.
-    fn prefetchPdfs(self: *FilesConnector, arena: Allocator, io: Io, base_abs: []const u8, paths: []const []const u8, from: usize, resume_from: ?[]const u8) void {
+    fn prefetchPdfs(self: *FilesConnector, arena: Allocator, io: Io, dir: Io.Dir, sink: api.Sink, base_abs: []const u8, paths: []const []const u8, from: usize, resume_from: ?[]const u8) void {
         const workers: usize = self.pdf_workers;
         var jobs: [max_pdf_workers]PdfJob = undefined;
         var rels: [max_pdf_workers][]const u8 = undefined;
@@ -632,6 +713,8 @@ pub const FilesConnector = struct {
             const rel = paths[i];
             if (!hasExtension(rel, ".pdf") or self.pdf_cache.contains(rel)) continue;
             if (resume_from) |r| if (!std.mem.lessThan(u8, r, rel)) continue;
+            const stamp = self.stampOf(arena, io, dir, rel) catch return;
+            if (stamp) |at| if (sink.unchanged(self.name, rel, at) != null) continue;
             const abs = std.fmt.allocPrint(arena, "{s}/{s}", .{ base_abs, rel }) catch return;
             jobs[n] = .{ .io = io, .abs_path = abs, .max_out = self.max_file_bytes, .timeout_s = self.pdf_timeout_s };
             rels[n] = rel;
@@ -1983,6 +2066,46 @@ test "prune never removes anything when the source cannot be read" {
     const r = try runner.pruneSource(e.arena.allocator(), &e.pipe, fc.connector(), "notes", &ctl2);
     try testing.expectEqual(@as(u64, 0), r.removed);
     try testing.expectEqual(@as(u64, 1), try e.idx.count());
+}
+
+test "an unchanged file is not read again, unless it changed or its documents are gone" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "the keeper trims the lamp" });
+    var pb: [200]u8 = undefined;
+    const source = try treeSource(&tmp, &pb, &.{});
+    defer testing.allocator.free(source.options);
+    var fc = try FilesConnector.init(testing.allocator, testing.io, source);
+    defer fc.deinit();
+    var e: E2e = undefined;
+    try e.init();
+    defer e.deinit();
+    // The records that are kept are the ones asked.
+    e.pipe = .init(e.content.store(), e.state.documents(), e.idx.indexer(), .{ .now = E2e.now });
+    const Read = struct {
+        fn once(env: *E2e, conn: *FilesConnector, reread: bool) !runner.Result {
+            env.pipe.stats = .{};
+            var ctl: api.Control = .{ .reread = reread };
+            return runner.runImport(env.arena.allocator(), &env.state, &env.pipe, conn.connector(), "notes", &ctl, E2e.now);
+        }
+    };
+    _ = try Read.once(&e, &fc, false);
+    try testing.expectEqual(@as(u64, 1), e.pipe.stats.added);
+
+    // Skipped, and still counted.
+    const again = try Read.once(&e, &fc, false);
+    try testing.expectEqual(@as(u64, 1), again.submitted);
+    try testing.expectEqual(@as(u64, 1), e.pipe.stats.unchanged);
+
+    // Its document is gone: read again and stored.
+    try e.pipe.remove(doc.idFromSource("notes", "a.txt"));
+    _ = try Read.once(&e, &fc, false);
+    try testing.expectEqual(@as(u64, 1), e.pipe.stats.added);
+
+    // Changed: read again.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a.txt", .data = "the keeper trims the second lamp" });
+    _ = try Read.once(&e, &fc, false);
+    try testing.expectEqual(@as(u64, 1), e.pipe.stats.updated);
 }
 
 test "removeSource deletes one source everywhere and forgets its history" {
