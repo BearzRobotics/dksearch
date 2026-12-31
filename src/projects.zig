@@ -234,6 +234,18 @@ pub fn fits(kind: FileKind, data: []const u8) bool {
     };
 }
 
+/// What a person wrote in a project, in Markdown. Notes go inside one another.
+pub const Note = struct {
+    id: u32,
+    title: []const u8,
+    text: []const u8 = "",
+    /// The note this one is under; 0 for none.
+    parent: u32 = 0,
+    updated: i64 = 0,
+};
+pub const max_notes = 500;
+pub const max_note_bytes = 32 * 1024;
+
 pub const Project = struct {
     title: []const u8,
     updated: i64 = 0,
@@ -243,6 +255,12 @@ pub const Project = struct {
     sources: []const Source = &.{},
     files: []const File = &.{},
     relations: []const Relation = &.{},
+    notes: []const Note = &.{},
+
+    pub fn note(self: Project, id: u32) ?Note {
+        for (self.notes) |n| if (n.id == id) return n;
+        return null;
+    }
 
     pub fn source(self: Project, id: u32) ?Source {
         for (self.sources) |s| if (s.id == id) return s;
@@ -274,6 +292,11 @@ pub const Change = union(enum) {
     add_mark: struct { file: u32, mark: Mark },
     remove_mark: struct { file: u32, at: usize },
     add_relation: Relation,
+    add_note: Note,
+    /// Replaces the title, words and place of the note with that number.
+    edit_note: Note,
+    /// The notes under it move up to where it was.
+    remove_note: u32,
     /// A chart from elsewhere: its boxes as sources of a new group, placed as they stood, and its arrows.
     import: struct { name: []const u8, boxes: []const Source, arrows: []const Relation },
     remove_relation: struct { from: u32, to: u32 },
@@ -285,6 +308,20 @@ pub const Change = union(enum) {
 pub const AddError = Error || error{ Unsupported, TooLarge };
 
 pub const Error = error{ Io, OutOfMemory, NotFound, Empty, TooMany };
+
+/// Line ends made plain, and a title taken from the first line when none was given. Words that do not fit are
+/// refused, never cut.
+fn tidyNote(arena: Allocator, n: Note) Error!Note {
+    const text = std.mem.trim(u8, try std.mem.replaceOwned(u8, arena, n.text, "\r\n", "\n"), "\n");
+    if (text.len > max_note_bytes) return error.TooMany;
+    var title = cut(n.title, max_name_bytes);
+    if (title.len == 0) title = cut(std.mem.trimStart(u8, text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len], "# "), max_name_bytes);
+    if (title.len == 0) return error.Empty;
+    var out = n;
+    out.title = title;
+    out.text = text;
+    return out;
+}
 
 /// `text` trimmed and cut to `max` bytes, on a character boundary.
 fn cut(text: []const u8, max: usize) []const u8 {
@@ -319,7 +356,44 @@ pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
     try groups.appendSlice(arena, p.groups);
     var sources: std.ArrayList(Source) = .empty;
     try sources.appendSlice(arena, p.sources);
+    var notes: std.ArrayList(Note) = .empty;
+    try notes.appendSlice(arena, p.notes);
     switch (change) {
+        .add_note => |n| {
+            if (notes.items.len >= max_notes) return error.TooMany;
+            if (n.parent != 0 and p.note(n.parent) == null) return error.NotFound;
+            var new = try tidyNote(arena, n);
+            p.last += 1;
+            new.id = p.last;
+            try notes.append(arena, new);
+        },
+        .edit_note => |n| {
+            // Not under itself, or under one of its own.
+            var up = n.parent;
+            var steps: usize = 0;
+            while (up != 0) : (steps += 1) {
+                if (up == n.id or steps > max_notes) return error.NotFound;
+                up = (p.note(up) orelse return error.NotFound).parent;
+            }
+            for (notes.items) |*have| {
+                if (have.id == n.id) {
+                    have.* = try tidyNote(arena, n);
+                    break;
+                }
+            } else return error.NotFound;
+        },
+        .remove_note => |id| {
+            const gone = p.note(id) orelse return error.NotFound;
+            var i: usize = 0;
+            while (i < notes.items.len) {
+                if (notes.items[i].id == id) {
+                    _ = notes.orderedRemove(i);
+                    continue;
+                }
+                if (notes.items[i].parent == id) notes.items[i].parent = gone.parent;
+                i += 1;
+            }
+        },
         .rename => |t| {
             p.title = cut(t, max_name_bytes);
             if (p.title.len == 0) return error.Empty;
@@ -442,6 +516,7 @@ pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
     }
     p.groups = groups.items;
     p.sources = sources.items;
+    p.notes = notes.items;
     return p;
 }
 
@@ -703,6 +778,8 @@ fn write(w: *std.Io.Writer, p: Project) std.Io.Writer.Error!void {
     try w.print("# {s}\n", .{p.title});
     try writeSources(w, p, 0);
     try writeGroups(w, p, 0, 2);
+    if (p.notes.len > 0) try w.writeAll("\n## Notes\n");
+    try writeNotes(w, p, 0, 3);
     if (p.files.len > 0) try w.writeAll("\n## Files\n\n");
     for (p.files) |f| {
         try w.print("- {s}\n", .{f.name});
@@ -712,6 +789,18 @@ fn write(w: *std.Io.Writer, p: Project) std.Io.Writer.Error!void {
             if (m.note.len > 0) try w.print(": {s}", .{m.note});
             try w.writeByte('\n');
         }
+    }
+}
+
+fn writeNotes(w: *std.Io.Writer, p: Project, parent: u32, level: usize) std.Io.Writer.Error!void {
+    if (level > max_notes) return;
+    for (p.notes) |n| {
+        if (n.parent != parent) continue;
+        try w.writeByte('\n');
+        for (0..@min(level, 6)) |_| try w.writeByte('#');
+        try w.print(" {s}\n", .{n.title});
+        if (n.text.len > 0) try w.print("\n{s}\n", .{n.text});
+        try writeNotes(w, p, n.id, level + 1);
     }
 }
 
@@ -855,4 +944,24 @@ test "marks are kept with a file and counted by its paragraphs" {
     try remark(a, &p, 7, null, 0);
     try std.testing.expectEqual(@as(usize, 0), p.files[0].marks.len);
     try std.testing.expectError(error.NotFound, remark(a, &p, 7, null, 0));
+}
+
+test "notes nest, take their title from the first line, are never cut, and cannot go under themselves" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: Project = .{ .title = "Invented" };
+    p = try apply(a, p, .{ .add_note = .{ .id = 0, .title = "", .text = "# Standing\r\n\r\nWho may sue." } });
+    try std.testing.expectEqualStrings("Standing", p.notes[0].title);
+    try std.testing.expectEqualStrings("# Standing\n\nWho may sue.", p.notes[0].text);
+    p = try apply(a, p, .{ .add_note = .{ .id = 0, .title = "Injury", .parent = 1 } });
+    p = try apply(a, p, .{ .add_note = .{ .id = 0, .title = "Economic", .parent = 2 } });
+    try std.testing.expectError(error.NotFound, apply(a, p, .{ .edit_note = .{ .id = 1, .title = "Standing", .parent = 3 } }));
+    const long = try a.alloc(u8, max_note_bytes + 1);
+    @memset(long, 'x');
+    try std.testing.expectError(error.TooMany, apply(a, p, .{ .add_note = .{ .id = 0, .title = "Long", .text = long } }));
+    const out = try markdown(a, p);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\n#### Injury\n") != null);
+    p = try apply(a, p, .{ .remove_note = 2 });
+    try std.testing.expectEqual(@as(u32, 1), p.note(3).?.parent);
 }

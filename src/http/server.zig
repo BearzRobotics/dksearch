@@ -288,7 +288,7 @@ fn signedBodyBytes(lim: Limits, target: []const u8) u32 {
     // A full profile (40 lines of 300 bytes, percent-encoded), or a mark with its question and the start of an answer.
     if (std.mem.eql(u8, target, "/settings") or std.mem.eql(u8, target, "/feedback")) return 48 * 1024;
     // A source of a project: a passage and a note, percent-encoded.
-    if (std.mem.eql(u8, target, "/projects")) return 96 * 1024;
+    if (std.mem.eql(u8, target, "/projects")) return 192 * 1024;
     // A poster or a chart added to a project.
     if (std.mem.eql(u8, target, "/projects/file")) return dk.projects.max_file_upload + 64 * 1024;
     if (std.mem.eql(u8, target, "/templates")) return dk.templatestore.max_bytes + 64 * 1024;

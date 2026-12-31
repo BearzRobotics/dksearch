@@ -634,3 +634,7 @@ ul.cards.templates { display: grid; grid-template-columns: repeat(auto-fill, min
 ul.cards.templates > li { margin: 0; display: flex; flex-wrap: wrap; gap: 0.4rem 0.8rem; align-items: center; justify-content: space-between; }
 ul.cards.templates > li[hidden] { display: none; }
 ul.cards.templates label { flex-basis: 100%; }
+.note { margin: 0.35rem 0; }
+.note .note, .note > details { margin-left: 1rem; }
+.note > .doctext { margin: 0.4rem 0; }
+.note-source { width: 100%; font: 0.9rem/1.5 ui-monospace, monospace; }

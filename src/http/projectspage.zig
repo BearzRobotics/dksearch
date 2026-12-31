@@ -419,7 +419,64 @@ fn writeGroup(w: *Writer, id: []const u8, p: Project, group: u32, depth: usize) 
 
 pub const Found = struct { name: []const u8, href: []const u8, snippet: []const u8 };
 
-pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8, find: []const u8, found: []const Found) Writer.Error!void {
+/// The notes as formatted HTML (already made safe), in the order of `Project.notes`, and the one to show open.
+pub const Notes = struct { rendered: []const []const u8 = &.{}, open: u32 = 0 };
+
+fn noteForm(w: *Writer, id: []const u8, p: Project, action: []const u8, n: dk.projects.Note, parent_choice: bool) Writer.Error!void {
+    try formStart(w, id, action);
+    if (n.id != 0) try w.print("<input type=\"hidden\" name=\"note\" value=\"{d}\">", .{n.id});
+    try w.print("<input type=\"text\" name=\"title\" maxlength=\"{d}\" aria-label=\"Title\" placeholder=\"Title (or the first line is used)\" value=\"", .{dk.projects.max_name_bytes});
+    try esc(w, n.title);
+    // The first line break of a text box's content is dropped by the browser, so one is given to drop.
+    try w.print("\"><textarea class=\"note-source\" name=\"text\" rows=\"14\" maxlength=\"{d}\" aria-label=\"Note, in Markdown\" placeholder=\"Write in Markdown\">\n", .{dk.projects.max_note_bytes});
+    try esc(w, n.text);
+    try w.writeAll("</textarea>");
+    if (parent_choice) {
+        try w.writeAll("<label>Under <select name=\"parent\"><option value=\"0\">(nothing)</option>");
+        for (p.notes) |other| {
+            if (other.id == n.id) continue;
+            try w.print("<option value=\"{d}\"{s}>", .{ other.id, if (other.id == n.parent) " selected" else "" });
+            try esc(w, other.title);
+            try w.writeAll("</option>");
+        }
+        try w.writeAll("</select></label>");
+    } else try w.print("<input type=\"hidden\" name=\"parent\" value=\"{d}\">", .{n.parent});
+    try w.writeAll("<button type=\"submit\" class=\"btn\">Save note</button></form>");
+}
+
+/// Whether `open` is `n` or a note under it.
+fn holdsNote(p: Project, n: u32, open: u32) bool {
+    var at = open;
+    for (0..p.notes.len + 1) |_| {
+        if (at == n) return true;
+        at = (p.note(at) orelse return false).parent;
+    }
+    return false;
+}
+
+fn writeNotes(w: *Writer, id: []const u8, p: Project, notes: Notes, parent: u32, depth: usize) Writer.Error!void {
+    if (depth > 20) return;
+    for (p.notes, 0..) |n, i| {
+        if (n.parent != parent) continue;
+        try w.print("<details class=\"note\" id=\"note-{d}\"{s}><summary><strong>", .{ n.id, if (holdsNote(p, n.id, notes.open)) " open" else "" });
+        try esc(w, n.title);
+        try w.writeAll("</strong></summary><div class=\"doctext rendered\">");
+        if (i < notes.rendered.len) try w.writeAll(notes.rendered[i]);
+        try w.writeAll("</div><details><summary class=\"muted small\">Raw Markdown</summary><pre class=\"doctext\">\n");
+        try esc(w, n.text);
+        try w.writeAll("</pre></details><details><summary class=\"muted small\">Edit</summary>");
+        try noteForm(w, id, p, "edit-note", n, true);
+        try formStart(w, id, "remove-note");
+        try w.print("<input type=\"hidden\" name=\"note\" value=\"{d}\"><label><input type=\"checkbox\" required> Remove this note (those under it move up)</label><button type=\"submit\" class=\"btn danger small\">Remove</button></form></details>", .{n.id});
+        try w.writeAll("<details><summary class=\"muted small\">Add a note under this one</summary>");
+        try noteForm(w, id, p, "add-note", .{ .id = 0, .title = "", .parent = n.id }, false);
+        try w.writeAll("</details>");
+        try writeNotes(w, id, p, notes, n.id, depth + 1);
+        try w.writeAll("</details>");
+    }
+}
+
+pub fn writeProject(w: *Writer, id: []const u8, p: Project, notes: Notes, dictionaries: bool, notice: ?[]const u8, find: []const u8, found: []const Found) Writer.Error!void {
     try begin(w, p.title);
     try w.writeAll("<p><a href=\"/projects\">&larr; Projects</a></p><h2 class=\"doctitle\">");
     try esc(w, p.title);
@@ -431,7 +488,12 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notice: ?[]const u8,
         try esc(w, n);
         try w.writeAll("</p>");
     }
-    try w.writeAll("<h3>Sources</h3>");
+    if (dictionaries) try w.writeAll("<form action=\"/dictionary\" method=\"get\" target=\"_blank\" role=\"search\"><div class=\"row\"><input type=\"search\" name=\"q\" maxlength=\"200\" aria-label=\"Word to look up\" placeholder=\"Look a word up in your dictionaries\" required> <button type=\"submit\" class=\"btn secondary\">Look up</button></div></form>");
+    try w.writeAll("<h3>Notes</h3>");
+    try writeNotes(w, id, p, notes, 0, 0);
+    try w.writeAll("<details><summary>New note</summary>");
+    try noteForm(w, id, p, "add-note", .{ .id = 0, .title = "" }, true);
+    try w.writeAll("</details><h3>Sources</h3>");
     try formStart(w, id, "add-cite");
     try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"cite\" maxlength=\"200\" aria-label=\"Citation\" placeholder=\"Add a source: MCL 566.108, John 3:16, or any citation\" required> <button type=\"submit\" class=\"btn\">Add</button></div>" ++
         "<details><summary class=\"muted small\">Group and note</summary><label>Group ");

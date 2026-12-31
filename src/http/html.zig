@@ -178,6 +178,7 @@ fn writeCitedBox(w: *Writer, box: CitedBox) Writer.Error!void {
 pub const Form = struct {
     cited: ?CitedBox = null,
     q: []const u8 = "",
+    dictionary_offered: bool = false,
     /// A translation service's address with `{url}` in it: web results get a Translate link.
     translate_url: ?[]const u8 = null,
     /// The owner is signed in and feedback is kept: the results carry good and bad buttons (added by search.js).
@@ -648,6 +649,40 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
 const max_svg = 64 * 1024;
 
 /// A fuller answer: its words as `writeClaims` shows them, and what is between lines of three backticks as a diagram.
+/// The dictionary page: the box, and the entries for what was asked.
+pub fn writeDictionary(w: *Writer, asked: []const u8, note: []const u8, turn: ?dk.answer.Turn) Writer.Error!void {
+    try writeHead(w, "Dictionary");
+    try w.writeAll("<body>");
+    try writeTopBar(w, .all);
+    try w.writeAll("<main class=\"docpage\"><h2 class=\"doctitle\">Dictionary</h2><form action=\"/dictionary\" method=\"get\" role=\"search\"><div class=\"row\"><input type=\"search\" name=\"q\" maxlength=\"200\" aria-label=\"Word to look up\" required autofocus value=\"");
+    try writeEscaped(w, asked);
+    try w.writeAll("\"> <button type=\"submit\" class=\"btn\">Look up</button></div></form>");
+    if (note.len > 0) {
+        try w.writeAll("<p class=\"muted\">");
+        try writeEscaped(w, note);
+        try w.writeAll("</p>");
+    }
+    if (turn) |t| {
+        try writeEntries(w, t, 0);
+        try w.writeAll("<h3>From</h3><ul>");
+        for (t.sources) |s| {
+            try w.print("<li id=\"t0-s{d}\">[{d}] ", .{ s.n, s.n });
+            const linked = dk.projects.safeHref(s.href);
+            if (linked) {
+                try w.writeAll("<a href=\"");
+                try writeEscaped(w, s.href);
+                try w.writeAll("\" rel=\"noopener noreferrer\">");
+            }
+            try writeEscaped(w, s.title);
+            if (linked) try w.writeAll("</a>");
+            try w.writeAll("</li>");
+        }
+        try w.writeAll("</ul>");
+    }
+    try writeFooter(w);
+    try w.writeAll("</main></body></html>\n");
+}
+
 /// Dictionary entries (`Turn.dictionary`): each under the name of its dictionary, as quoted.
 fn writeEntries(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
     // Said first when no entry is headed by the word.
@@ -1088,6 +1123,7 @@ fn writeForm(w: *Writer, f: Form) Writer.Error!void {
     }
     // Chat is not a sort of result: it takes what is typed to the conversation screen.
     if (f.answers_offered) try w.writeAll("<button type=\"submit\" name=\"answer\" value=\"1\" class=\"mode\" title=\"Chat with your documents\"><span class=\"ico\" aria-hidden=\"true\">&#128172;</span><span class=\"lbl\">Chat</span></button>");
+    if (f.dictionary_offered) try w.writeAll("<button type=\"submit\" name=\"dictionary\" value=\"1\" class=\"mode\" title=\"Look a word up in your dictionaries\"><span class=\"ico\" aria-hidden=\"true\">&#128214;</span><span class=\"lbl\">Dictionary</span></button>");
     try w.writeAll("</nav>");
     const open = if (f.language.len > 0 or f.picked.len > 0 or f.sort.len > 0 or f.peers_on) " open" else "";
     try w.writeAll("<div class=\"filterrow\">");
