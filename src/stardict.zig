@@ -155,7 +155,7 @@ fn read(arena: Allocator, io: Io, d: Dictionary, offset: u64, size: u32) ![]cons
     if (flags & 2 != 0) data += 2;
 
     const window = try arena.alloc(u8, flate.max_window_len);
-    const plain = try arena.alloc(u8, chunk);
+    const unpacked = try arena.alloc(u8, chunk);
     var packed_at = data;
     var done: usize = 0;
     for (0..count) |n| {
@@ -169,13 +169,44 @@ fn read(arena: Allocator, io: Io, d: Dictionary, offset: u64, size: u32) ![]cons
         var stream = flate.Decompress.init(&in, .raw, window);
         // No more is asked for than is needed: a chunk does not end its stream.
         const need: usize = @intCast(@min(chunk, offset + size - start));
-        try stream.reader.readSliceAll(plain[0..need]);
+        try stream.reader.readSliceAll(unpacked[0..need]);
         const from: usize = @intCast(offset -| start);
-        @memcpy(out[done..][0 .. need - from], plain[from..need]);
+        @memcpy(out[done..][0 .. need - from], unpacked[from..need]);
         done += need - from;
         if (done == size) return out;
     }
     return error.Corrupt;
+}
+
+/// A definition's words alone, for a model to read: no markup, at most `max` bytes.
+pub fn plain(arena: Allocator, kind: u8, raw: []const u8, max: usize) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (!std.unicode.utf8ValidateSlice(raw)) return out.items;
+    const marked = kind == 'x' or kind == 'h' or kind == 'g';
+    var i: usize = 0;
+    while (i < raw.len and out.items.len < max) {
+        var c = raw[i];
+        if (marked and c == '<') {
+            i = 1 + (std.mem.findScalarPos(u8, raw, i, '>') orelse break);
+            continue;
+        }
+        if (marked and c == '&') {
+            for ([_]struct { []const u8, u8 }{ .{ "&amp;", '&' }, .{ "&lt;", '<' }, .{ "&gt;", '>' }, .{ "&quot;", '"' }, .{ "&apos;", '\'' } }) |e| {
+                if (!std.mem.startsWith(u8, raw[i..], e[0])) continue;
+                c = e[1];
+                i += e[0].len;
+                break;
+            } else i += 1;
+        } else i += 1;
+        if (c == ' ' or c == '\t' or c == '\r' or c == '\n') {
+            if (out.items.len > 0 and out.items[out.items.len - 1] != ' ') try out.append(arena, ' ');
+        } else try out.append(arena, c);
+    }
+    // Cut between characters.
+    var end = @min(out.items.len, max);
+    while (end > 0 and end < out.items.len and (out.items[end] & 0xC0) == 0x80) end -= 1;
+    while (end > 0 and !std.unicode.utf8ValidateSlice(out.items[0..end])) end -= 1;
+    return out.items[0..end];
 }
 
 /// A definition as HTML that is safe to show: words escaped, and of the markup only bold, italic, lines and

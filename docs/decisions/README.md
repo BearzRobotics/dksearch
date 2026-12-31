@@ -162,3 +162,5 @@ Each record states the context, the options considered, the decision and who mad
 | 0143 | Books, articles and the like in the table of authorities |
 | 0144 | Review and a library check before a table of authorities |
 | 0145 | StarDict dictionaries and `define:` |
+| 0146 | Dictionaries in every chat, and no Dictionary mode |
+| 0147 | A panel for the project page, and an editor for notes |

@@ -644,3 +644,50 @@ ul.cards.templates label { flex-basis: 100%; }
 .definition { line-height: 1.55; overflow-wrap: anywhere; }
 .definition div { margin-left: 0.9rem; }
 .definition > div { margin-left: 0; }
+main.docpage.projects { max-width: none; }
+.workspace { display: flex; gap: 1.5rem; align-items: flex-start; }
+.pj-tree { flex: 0 0 16rem; position: sticky; top: 0.5rem; max-height: calc(100vh - 1rem); overflow: auto; border-right: 1px solid var(--border); padding-right: 0.8rem; font-size: 0.92rem; }
+.pj-tree h3 { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; margin: 1rem 0 0.3rem; border: 0; }
+.pj-tree ul { list-style: none; margin: 0; padding: 0; }
+.pj-tree ul ul { padding-left: 0.9rem; border-left: 1px solid var(--border); margin-left: 0.3rem; }
+.pj-tree a { display: block; padding: 0.15rem 0.35rem; border-radius: 0.3rem; overflow-wrap: anywhere; }
+.pj-tree a.on { background: var(--card-2); font-weight: 600; }
+.pj-tree input[type=search] { width: 100%; }
+.pj-name { font-weight: 700; }
+.pj-pane { flex: 1 1 0; min-width: 0; }
+.pj-lookup { max-width: 28rem; margin-left: auto; }
+.note-title { width: 100%; font-size: 1.3rem; font-weight: 700; margin-bottom: 0.5rem; }
+.editor { border: 1px solid var(--border); border-radius: 0.6rem; background: var(--card); }
+.md-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.4rem; padding: 0.4rem 0.5rem; background: var(--card-2); border-bottom: 1px solid var(--border); border-radius: 0.6rem 0.6rem 0 0; }
+.md-bar[hidden], .md-group[hidden] { display: none; }
+.md-group { display: inline-flex; gap: 1px; }
+.md-bar button { font: 0.85rem system-ui, sans-serif; min-width: 1.8rem; padding: 0.25rem 0.4rem; background: transparent; color: var(--fg); border: 1px solid transparent; border-radius: 0.35rem; cursor: pointer; }
+.md-bar button:hover { background: var(--bg); border-color: var(--border); }
+.md-bar button[aria-pressed=true] { background: var(--bg); border-color: var(--border); font-weight: 700; }
+.md-bar select { font-size: 0.85rem; padding: 0.25rem; width: auto; max-width: 11rem; margin: 0; }
+.md-bar .md-table { border-left: 2px solid var(--accent); padding-left: 0.3rem; }
+.md-modes { margin-left: auto; }
+.md-bar .md-save { background: var(--accent); color: #fff; }
+.md-split { display: flex; flex-wrap: wrap; min-height: 62vh; }
+.md-split > * { flex: 1 1 20rem; min-width: 0; }
+.md-split textarea { border: 0; border-radius: 0 0 0 0.6rem; margin: 0; resize: vertical; padding: 0.9rem 1rem; background: var(--bg); color: var(--fg); font: 0.92rem/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 4; }
+.md-split .md-preview { overflow: auto; max-height: 75vh; border: 0; border-left: 1px solid var(--border); border-radius: 0 0 0.6rem 0; margin: 0; }
+.md-split[data-view=write] .md-preview, .md-split[data-view=preview] textarea { display: none; }
+.md-split[data-view=preview] .md-preview { border-left: 0; }
+.md-ask { border: 1px solid var(--border); border-radius: 0.6rem; background: var(--bg); color: var(--fg); min-width: min(24rem, 90vw); }
+.md-ask input { width: 100%; }
+.pj-tree { display: flex; flex-direction: column; height: calc(100vh - 1rem); overflow: hidden; }
+.pj-top, .pj-all { flex: 1 1 50%; min-height: 0; overflow: auto; }
+.pj-all { border-top: 2px solid var(--border); margin-top: 0.4rem; }
+.pj-all summary { cursor: pointer; padding: 0.1rem 0; font-weight: 600; }
+.pj-all details details, .pj-all details ul ul { margin-left: 0.6rem; }
+.pj-pdf { width: 100%; height: 80vh; border: 1px solid var(--border); border-radius: 0.5rem; }
+.pj-dict { flex: 0 0 20rem; position: sticky; top: 0.5rem; max-height: calc(100vh - 1rem); overflow: auto; border-left: 1px solid var(--border); padding-left: 0.9rem; }
+.pj-dict[hidden] { display: none; }
+.pj-dict.waiting { opacity: 0.5; }
+.pj-dict-head { display: flex; justify-content: space-between; align-items: center; }
+.pj-dict form .row { flex-wrap: wrap; }
+.pj-dict select { max-width: 100%; }
+.md-split textarea { min-height: 62vh; }
+@media (max-width: 45rem) { .workspace { flex-direction: column; } .pj-tree { position: static; flex-basis: auto; width: 100%; border-right: 0; height: 60vh; } .pj-dict { flex-basis: auto; width: 100%; position: static; border-left: 0; padding-left: 0; } }
+.wrap { white-space: pre-wrap; }

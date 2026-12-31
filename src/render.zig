@@ -15,10 +15,24 @@ const htmlsafe = @import("htmlsafe.zig");
 pub const max_markdown_bytes = 1024 * 1024;
 
 /// Where the pictures of a document are served from, when they can be: `base` + the number in `dkimg:N`.
+const Places = struct {
+    images: ?[]const u8 = null,
+    /// Keep links relative to the page (a note's, to other notes and to pages here).
+    relative: bool = false,
+};
+
+/// Whether `url` is an address on this server written relative to the page: no scheme and no other host.
+fn isRelative(url: []const u8) bool {
+    if (url.len == 0 or std.mem.startsWith(u8, url, "//")) return false;
+    for (url) |c| if (c <= 0x20 or c == '\\' or c == 0x7f) return false;
+    const end = std.mem.indexOfAny(u8, url, "/?#") orelse url.len;
+    return std.mem.indexOfScalar(u8, url[0..end], ':') == null;
+}
+
 fn rewrite(ctx: ?*anyopaque, arena: Allocator, kind: htmlsafe.UrlKind, url: []const u8) Allocator.Error!?[]const u8 {
+    const places: *const Places = @ptrCast(@alignCast(ctx.?));
     if (kind == .image) {
-        const base: *const ?[]const u8 = @ptrCast(@alignCast(ctx.?));
-        const b = base.* orelse return null;
+        const b = places.images orelse return null;
         const t = std.mem.trim(u8, url, " \t\r\n");
         if (!std.mem.startsWith(u8, t, "dkimg:")) return null;
         const n = std.fmt.parseInt(u32, t["dkimg:".len..], 10) catch return null;
@@ -27,6 +41,7 @@ fn rewrite(ctx: ?*anyopaque, arena: Allocator, kind: htmlsafe.UrlKind, url: []co
     const trimmed = std.mem.trim(u8, url, " \t\r\n");
     if (trimmed.len > 0 and trimmed[0] == '#') return trimmed; // a link within the page
     if (std.mem.indexOf(u8, trimmed, "://") != null or std.ascii.startsWithIgnoreCase(trimmed, "mailto:")) return trimmed;
+    if (places.relative and isRelative(trimmed)) return trimmed;
     return null; // relative to a file we do not serve
 }
 
@@ -34,6 +49,15 @@ pub const Error = error{ OutOfMemory, TooLarge };
 
 /// Safe HTML for a Markdown document, allocated from `arena`.
 pub fn markdown(arena: Allocator, text: []const u8, image_base: ?[]const u8) Error![]const u8 {
+    return rendered(arena, text, .{ .images = image_base });
+}
+
+/// A note written here: its relative links are kept.
+pub fn note(arena: Allocator, text: []const u8) Error![]const u8 {
+    return rendered(arena, text, .{ .relative = true });
+}
+
+fn rendered(arena: Allocator, text: []const u8, places_in: Places) Error![]const u8 {
     if (text.len > max_markdown_bytes) return error.TooLarge;
     var doc = md.Document.parse(arena, text, .{
         .max_bytes = max_markdown_bytes,
@@ -45,8 +69,8 @@ pub fn markdown(arena: Allocator, text: []const u8, image_base: ?[]const u8) Err
     defer doc.deinit();
     var raw: Io.Writer.Allocating = .init(arena);
     doc.writeHtml(arena, &raw.writer) catch return error.OutOfMemory;
-    var base = image_base;
-    return htmlsafe.sanitizeAlloc(arena, raw.written(), .{ .rewrite = rewrite, .ctx = &base }) catch |e| switch (e) {
+    var places = places_in;
+    return htmlsafe.sanitizeAlloc(arena, raw.written(), .{ .rewrite = rewrite, .ctx = &places }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.WriteFailed => return error.OutOfMemory,
     };
@@ -134,4 +158,14 @@ test "too large Markdown is refused, and hostile input is only text" {
     for (0..5000) |_| try nested.appendSlice(a, "> ");
     try nested.appendSlice(a, "deep");
     _ = markdown(a, nested.items, null) catch |e| try testing.expect(e == error.TooLarge);
+}
+
+test "a note keeps links relative to the page, and no script or other host by that door" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const out = try note(arena.allocator(), "[a](?id=1&note=2) [b](cite?q=MCL+1) [c](javascript:alert(1)) [d](//evil.example/x)");
+    try expectContains(out, "href=\"?id=1&amp;note=2\"");
+    try expectContains(out, "href=\"cite?q=MCL+1\"");
+    try testing.expect(std.mem.indexOf(u8, out, "javascript") == null);
+    try testing.expect(std.mem.indexOf(u8, out, "evil") == null);
 }

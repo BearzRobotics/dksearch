@@ -68,11 +68,9 @@ fn editForm(w: *Writer, id: []const u8, n: u32, action: []const u8, button: []co
 }
 
 /// One file: the picture, what it says, and the authorities it names, to add as sources.
-pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8, can_write: bool) Writer.Error!void {
-    try begin(w, f.name);
-    try w.print("<p><a href=\"/projects?id={s}\">", .{id});
-    try esc(w, p.title);
-    try w.writeAll("</a></p><h2 class=\"doctitle\">");
+pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8, can_write: bool, formatted: []const u8, dictionaries: bool) Writer.Error!void {
+    try beginWorkspace(w, f.name, id, p, .{ .file = f.id, .dictionaries = dictionaries });
+    try w.writeAll("<h2 class=\"doctitle\">");
     try esc(w, f.name);
     try w.print("</h2><p><a href=\"/projects/file?id={s}&amp;n={d}&amp;download=1\">Download</a> · <a href=\"/projects/file?id={s}&amp;n={d}\">Open</a> <span class=\"muted\">", .{ id, f.id, id, f.id });
     try writeSize(w, f.size);
@@ -105,7 +103,13 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
         }
         try w.writeAll("</fieldset>");
     }
-    if (kind.isPicture()) try w.print("<p><img class=\"diagram\" style=\"max-width:100%;height:auto;background:#fff\" alt=\"\" src=\"/projects/file?id={s}&amp;n={d}\"></p>", .{ id, f.id });
+    if (kind == .pdf) try w.print("<iframe class=\"pj-pdf\" title=\"The PDF\" src=\"/projects/file?id={s}&amp;n={d}\"></iframe>", .{ id, f.id });
+    if (formatted.len > 0) {
+        try w.writeAll("<div class=\"doctext rendered\">");
+        try w.writeAll(formatted);
+        try w.writeAll("</div>");
+    }
+    if (kind.isPicture()) try w.print("<p><img class=\"diagram\" alt=\"\" src=\"/projects/file?id={s}&amp;n={d}\"></p>", .{ id, f.id });
     if (suggestions.len > 0) {
         try w.writeAll("<h3>Worth a second look</h3><p class=\"muted small\">Suggestions only. Nothing in your file is changed, and translations word things differently, so read the passage before you act.</p><ul>");
         for (suggestions) |s| {
@@ -143,15 +147,18 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
         try w.writeAll("</ul><button type=\"submit\" class=\"btn\">Add the ticked ones as sources</button></form>\n");
     }
     if (paras.len > 0) {
+        // Under a formatted view the paragraphs for marking are folded away.
+        if (formatted.len > 0) try w.writeAll("<details><summary>Mark passages and leave notes</summary>");
         try writeMarked(w, id, f, paras);
+        if (formatted.len > 0) try w.writeAll("</details>");
     } else if (words.len > 0) {
-        try w.writeAll("<details><summary>Its text</summary><pre style=\"white-space:pre-wrap\">");
+        try w.writeAll("<details><summary>Its text</summary><pre class=\"wrap\">");
         try esc(w, words);
         try w.writeAll("</pre></details>");
     }
     try formStart(w, id, "remove-file");
     try w.print("<input type=\"hidden\" name=\"file\" value=\"{d}\"><button type=\"submit\" class=\"btn\">Remove this file from the project</button></form>\n", .{f.id});
-    try end(w);
+    try endWorkspace(w);
 }
 
 /// A paragraph with the marked words highlighted: the whole of it when a mark names none.
@@ -160,7 +167,7 @@ fn writeParagraph(w: *Writer, f: dk.projects.File, n: u32, para: []const u8) Wri
     for (f.marks) |m| if (m.para == n and (m.words.len == 0 or std.mem.indexOf(u8, para, m.words) == null)) {
         whole = true;
     };
-    try w.print("<p id=\"p{d}\" style=\"white-space:pre-wrap\">", .{n});
+    try w.print("<p id=\"p{d}\" class=\"wrap\">", .{n});
     if (whole) try w.writeAll("<mark>");
     var at: usize = 0;
     while (at < para.len) {
@@ -253,10 +260,8 @@ fn writeTreeChoice(w: *Writer, p: Project, part: dk.chart.Part) Writer.Error!voi
 }
 
 pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, drawn: bool, proposed: []const dk.projects.Relation) Writer.Error!void {
-    try begin(w, "Chart");
-    try w.print("<p><a href=\"/projects?id={s}\">", .{id});
-    try esc(w, p.title);
-    try w.writeAll("</a></p><h2 class=\"doctitle\">Relations</h2>");
+    try beginWorkspace(w, "Chart", id, p, .{ .view = "chart" });
+    try w.writeAll("<h2 class=\"doctitle\">Relations</h2>");
     try w.print("<form action=\"/projects/chart\" method=\"get\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"view\" value=\"1\"><label>Draw the group ", .{id});
     try writeGroupChoice(w, p, "group", part.group);
     try w.writeAll("</label>");
@@ -265,7 +270,7 @@ pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, d
     if (drawn) {
         try w.print("<p><a href=\"/projects/chart?id={s}", .{id});
         try writePart(w, part);
-        try w.print("&amp;download=1\">Download the chart (SVG)</a></p><p><img class=\"diagram\" style=\"max-width:100%;height:auto;background:#fff\" alt=\"The chart\" src=\"/projects/chart?id={s}", .{id});
+        try w.print("&amp;download=1\">Download the chart (SVG)</a></p><p><img class=\"diagram\" alt=\"The chart\" src=\"/projects/chart?id={s}", .{id});
         try writePart(w, part);
         try w.writeAll("\"></p>");
     } else try w.writeAll("<p class=\"muted\">Nothing here is related to anything yet. Add a relation below.</p>");
@@ -307,7 +312,7 @@ pub fn writeChart(w: *Writer, id: []const u8, p: Project, part: dk.chart.Part, d
         try formStart(w, id, "unplace");
         try w.writeAll("<button type=\"submit\" class=\"btn\">Let the chart arrange itself again</button></form>");
     }
-    try end(w);
+    try endWorkspace(w);
 }
 
 pub fn writeList(w: *Writer, projects: []const Listed) Writer.Error!void {
@@ -419,91 +424,229 @@ fn writeGroup(w: *Writer, id: []const u8, p: Project, group: u32, depth: usize) 
 
 pub const Found = struct { name: []const u8, href: []const u8, snippet: []const u8 };
 
-/// The notes as formatted HTML (already made safe), in the order of `Project.notes`, and the one to show open.
-pub const Notes = struct { rendered: []const []const u8 = &.{}, open: u32 = 0 };
+/// The notes as formatted HTML (already made safe), in the order of `Project.notes`, and what the right side shows.
+pub const Notes = struct {
+    rendered: []const []const u8 = &.{},
+    /// The note shown; 0 for none.
+    open: u32 = 0,
+    view: enum { note, new, sources, tools } = .sources,
+    /// The note a new one goes under.
+    parent: u32 = 0,
+    editing: bool = false,
+};
 
-fn noteForm(w: *Writer, id: []const u8, p: Project, action: []const u8, n: dk.projects.Note, parent_choice: bool) Writer.Error!void {
-    try formStart(w, id, action);
+const notes_script = "<script src=\"/assets/notes.js?v=" ++ html.notes_js_version ++ "\" defer></script>";
+
+/// What is marked in the left panel.
+const Current = struct { note: u32 = 0, file: u32 = 0, view: []const u8 = "", dictionaries: bool = false };
+
+fn writeLink(w: *Writer, on: bool) Writer.Error!void {
+    if (on) try w.writeAll(" class=\"on\" aria-current=\"page\"");
+}
+
+fn writeTree(w: *Writer, id: []const u8, p: Project, parent: u32, current: u32, depth: usize) Writer.Error!void {
+    if (depth > 20) return;
+    var any = false;
+    for (p.notes) |n| {
+        if (n.parent != parent) continue;
+        if (!any) try w.writeAll("<ul>");
+        any = true;
+        try w.print("<li><a href=\"/projects?id={s}&amp;note={d}\"", .{ id, n.id });
+        try writeLink(w, n.id == current);
+        try w.writeByte('>');
+        try esc(w, n.title);
+        try w.writeAll("</a>");
+        try writeTree(w, id, p, n.id, current, depth + 1);
+        try w.writeAll("</li>");
+    }
+    if (any) try w.writeAll("</ul>");
+}
+
+fn writeSourceTree(w: *Writer, id: []const u8, p: Project, group: u32, depth: usize) Writer.Error!void {
+    if (depth > 20) return;
+    try w.writeAll("<ul>");
+    for (p.groups) |g| {
+        if (g.parent != group) continue;
+        try w.writeAll("<li><details open><summary>");
+        try esc(w, g.name);
+        try w.writeAll("</summary>");
+        try writeSourceTree(w, id, p, g.id, depth + 1);
+        try w.writeAll("</details></li>");
+    }
+    for (p.sources) |s| {
+        if (s.group != group) continue;
+        if (s.href.len > 0) {
+            try w.writeAll("<li><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"");
+            try esc(w, s.href);
+            try w.writeAll("\">");
+        } else try w.print("<li><a href=\"/projects?id={s}&amp;view=sources\">", .{id});
+        try esc(w, if (s.cite.len > 0) s.cite else s.title);
+        try w.writeAll("</a></li>");
+    }
+    try w.writeAll("</ul>");
+}
+
+/// Everything the project holds, as folders.
+fn writeExplorer(w: *Writer, id: []const u8, p: Project, current: Current) Writer.Error!void {
+    try w.writeAll("<div class=\"pj-all\"><h3>Everything in this project</h3><details><summary>Notes</summary>");
+    try writeTree(w, id, p, 0, current.note, 0);
+    try w.writeAll("</details><details open><summary>Files</summary><ul>");
+    for (p.files) |f| {
+        try w.print("<li><a href=\"/projects/file?id={s}&amp;n={d}&amp;view=1\"", .{ id, f.id });
+        try writeLink(w, f.id == current.file);
+        try w.writeByte('>');
+        try esc(w, f.name);
+        try w.writeAll("</a>");
+        if (f.version > 0) {
+            try w.writeAll("<details><summary>Earlier versions</summary><ul>");
+            var v = f.version -| dk.projects.max_versions;
+            while (v < f.version) : (v += 1) try w.print("<li><a href=\"/projects/file?id={s}&amp;n={d}&amp;v={d}\">Version {d}</a></li>", .{ id, f.id, v, v + 1 });
+            try w.writeAll("</ul></details>");
+        }
+        try w.writeAll("</li>");
+    }
+    try w.writeAll("</ul></details><details open><summary>Sources</summary>");
+    try writeSourceTree(w, id, p, 0, 0);
+    try w.writeAll("</details></div>");
+}
+
+/// The page's head, the left panel, and the start of the right side.
+fn beginWorkspace(w: *Writer, title: []const u8, id: []const u8, p: Project, current: Current) Writer.Error!void {
+    try begin(w, title);
+    try w.writeAll("<div class=\"workspace\"><nav class=\"pj-tree\" aria-label=\"Project\"><div class=\"pj-top\"><p><a href=\"/projects\">&larr; Projects</a></p>");
+    try w.print("<p class=\"pj-name\"><a href=\"/projects?id={s}\">", .{id});
+    try esc(w, p.title);
+    try w.print("</a></p><form action=\"/projects\" method=\"get\" role=\"search\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"search\" name=\"find\" maxlength=\"200\" aria-label=\"Search this project\" placeholder=\"Search this project\"></form>", .{id});
+    if (current.dictionaries) try w.writeAll("<form class=\"pj-lookup\" action=\"/dictionary\" method=\"get\" target=\"_blank\" role=\"search\"><input type=\"search\" name=\"q\" maxlength=\"200\" aria-label=\"Word to look up\" placeholder=\"Look up a word\" required></form>");
+    try w.writeAll("<h3>Notes</h3>");
+    try writeTree(w, id, p, 0, current.note, 0);
+    try w.print("<p><a href=\"/projects?id={s}&amp;view=new\">+ New note</a></p><h3>Research</h3><ul><li><a href=\"/projects?id={s}&amp;view=sources\"", .{ id, id });
+    try writeLink(w, std.mem.eql(u8, current.view, "sources"));
+    try w.print(">Sources ({d})</a></li>", .{p.sources.len});
+    if (p.sources.len > 1) {
+        try w.print("<li><a href=\"/projects/chart?id={s}&amp;view=1\"", .{id});
+        try writeLink(w, std.mem.eql(u8, current.view, "chart"));
+        try w.writeAll(">Relations and chart</a></li>");
+    }
+    try w.print("<li><a href=\"/projects?id={s}&amp;view=tools\"", .{id});
+    try writeLink(w, std.mem.eql(u8, current.view, "tools"));
+    try w.writeAll(">Add files and settings</a></li></ul></div>");
+    try writeExplorer(w, id, p, current);
+    try w.writeAll("</nav><section class=\"pj-pane\">");
+}
+
+fn endWorkspace(w: *Writer) Writer.Error!void {
+    try w.writeAll("</section><aside class=\"pj-dict\" aria-label=\"Dictionary\" hidden></aside></div>" ++ notes_script);
+    try end(w);
+}
+
+/// A note's title, words and place, with the buttons that write the Markdown (shown by the script).
+fn noteForm(w: *Writer, id: []const u8, p: Project, action: []const u8, n: dk.projects.Note) Writer.Error!void {
+    try w.writeAll("<form class=\"note-editor\" action=\"/projects\" method=\"post\"><input type=\"hidden\" name=\"id\" value=\"");
+    try esc(w, id);
+    try w.print("\"><input type=\"hidden\" name=\"action\" value=\"{s}\">", .{action});
     if (n.id != 0) try w.print("<input type=\"hidden\" name=\"note\" value=\"{d}\">", .{n.id});
     try w.print("<input type=\"text\" name=\"title\" maxlength=\"{d}\" aria-label=\"Title\" placeholder=\"Title (or the first line is used)\" value=\"", .{dk.projects.max_name_bytes});
     try esc(w, n.title);
-    // The first line break of a text box's content is dropped by the browser, so one is given to drop.
-    try w.print("\"><textarea class=\"note-source\" name=\"text\" rows=\"14\" maxlength=\"{d}\" aria-label=\"Note, in Markdown\" placeholder=\"Write in Markdown\">\n", .{dk.projects.max_note_bytes});
-    try esc(w, n.text);
-    try w.writeAll("</textarea>");
-    if (parent_choice) {
-        try w.writeAll("<label>Under <select name=\"parent\"><option value=\"0\">(nothing)</option>");
+    try w.writeAll("\" class=\"note-title\"><div class=\"editor\"><div class=\"md-bar\" role=\"toolbar\" aria-label=\"Formatting\" hidden>");
+    for ([_][]const [3][]const u8{
+        &.{ .{ "h1", "H1", "Heading" }, .{ "h2", "H2", "Subheading" }, .{ "h3", "H3", "Smaller heading" } },
+        &.{ .{ "bold", "<b>B</b>", "Bold (Ctrl+B)" }, .{ "italic", "<i>I</i>", "Italic (Ctrl+I)" }, .{ "strike", "<s>S</s>", "Strike through" }, .{ "code", "&lt;/&gt;", "Code" } },
+        &.{ .{ "bullets", "&bull; List", "Bulleted list" }, .{ "numbers", "1. List", "Numbered list" }, .{ "tasks", "&#9744;", "Check list" }, .{ "quote", "&ldquo;&rdquo;", "Quotation" } },
+        &.{ .{ "table", "&#8862; Table", "Insert a table" }, .{ "link", "&#128279; Link", "Link (Ctrl+K)" }, .{ "citation", "&sect; Cite", "Link a citation" }, .{ "footnote", "x&sup1;", "Footnote" }, .{ "rule", "&#8213;", "Dividing line" } },
+    }) |group| {
+        try w.writeAll("<span class=\"md-group\">");
+        for (group) |b| try w.print("<button type=\"button\" data-md=\"{s}\" title=\"{s}\" aria-label=\"{s}\">{s}</button>", .{ b[0], b[2], b[2], b[1] });
+        try w.writeAll("</span>");
+    }
+    try w.writeAll("<span class=\"md-group md-table\" hidden><button type=\"button\" data-md=\"row\">+ Row</button><button type=\"button\" data-md=\"col\">+ Column</button><button type=\"button\" data-md=\"norow\">&minus; Row</button><button type=\"button\" data-md=\"nocol\">&minus; Column</button></span>");
+    // Links are relative, so they hold wherever the server is reached from.
+    if (p.notes.len > 0) {
+        try w.writeAll("<select aria-label=\"Link to a note\"><option value=\"\">Link a note&hellip;</option>");
         for (p.notes) |other| {
             if (other.id == n.id) continue;
-            try w.print("<option value=\"{d}\"{s}>", .{ other.id, if (other.id == n.parent) " selected" else "" });
+            try w.print("<option value=\"?id={s}&amp;note={d}\">", .{ id, other.id });
             try esc(w, other.title);
             try w.writeAll("</option>");
         }
-        try w.writeAll("</select></label>");
-    } else try w.print("<input type=\"hidden\" name=\"parent\" value=\"{d}\">", .{n.parent});
-    try w.writeAll("<button type=\"submit\" class=\"btn\">Save note</button></form>");
-}
-
-/// Whether `open` is `n` or a note under it.
-fn holdsNote(p: Project, n: u32, open: u32) bool {
-    var at = open;
-    for (0..p.notes.len + 1) |_| {
-        if (at == n) return true;
-        at = (p.note(at) orelse return false).parent;
+        try w.writeAll("</select>");
     }
-    return false;
+    if (p.sources.len > 0) {
+        try w.writeAll("<select aria-label=\"Cite a source of this project\"><option value=\"\">Cite a source&hellip;</option>");
+        for (p.sources) |source| {
+            if (source.href.len == 0) continue;
+            try w.writeAll("<option value=\"");
+            // `/doc/…` written relative to this page.
+            try esc(w, if (std.mem.startsWith(u8, source.href, "/")) source.href[1..] else source.href);
+            try w.writeAll("\">");
+            try esc(w, if (source.cite.len > 0) source.cite else source.title);
+            try w.writeAll("</option>");
+        }
+        try w.writeAll("</select>");
+    }
+    // The first line break of a text box's content is dropped by the browser, so one is given to drop.
+    try w.print("<span class=\"md-group md-modes\"><button type=\"button\" data-view=\"write\">Write</button><button type=\"button\" data-view=\"split\">Split</button><button type=\"button\" data-view=\"preview\">Preview</button></span><button type=\"submit\" class=\"btn small md-save\" title=\"Ctrl+S\">Save</button></div><div class=\"md-split\" data-view=\"split\"><textarea class=\"note-source\" name=\"text\" rows=\"24\" maxlength=\"{d}\" aria-label=\"Note\" placeholder=\"Write here; the buttons above add headings, tables, links and citations\">\n", .{dk.projects.max_note_bytes});
+    try esc(w, n.text);
+    try w.writeAll("</textarea><div class=\"md-preview doctext rendered\" aria-label=\"Preview\" aria-live=\"polite\"></div></div></div>");
+    try w.writeAll("<label>Under <select name=\"parent\"><option value=\"0\">(nothing)</option>");
+    for (p.notes) |other| {
+        if (other.id == n.id) continue;
+        try w.print("<option value=\"{d}\"{s}>", .{ other.id, if (other.id == n.parent) " selected" else "" });
+        try esc(w, other.title);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("</select></label> <button type=\"submit\" class=\"btn\">Save note</button></form>");
 }
 
-fn writeNotes(w: *Writer, id: []const u8, p: Project, notes: Notes, parent: u32, depth: usize) Writer.Error!void {
-    if (depth > 20) return;
-    for (p.notes, 0..) |n, i| {
-        if (n.parent != parent) continue;
-        try w.print("<details class=\"note\" id=\"note-{d}\"{s}><summary><strong>", .{ n.id, if (holdsNote(p, n.id, notes.open)) " open" else "" });
-        try esc(w, n.title);
-        try w.writeAll("</strong></summary><div class=\"doctext rendered\">");
-        if (i < notes.rendered.len) try w.writeAll(notes.rendered[i]);
-        try w.writeAll("</div><details><summary class=\"muted small\">Raw Markdown</summary><pre class=\"doctext\">\n");
-        try esc(w, n.text);
-        try w.writeAll("</pre></details><details><summary class=\"muted small\">Edit</summary>");
-        try noteForm(w, id, p, "edit-note", n, true);
+fn writeNotePane(w: *Writer, id: []const u8, p: Project, notes: Notes, n: dk.projects.Note, html_of: []const u8) Writer.Error!void {
+    // Where it is.
+    var chain: [20]u32 = undefined;
+    var depth: usize = 0;
+    var up = n.parent;
+    while (up != 0 and depth < chain.len) : (depth += 1) {
+        chain[depth] = up;
+        up = (p.note(up) orelse break).parent;
+    }
+    if (depth > 0) {
+        try w.writeAll("<p class=\"muted small\">");
+        while (depth > 0) {
+            depth -= 1;
+            const above = p.note(chain[depth]) orelse continue;
+            try w.print("<a href=\"/projects?id={s}&amp;note={d}\">", .{ id, above.id });
+            try esc(w, above.title);
+            try w.writeAll("</a> / ");
+        }
+        try w.writeAll("</p>");
+    }
+    try w.print("<h2 class=\"doctitle\" id=\"note-{d}\">", .{n.id});
+    try esc(w, n.title);
+    try w.writeAll("</h2>");
+    if (notes.editing) {
+        try w.print("<p><a href=\"/projects?id={s}&amp;note={d}\">Done editing</a></p>", .{ id, n.id });
+        try noteForm(w, id, p, "edit-note", n);
         try formStart(w, id, "remove-note");
-        try w.print("<input type=\"hidden\" name=\"note\" value=\"{d}\"><label><input type=\"checkbox\" required> Remove this note (those under it move up)</label><button type=\"submit\" class=\"btn danger small\">Remove</button></form></details>", .{n.id});
-        try w.writeAll("<details><summary class=\"muted small\">Add a note under this one</summary>");
-        try noteForm(w, id, p, "add-note", .{ .id = 0, .title = "", .parent = n.id }, false);
-        try w.writeAll("</details>");
-        try writeNotes(w, id, p, notes, n.id, depth + 1);
-        try w.writeAll("</details>");
+        try w.print("<input type=\"hidden\" name=\"note\" value=\"{d}\"><details><summary class=\"muted small\">Remove this note</summary><label><input type=\"checkbox\" required> Remove it (those under it move up)</label><button type=\"submit\" class=\"btn danger small\">Remove</button></details></form>", .{n.id});
+        return;
     }
+    try w.print("<p class=\"row\"><a class=\"btn small\" href=\"/projects?id={s}&amp;note={d}&amp;edit=1\">Edit</a> <a class=\"btn secondary small\" href=\"/projects?id={s}&amp;view=new&amp;parent={d}\">Add a note under this one</a></p><div class=\"doctext rendered\">", .{ id, n.id, id, n.id });
+    try w.writeAll(html_of);
+    try w.writeAll("</div><details><summary class=\"muted small\">Raw Markdown</summary><pre class=\"doctext\">\n");
+    try esc(w, n.text);
+    try w.writeAll("</pre></details>");
 }
 
 pub fn writeProject(w: *Writer, id: []const u8, p: Project, notes: Notes, dictionaries: bool, notice: ?[]const u8, find: []const u8, found: []const Found) Writer.Error!void {
-    try begin(w, p.title);
-    try w.writeAll("<p><a href=\"/projects\">&larr; Projects</a></p><h2 class=\"doctitle\">");
-    try esc(w, p.title);
-    try w.print("</h2>\n<p class=\"row\"><a class=\"btn secondary small\" href=\"/projects?id={s}&amp;format=md\">Download as text (Markdown)</a>", .{id});
-    if (p.sources.len > 1) try w.print(" <a class=\"btn secondary small\" href=\"/projects/chart?id={s}&amp;view=1\">Relations and chart</a>", .{id});
-    try w.writeAll("</p>\n");
+    const finding = find.len > 0;
+    try beginWorkspace(w, p.title, id, p, .{ .note = if (!finding and notes.view == .note) notes.open else 0, .view = if (finding) "" else @tagName(notes.view), .dictionaries = dictionaries });
     if (notice) |n| {
         try w.writeAll("<p class=\"notice\">");
         try esc(w, n);
         try w.writeAll("</p>");
     }
-    if (dictionaries) try w.writeAll("<form action=\"/dictionary\" method=\"get\" target=\"_blank\" role=\"search\"><div class=\"row\"><input type=\"search\" name=\"q\" maxlength=\"200\" aria-label=\"Word to look up\" placeholder=\"Look a word up in your dictionaries\" required> <button type=\"submit\" class=\"btn secondary\">Look up</button></div></form>");
-    try w.writeAll("<h3>Notes</h3>");
-    try writeNotes(w, id, p, notes, 0, 0);
-    try w.writeAll("<details><summary>New note</summary>");
-    try noteForm(w, id, p, "add-note", .{ .id = 0, .title = "" }, true);
-    try w.writeAll("</details><h3>Sources</h3>");
-    try formStart(w, id, "add-cite");
-    try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"cite\" maxlength=\"200\" aria-label=\"Citation\" placeholder=\"Add a source: MCL 566.108, John 3:16, or any citation\" required> <button type=\"submit\" class=\"btn\">Add</button></div>" ++
-        "<details><summary class=\"muted small\">Group and note</summary><label>Group ");
-    try writeGroupChoice(w, p, "group", 0);
-    try w.writeAll("</label><label>Note<textarea name=\"note\" rows=\"2\"></textarea></label>" ++
-        "<p class=\"muted small\">A citation that is found here or at a peer is linked. One that is not (a book on your shelf) is kept as you typed it.</p></details></form>");
-    try w.print("<form action=\"/projects\" method=\"get\" role=\"search\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><div class=\"row\"><input type=\"search\" name=\"find\" maxlength=\"200\" aria-label=\"Search this project\" placeholder=\"Search this project\" value=\"", .{id});
-    try esc(w, find);
-    try w.writeAll("\"> <button type=\"submit\" class=\"btn secondary\">Search</button></div></form>");
-    if (find.len > 0) {
+    if (finding) {
+        try w.writeAll("<h2 class=\"doctitle\">Found for &ldquo;");
+        try esc(w, find);
+        try w.writeAll("&rdquo;</h2>");
         if (found.len == 0) try w.writeAll("<p class=\"muted\">Nothing in this project holds all those words.</p>") else {
             try w.writeAll("<ul>");
             for (found) |f| {
@@ -517,25 +660,45 @@ pub fn writeProject(w: *Writer, id: []const u8, p: Project, notes: Notes, dictio
             }
             try w.writeAll("</ul>");
         }
+    } else switch (notes.view) {
+        .note => for (p.notes, 0..) |n, i| {
+            if (n.id != notes.open) continue;
+            try writeNotePane(w, id, p, notes, n, if (i < notes.rendered.len) notes.rendered[i] else "");
+        },
+        .new => {
+            try w.writeAll("<h2 class=\"doctitle\">New note</h2>");
+            try noteForm(w, id, p, "add-note", .{ .id = 0, .title = "", .parent = notes.parent });
+        },
+        .sources => {
+            try w.writeAll("<h2 class=\"doctitle\">Sources</h2>");
+            try formStart(w, id, "add-cite");
+            try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"cite\" maxlength=\"200\" aria-label=\"Citation\" placeholder=\"Add a source: MCL 566.108, John 3:16, or any citation\" required> <button type=\"submit\" class=\"btn\">Add</button></div>" ++
+                "<details><summary class=\"muted small\">Group and note</summary><label>Group ");
+            try writeGroupChoice(w, p, "group", 0);
+            try w.writeAll("</label><label>Note<textarea name=\"note\" rows=\"2\"></textarea></label>" ++
+                "<p class=\"muted small\">A citation that is found here or at a peer is linked. One that is not (a book on your shelf) is kept as you typed it.</p></details></form>");
+            try writeGroup(w, id, p, 0, 0);
+            try w.writeAll("<details><summary>Add a group</summary>");
+            try formStart(w, id, "add-group");
+            try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"title\" maxlength=\"200\" aria-label=\"Name\" placeholder=\"Group name\" required><label class=\"inline\">Inside ");
+            try writeGroupChoice(w, p, "parent", 0);
+            try w.writeAll("</label><button type=\"submit\" class=\"btn\">Add group</button></div></form></details>");
+        },
+        .tools => {
+            try w.print("<h2 class=\"doctitle\">Add files and settings</h2><p class=\"row\"><a class=\"btn\" href=\"/templates?id={s}\">Add from templates</a> <span class=\"muted small\">Documents, presentations, service booklets and music.</span></p>", .{id});
+            try writeFiles(w, id, p);
+            try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
+            try w.print("<p><a class=\"btn secondary small\" href=\"/projects?id={s}&amp;format=md\">Download the project as text (Markdown)</a></p>", .{id});
+            try w.writeAll("<details><summary class=\"muted small\">Rename or delete this project</summary>");
+            try formStart(w, id, "rename");
+            try w.writeAll("<input type=\"text\" name=\"title\" maxlength=\"200\" required aria-label=\"Project name\" value=\"");
+            try esc(w, p.title);
+            try w.writeAll("\"> <button type=\"submit\" class=\"btn\">Rename</button></form>");
+            try formStart(w, id, "delete");
+            try w.writeAll("<label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete the project and everything saved in it</label><button type=\"submit\" class=\"btn danger small\">Delete</button></form></details>");
+        },
     }
-    try writeGroup(w, id, p, 0, 0);
-    try w.writeAll("<details><summary>Add a group</summary>");
-    try formStart(w, id, "add-group");
-    try w.writeAll("<div class=\"row\"><input type=\"text\" name=\"title\" maxlength=\"200\" aria-label=\"Name\" placeholder=\"Group name\" required><label class=\"inline\">Inside ");
-    try writeGroupChoice(w, p, "parent", 0);
-    try w.writeAll("</label><button type=\"submit\" class=\"btn\">Add group</button></div></form></details>");
-
-    try w.print("<h3>Write</h3><p class=\"row\"><a class=\"btn\" href=\"/templates?id={s}\">Add from templates</a> <span class=\"muted small\">Documents, presentations, service booklets and music.</span></p>", .{id});
-    try writeFiles(w, id, p);
-    try w.print("<details><summary>Import a Dia chart</summary><p class=\"muted small\">Each box becomes a source in a new group and each line between two boxes a relation, pointing the way the arrow does. Check the direction and the citations afterwards.</p><form action=\"/projects/chart\" method=\"post\" enctype=\"multipart/form-data\"><input type=\"hidden\" name=\"id\" value=\"{s}\"><input type=\"hidden\" name=\"what\" value=\"dia\"><label>Name the group <input type=\"text\" name=\"name\" maxlength=\"200\"></label><input type=\"file\" name=\"file\" accept=\".dia\" required> <button type=\"submit\" class=\"btn\">Import</button></form></details>", .{id});
-    try w.writeAll("<details><summary class=\"muted small\">Rename or delete this project</summary>");
-    try formStart(w, id, "rename");
-    try w.writeAll("<input type=\"text\" name=\"title\" maxlength=\"200\" required aria-label=\"Project name\" value=\"");
-    try esc(w, p.title);
-    try w.writeAll("\"> <button type=\"submit\" class=\"btn\">Rename</button></form>");
-    try formStart(w, id, "delete");
-    try w.writeAll("<label><input type=\"checkbox\" name=\"sure\" value=\"1\" required> Delete the project and everything saved in it</label><button type=\"submit\" class=\"btn danger small\">Delete</button></form></details>");
-    try end(w);
+    try endWorkspace(w);
 }
 
 pub const Template = struct { key: []const u8, title: []const u8, group: []const u8, file: []const u8, added: enum { no, mine, system } = .no };

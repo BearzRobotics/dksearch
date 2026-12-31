@@ -26,6 +26,44 @@ pub fn term(arena: Allocator, question: []const u8) Allocator.Error!?[]const u8 
     return if (clean.len == 0 or clean.len > max_term_bytes) null else clean;
 }
 
+/// The word or phrase whose meaning `question` asks for, or null when it asks something else: only a question put
+/// as one of definition draws on the dictionaries.
+pub fn asked(arena: Allocator, question: []const u8) Allocator.Error!?[]const u8 {
+    const t = std.mem.trim(u8, question, " \t\r\n?.!");
+    // The most words the thing asked about may be: fewer after the openings that also begin other questions.
+    var most: usize = 0;
+    for ([_][]const u8{ "define:", "define ", "definition of ", "meaning of " }) |lead| {
+        if (std.ascii.findIgnoreCase(t, lead)) |at| if (at == 0 or t[at - 1] == ' ') {
+            most = 5;
+            break;
+        };
+    }
+    var rest = t;
+    if (most > 0) {
+        for ([_][]const u8{ "define:", "define ", "definition of ", "meaning of " }) |lead| if (std.ascii.findIgnoreCase(t, lead)) |at| {
+            rest = t[at + lead.len ..];
+            break;
+        };
+    } else if (std.ascii.startsWithIgnoreCase(t, "what does ") and std.ascii.endsWithIgnoreCase(t, " mean")) {
+        rest = t["what does ".len .. t.len - " mean".len];
+        most = 4;
+    } else for ([_][]const u8{ "what is a ", "what is an ", "what is " }) |lead| {
+        if (!std.ascii.startsWithIgnoreCase(t, lead)) continue;
+        rest = t[lead.len..];
+        if (std.ascii.startsWithIgnoreCase(rest, "the ")) return null;
+        most = 2;
+        break;
+    }
+    if (most == 0) return null;
+    // `estoppel in Michigan`, `consideration under the UCC`: where it is meant is not part of the word.
+    for ([_][]const u8{ " in ", " under ", " according to ", " as used " }) |tail| {
+        if (std.ascii.findIgnoreCase(rest, tail)) |at| rest = rest[0..at];
+    }
+    rest = std.mem.trim(u8, rest, " \t\"'");
+    if (rest.len == 0 or std.mem.count(u8, rest, " ") >= most) return null;
+    return term(arena, rest);
+}
+
 /// Where in `text` an entry headed by `word` begins: a line that starts with it. Dictionaries print headwords in capitals
 /// and with syllable marks (ES-TOP'PEL), so case, hyphens, apostrophes and accent marks inside the word are ignored, as
 /// is Markdown before it. Null when the passage only mentions the word.
@@ -96,4 +134,14 @@ test "a long entry is cut on a whole character" {
     const got = entry(&long, 0);
     try std.testing.expect(got.len <= max_entry_bytes);
     try std.testing.expect(std.unicode.utf8ValidateSlice(got));
+}
+
+test "only a question of meaning names a word for the dictionaries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][2][]const u8{ .{ "Define estoppel.", "estoppel" }, .{ "define: res judicata", "res judicata" }, .{ "What is the definition of estoppel in Michigan?", "estoppel" }, .{ "what does laches mean?", "laches" }, .{ "What is a tort?", "tort" }, .{ "Can you give me the meaning of consideration", "consideration" } }) |c| {
+        try std.testing.expectEqualStrings(c[1], (try asked(a, c[0])).?);
+    }
+    for ([_][]const u8{ "What is the statute of limitations for battery?", "What is required to prove fraud?", "Who may sue?", "what does the court do when a party defaults" }) |q| try std.testing.expect(try asked(a, q) == null);
 }
