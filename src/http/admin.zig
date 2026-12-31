@@ -732,7 +732,12 @@ pub const App = struct {
                 });
                 break :blk .{ .many = n };
             }
-            self.opts.jobs.?.start(name) catch |e| return actionFailure(arena, is_api, switch (e) {
+            // The panel's button waits its turn; the API says that something else is running, as documented.
+            const starting: dk.jobs.StartError!bool = if (is_api) blk2: {
+                self.opts.jobs.?.start(name) catch |e| break :blk2 e;
+                break :blk2 false;
+            } else self.opts.jobs.?.startOrQueue(name);
+            const queued_behind = starting catch |e| return actionFailure(arena, is_api, switch (e) {
                 error.UnknownSource => .{ .status = .not_found, .code = "unknown_source", .message = "no such source" },
                 error.SourceDisabled => .{ .status = .conflict, .code = "source_disabled", .message = "that source is disabled in the configuration" },
                 error.AlreadyRunning => .{ .status = .conflict, .code = "already_running", .message = "an import or other operation is already running" },
@@ -743,6 +748,8 @@ pub const App = struct {
                 error.NotConfigured, error.BadArgument => .{ .status = .bad_request, .code = "bad_request", .message = "a source name is required" },
                 error.NoSpace => .{ .status = .conflict, .code = "no_space", .message = "not enough room" },
             });
+            // Shown with what runs and waits.
+            if (queued_behind) return redirect(arena, "/jobs", null);
             break :blk .one;
         };
         if (is_api) {

@@ -275,6 +275,17 @@ pub const Manager = struct {
         }
     }
 
+    /// Starts importing `name`, or puts it in the queue when something is already running. True if it was queued.
+    pub fn startOrQueue(self: *Manager, name: []const u8) StartError!bool {
+        // An unknown or disabled source is refused before "already running" is looked at.
+        self.start(name) catch |e| {
+            if (e != error.AlreadyRunning) return e;
+            _ = try self.queueImport(name);
+            return true;
+        };
+        return false;
+    }
+
     /// Imports `name` now, or after what is being done to the data.
     pub fn queueImport(self: *Manager, name: []const u8) StartError!usize {
         {
@@ -1459,6 +1470,8 @@ test "unknown and disabled sources, a second start, and a held lock are refused"
 
     try testing.expectError(error.UnknownSource, m.start("nope"));
     try testing.expectError(error.SourceDisabled, m.start("off"));
+    try testing.expectError(error.UnknownSource, m.startOrQueue("nope"));
+    try testing.expectError(error.SourceDisabled, m.startOrQueue("off"));
     try testing.expect(!m.cancel()); // nothing to cancel
 
     // Another process (here, another holder) has the writer lock.
