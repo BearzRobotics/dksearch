@@ -621,6 +621,9 @@ pub const CrawlConnector = struct {
         const done = sh.last_done;
         sh.mutex.unlock(self.io);
         if (control.isCancelled() or sh.stop.load(.monotonic)) return self.stopped(done);
+        // Out of pages with seeds never started: not finished. The next run goes on from the last finished seed. (Seeds
+        // that all fit in the last window were each started, and `max_pages` is then only the size of the crawl.)
+        if (sh.exhausted.load(.monotonic) and self.window != 0 and @min(first + self.window, seeds.len) < seeds.len) return self.stopped(done);
         // Not one page could be reached: the network is the likely cause.
         // Pages answering "not changed", or not yet due, show the network is there.
         if (sh.stored.load(.monotonic) == 0 and sh.not_modified.load(.monotonic) == 0 and sh.not_due.load(.monotonic) == 0 and sh.network_failures.load(.monotonic) > 0) return error.Offline;
@@ -1548,9 +1551,13 @@ const Run = struct {
         var url = try withoutFragment(a, start);
         var hops: u32 = 0;
         var refusals_seen: u32 = 0;
-        const fetched_now = self.sh.fetched.fetchAdd(1, .monotonic) + 1;
-        // The progress follows every page, not only the start of each breadth-first level (it lagged by a whole level).
-        if (self.conn.max_depth != 0) self.control.setProgress(fetched_now, self.conn.max_pages);
+        // This page's share of `max_pages`, taken now so that workers cannot pass the limit together, and given back if
+        // nothing is asked of any site (a full site, a ban, robots.txt).
+        _ = self.sh.fetched.fetchAdd(1, .monotonic);
+        var requested = false;
+        defer if (!requested) {
+            _ = self.sh.fetched.fetchSub(1, .monotonic);
+        };
         self.setCurrent(url);
         while (true) {
             const u = parseUrl(url) orelse return self.skip(.limit);
@@ -1586,6 +1593,9 @@ const Run = struct {
             if (!self.conn.ignore_robots and !host.rules.allowed(try targetOf(a, u))) return self.skip(.robots);
             if (!self.waitTurn(host)) return .stopped;
             host.requests += 1;
+            // The progress follows every page, not only the start of each breadth-first level (it lagged by a whole level).
+            if (!requested and self.conn.max_depth != 0) self.control.setProgress(self.sh.fetched.load(.monotonic), self.conn.max_pages);
+            requested = true;
 
             const resp = if (self.renders(u, via)) self.renderPage(a, url) else fetch.get(self.client, a, .{
                 .url = url,
@@ -3692,6 +3702,45 @@ test "max_pages_per_host: a site gets that many requests in a run and the rest o
     _ = try conn.connector().run(got.sink(), &ctl, null);
     try testing.expectEqual(@as(usize, 2), got.ids.items.len);
     try testing.expectEqual(@as(usize, 0), srv.count("/q3") + srv.count("/q4"));
+}
+
+test "pages a full site refuses do not use up max_pages, and running out before every seed is not finished" {
+    var srv: TestServer = undefined;
+    try srv.start(&.{ .{ .path = "/robots.txt", .status = 404 }, .{ .path = "/a1", .body = "<p>a1</p>" }, .{ .path = "/a2", .body = "<p>a2</p>" }, .{ .path = "/a3", .body = "<p>a3</p>" } });
+    defer srv.stop();
+    var other: TestServer = undefined;
+    try other.start(&.{ .{ .path = "/robots.txt", .status = 404 }, .{ .path = "/b1", .body = "<p>b1</p>" }, .{ .path = "/b2", .body = "<p>b2</p>" } });
+    defer other.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var seeds: std.ArrayList(u8) = .empty;
+    defer seeds.deinit(testing.allocator);
+    var b: [5][96]u8 = undefined;
+    for ([_][]const u8{ "/a1", "/a2", "/a3" }, 0..) |path, i| try seeds.print(testing.allocator, "{s}\n", .{srv.url(&b[i], path)});
+    for ([_][]const u8{ "/b1", "/b2" }, 3..) |path, i| try seeds.print(testing.allocator, "{s}\n", .{other.url(&b[i], path)});
+    var conn = try testConnector(&tmp, seeds.items, "t/1");
+    defer conn.deinit();
+    conn.max_depth = 0;
+    conn.window = 1;
+    conn.max_pages_per_host = 1;
+    conn.max_pages = 2;
+    var got: Collect = .{};
+    defer got.deinit();
+    var ctl: api.Control = .{};
+    const all = try conn.connector().run(got.sink(), &ctl, null);
+    // a1 and b1: the two refused pages of the first site cost nothing.
+    try testing.expectEqual(@as(usize, 2), got.ids.items.len);
+    try testing.expectEqual(@as(usize, 1), other.count("/b1"));
+    // b2 is refused by its site, so the last seed was reached.
+    try testing.expect(!all.interrupted);
+
+    conn.max_pages = 1;
+    var got2: Collect = .{};
+    defer got2.deinit();
+    var ctl2: api.Control = .{};
+    const short = try conn.connector().run(got2.sink(), &ctl2, null);
+    try testing.expect(short.interrupted);
+    try testing.expect(short.checkpoint != null);
 }
 
 test "the report tells a blocked site (403), a robots.txt refusal and a good site apart" {

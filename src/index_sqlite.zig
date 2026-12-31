@@ -43,6 +43,20 @@ const derive = docmeta.derive;
 const max_meta_fields = 32;
 /// Most conditions in one search.
 const max_filters = 16;
+/// Ticked sources are alternatives of one condition, so they are bounded apart from the other filters: a kind alone
+/// can be a hundred sources.
+const max_source_filters = 1024;
+/// Above this many sources, browsing walks the newest documents and checks each, rather than collecting and sorting
+/// everything those sources hold.
+const many_sources = 16;
+
+fn tooManyFilters(filters: []const search.Filter, typed: usize) bool {
+    var sources: usize = 0;
+    for (filters) |f| {
+        if (f.field == .source and !f.negate) sources += 1;
+    }
+    return filters.len - sources + typed > max_filters or sources > max_source_filters;
+}
 
 /// Bumped when the table layout changes. Stored in `PRAGMA user_version`.
 pub const schema_version = 1;
@@ -1024,7 +1038,7 @@ pub const SqliteIndex = struct {
         if (limit == 0 or limit > 500) return error.InvalidQuery;
         if (!self.has_meta) return &.{};
         const now: i64 = if (self.timeout) |t| @intCast(@divTrunc(Io.Timestamp.now(t.io, .real).nanoseconds, std.time.ns_per_s)) else 0;
-        if (q.filters.len + q.filter_strings.len > max_filters) return error.InvalidQuery;
+        if (tooManyFilters(q.filters, q.filter_strings.len)) return error.InvalidQuery;
         const base_filters = blk: {
             if (q.filter_strings.len == 0) break :blk q.filters;
             const out = try arena.alloc(search.Filter, q.filters.len + q.filter_strings.len);
@@ -1127,7 +1141,7 @@ pub const SqliteIndex = struct {
         if (q.after != null and (q.offset != 0 or q.sort != .relevance)) return error.InvalidQuery;
 
         const now: i64 = if (self.timeout) |t| @intCast(@divTrunc(Io.Timestamp.now(t.io, .real).nanoseconds, std.time.ns_per_s)) else 0;
-        if (q.filters.len + q.filter_strings.len > max_filters) return error.InvalidQuery;
+        if (tooManyFilters(q.filters, q.filter_strings.len)) return error.InvalidQuery;
         // Conditions given as separate strings are read the way the query language reads them.
         const base_filters = blk: {
             if (q.filter_strings.len == 0) break :blk q.filters;
@@ -1210,7 +1224,7 @@ pub const SqliteIndex = struct {
 
     fn mergeFilters(arena: Allocator, a: []const search.Filter, b: []const search.Filter) search.Error![]const search.Filter {
         if (b.len == 0) return a;
-        if (a.len + b.len > max_filters) return error.InvalidQuery;
+        if (tooManyFilters(a, b.len)) return error.InvalidQuery;
         const out = try arena.alloc(search.Filter, a.len + b.len);
         @memcpy(out[0..a.len], a);
         @memcpy(out[a.len..], b);
@@ -1475,6 +1489,17 @@ pub const SqliteIndex = struct {
                 same += 1;
             };
             if (same < 2) continue;
+            if (f.field == .source) {
+                try any_of.appendSlice(arena, if (browse and same > many_sources) " AND +d.connector IN (" else " AND d.connector IN (");
+                var first_name = true;
+                for (filters) |g| if (!g.negate and g.field == .source) {
+                    if (!first_name) try any_of.appendSlice(arena, ", ");
+                    first_name = false;
+                    try any_of.appendSlice(arena, try pb.add(.{ .text = g.text }));
+                };
+                try any_of.append(arena, ')');
+                continue;
+            }
             var parts: std.ArrayList(u8) = .empty;
             for (filters) |g| if (!g.negate and g.field == f.field) {
                 var one: std.ArrayList(u8) = .empty;
@@ -3221,6 +3246,27 @@ test "a search made only of filters lists matches, newest first; an old index re
     try testing.expectError(error.InvalidQuery, idx.searcher().search(a, .{ .text = "t ext:pdf" }));
     const plain = try idx.searcher().search(a, .{ .text = "t" });
     try testing.expect(plain.hits.len == 3);
+}
+
+test "a whole kind of sources can be picked at once" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var idx = try SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    try putDoc(&idx, .{ .connector = "s3", .source_id = "1", .title = "Third", .text = "raven" });
+    try putDoc(&idx, .{ .connector = "s70", .source_id = "2", .title = "Seventieth", .text = "raven" });
+    try putDoc(&idx, .{ .connector = "other", .source_id = "3", .title = "Other", .text = "raven" });
+    var picked: [80]search.Filter = undefined;
+    for (&picked, 0..) |*f, i| f.* = .{ .field = .source, .text = try std.fmt.allocPrint(a, "s{d}", .{i}) };
+    for ([_][]const u8{ "raven", "" }) |text| {
+        const page = try idx.searcher().search(a, .{ .text = text, .filters = &picked });
+        try testing.expectEqual(@as(usize, 2), page.hits.len);
+    }
+    // Other filters are still bounded.
+    var many: [17]search.Filter = undefined;
+    for (&many) |*f| f.* = .{ .field = .ext, .text = "txt" };
+    try testing.expectError(error.InvalidQuery, idx.searcher().search(a, .{ .text = "raven", .filters = &many }));
 }
 
 test "browsing with no words narrows by tag, source and what the caller may see" {
