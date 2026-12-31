@@ -134,3 +134,17 @@ document.addEventListener("submit", function (e) {
 
   watch();
 })();
+
+// Accounts: the parts a helper looks after follow the type of account, and ticking one makes the account a helper,
+// so that what the boxes show is what gets saved.
+document.addEventListener("change", function (e) {
+  var el = e.target;
+  var form = el.form;
+  if (!form || !form.classList.contains("userform") || !form.elements.type) return;
+  var parts = ["library", "safety", "people"].map(function (n) { return form.elements[n]; });
+  if (el.name === "type" && el.value !== "helper") {
+    parts.forEach(function (box) { box.checked = el.value === "admin"; });
+  } else if (parts.indexOf(el) >= 0 && form.elements.type.value !== "helper") {
+    form.elements.type.value = "helper";
+  }
+});

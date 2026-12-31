@@ -2183,8 +2183,8 @@ pub const App = struct {
         // Only an administrator says who else may come into these pages.
         if (page_user == null or page_user.?.admin) {
             const helper = !u.admin and u.manages();
-            try w.print("<label>Type of account<select name=\"type\"><option value=\"user\">User: search and chat only</option><option value=\"helper\"{s}>Helper: also the parts ticked below</option><option value=\"admin\"{s}>Administrator: everything</option></select></label><div class=\"checks\"><span class=\"muted\">A helper may look after:</span>", .{ if (helper) " selected" else "", if (u.admin) " selected" else "" });
-            for ([_]struct { []const u8, []const u8, bool }{ .{ "library", "Imports and downloads", u.library }, .{ "safety", "Safe search and blocklists", u.safety }, .{ "people", "Accounts of ordinary users", u.people } }) |r| try w.print("<label><input type=\"checkbox\" name=\"{s}\" value=\"1\"{s}> {s}</label>", .{ r[0], if (r[2]) " checked" else "", r[1] });
+            try w.print("<label>Type of account<select name=\"type\"><option value=\"user\">User: search and chat only</option><option value=\"helper\"{s}>Helper: also the parts ticked below</option><option value=\"admin\"{s}>Administrator: everything</option></select></label><div class=\"checks\"><span class=\"muted\">A helper may look after (an administrator has all three):</span>", .{ if (helper) " selected" else "", if (u.admin) " selected" else "" });
+            for ([_]struct { []const u8, []const u8, bool }{ .{ "library", "Imports and downloads", u.admin or u.library }, .{ "safety", "Safe search and blocklists", u.admin or u.safety }, .{ "people", "Accounts of ordinary users", u.admin or u.people } }) |r| try w.print("<label><input type=\"checkbox\" name=\"{s}\" value=\"1\"{s}> {s}</label>", .{ r[0], if (r[2]) " checked" else "", r[1] });
             try w.writeAll("</div>");
         }
         try w.print("<div class=\"checks\"><label><input type=\"checkbox\" name=\"enabled\" value=\"1\"{s}> May log in</label></div></fieldset><fieldset><legend>What they may use</legend>", .{if (u.enabled) " checked" else ""});
@@ -2265,6 +2265,10 @@ pub const App = struct {
         }
         const kind = params.get("type") orelse "helper";
         const parts = giver == null and std.mem.eql(u8, kind, "helper");
+        // Never say "saved" and drop what was ticked.
+        if (giver == null and std.mem.eql(u8, kind, "user") and (params.get("library") != null or params.get("safety") != null or params.get("people") != null)) {
+            return self.pageUsers(arena, csrf, "Nothing was saved: a User has none of those parts. Choose Helper as the type of account, or untick them.", .bad_request);
+        }
         store.put(self.gpa, arena, .{
             .chat = params.get("chat") != null,
             .fuller = params.get("fuller") != null,
@@ -6779,4 +6783,33 @@ test "checking and reloading the configuration: a bad file changes nothing" {
     const needs = try f.call(a, .POST, "/api/v1/admin/config/reload", .{ .auth = auth });
     try testing.expectEqual(http.Status.conflict, needs.status);
     try testing.expectEqualStrings("new", store.snapshot()[0].name);
+}
+
+test "account parts ticked for a plain user are refused, not dropped" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var accounts: dk.accounts.Store = .{ .io = testing.io, .data_dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
+    f.app.opts.accounts = &accounts;
+    try f.enableJobs(); // the administration may only change things with actions on
+    const cookie = try f.signIn(a);
+    const csrf = csrfOf((try f.call(a, .GET, "/users", .{ .cookie = cookie })).body);
+    const form = "application/x-www-form-urlencoded";
+    const send = "csrf={s}&new=1&name=ann&password=long+enough+words&enabled=1&max_files=1&max_mb=1&max_chats=1&max_turns=1&type={s}&library=1";
+
+    const refused = try f.call(a, .POST, "/actions/user-save", .{ .cookie = cookie, .content_type = form, .body = try std.fmt.allocPrint(a, send, .{ csrf, "user" }) });
+    try testing.expectEqual(http.Status.bad_request, refused.status);
+    try testing.expect((try accounts.load(a)).find("ann") == null);
+
+    _ = try f.call(a, .POST, "/actions/user-save", .{ .cookie = cookie, .content_type = form, .body = try std.fmt.allocPrint(a, send, .{ csrf, "helper" }) });
+    try testing.expect((try accounts.load(a)).find("ann").?.library);
+    // An administrator has every part, and the boxes say so.
+    _ = try f.call(a, .POST, "/actions/user-save", .{ .cookie = cookie, .content_type = form, .body = try std.fmt.allocPrint(a, "csrf={s}&name=ann&enabled=1&max_files=1&max_mb=1&max_chats=1&max_turns=1&type=admin", .{csrf}) });
+    const page = try f.call(a, .GET, "/users?user=ann", .{ .cookie = cookie });
+    try testing.expect(std.mem.indexOf(u8, page.body, "name=\"library\" value=\"1\" checked") != null);
 }

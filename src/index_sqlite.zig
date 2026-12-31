@@ -502,6 +502,9 @@ pub const SqliteIndex = struct {
             \\CREATE INDEX IF NOT EXISTS docs_ext ON docs(ext);
             \\CREATE INDEX IF NOT EXISTS docs_kind ON docs(kind);
             \\CREATE INDEX IF NOT EXISTS docs_modified ON docs(modified_at);
+            \\CREATE INDEX IF NOT EXISTS docs_recent ON docs(COALESCE(modified_at, published_at, indexed_at, 0) DESC, id);
+            \\CREATE INDEX IF NOT EXISTS docs_kind_recent ON docs(kind, COALESCE(modified_at, published_at, indexed_at, 0) DESC, id);
+            \\CREATE INDEX IF NOT EXISTS docs_connector_recent ON docs(connector, COALESCE(modified_at, published_at, indexed_at, 0) DESC, id);
             \\CREATE TABLE IF NOT EXISTS doc_meta(
             \\  doc   INTEGER NOT NULL,
             \\  key   TEXT NOT NULL,
@@ -1048,7 +1051,7 @@ pub const SqliteIndex = struct {
             \\  AND (?5 IS NULL OR d.content_type = ?5)
             \\  AND (?6 IS NULL OR d.connector = ?6)
         );
-        try filterSql(arena, filters, q.collections, &sql, &binds);
+        try filterSql(arena, filters, q.collections, false, &sql, &binds);
         try scopeSql(arena, q.scope, &sql, &binds);
         try sql.appendSlice(arena, self.banClause(q.safe_search));
         if (q.safe_search and self.has_meta) try sql.appendSlice(arena, self.safe_tags_clause);
@@ -1443,7 +1446,10 @@ pub const SqliteIndex = struct {
 
     /// Appends ` AND <condition>` for each filter to `sql`, with the values to
     /// bind (numbered from 9 up) in `binds`. Values never become SQL text.
-    fn filterSql(arena: Allocator, filters: []const search.Filter, colls: []const search.CollectionDef, sql: *std.ArrayList(u8), binds: *std.ArrayList(Bind)) search.Error!void {
+    ///
+    /// `browse` is a search with no words: its conditions are written so that SQLite can answer them from an index (a
+    /// condition inside COALESCE cannot be), since there is no full-text match to narrow the documents first.
+    fn filterSql(arena: Allocator, filters: []const search.Filter, colls: []const search.CollectionDef, browse: bool, sql: *std.ArrayList(u8), binds: *std.ArrayList(Bind)) search.Error!void {
         const P = struct {
             arena: Allocator,
             binds: *std.ArrayList(Bind),
@@ -1474,7 +1480,7 @@ pub const SqliteIndex = struct {
                 var one: std.ArrayList(u8) = .empty;
                 try filterClause(arena, g, pb, &one);
                 if (parts.items.len > 0) try parts.appendSlice(arena, " OR ");
-                try parts.print(arena, "COALESCE(({s}), 0)", .{one.items});
+                if (browse) try parts.print(arena, "({s})", .{one.items}) else try parts.print(arena, "COALESCE(({s}), 0)", .{one.items});
             };
             try any_of.print(arena, " AND ({s})", .{parts.items});
         }
@@ -1491,6 +1497,12 @@ pub const SqliteIndex = struct {
             var cl: std.ArrayList(u8) = .empty;
             try filterClause(arena, f, pb, &cl);
             if (cl.items.len == 0) continue;
+            if (browse and !f.negate) {
+                // A tag or field is rare: start from the documents that have it, not by asking every document.
+                const exists = "EXISTS (SELECT 1 FROM doc_meta m WHERE m.doc = d.rowid AND ";
+                if (std.mem.startsWith(u8, cl.items, exists)) try sql.print(arena, " AND d.rowid IN (SELECT m.doc FROM doc_meta m WHERE {s}", .{cl.items[exists.len..]}) else try sql.print(arena, " AND ({s})", .{cl.items});
+                continue;
+            }
             // A document without the property does not satisfy the condition, and does satisfy its negation.
             try sql.print(arena, " AND {s}COALESCE(({s}), 0)", .{ if (f.negate) "NOT " else "", cl.items });
         }
@@ -1764,8 +1776,11 @@ pub const SqliteIndex = struct {
             \\  AND (?5 IS NULL OR d.content_type = ?5)
             \\  AND (?6 IS NULL OR d.connector = ?6)
         );
-        try filterSql(arena, filters, q.collections, &sql, &binds);
+        try filterSql(arena, filters, q.collections, !text_mode, &sql, &binds);
+        const scope_at = sql.items.len;
         try scopeSql(arena, q.scope, &sql, &binds);
+        // Browsing, what the caller may see is checked while reading newest first, not looked up source by source and sorted.
+        if (!text_mode) if (std.mem.indexOfPos(u8, sql.items, scope_at, "d.connector IN")) |i| try sql.insert(arena, i, '+');
         try sql.appendSlice(arena, self.banClause(q.safe_search));
         if (q.safe_search and self.has_meta) try sql.appendSlice(arena, self.safe_tags_clause);
         if (q.sort != .relevance and q.sort != .title and !self.has_meta) return error.InvalidQuery; // an old index: `rebuild` upgrades it
@@ -3208,6 +3223,25 @@ test "a search made only of filters lists matches, newest first; an old index re
     try testing.expect(plain.hits.len == 3);
 }
 
+test "browsing with no words narrows by tag, source and what the caller may see" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var idx = try SqliteIndex.open(":memory:", .{});
+    defer idx.close();
+    try putDoc(&idx, .{ .connector = "c", .source_id = "1", .title = "Tagged", .text = "one", .extra = &.{.{ .key = "tag", .value = "x" }} });
+    try putDoc(&idx, .{ .connector = "c", .source_id = "2", .title = "Plain", .text = "two" });
+    try putDoc(&idx, .{ .connector = "d", .source_id = "3", .title = "Other", .text = "three", .extra = &.{.{ .key = "tag", .value = "x" }} });
+    const tag: search.Filter = .{ .field = .tag, .text = "x" };
+    const both = try idx.searcher().search(a, .{ .text = "", .filters = &.{tag} });
+    try testing.expectEqual(@as(usize, 2), both.hits.len);
+    const seen = try idx.searcher().search(a, .{ .text = "", .filters = &.{tag}, .scope = &.{"c"} });
+    try testing.expectEqual(@as(usize, 1), seen.hits.len);
+    try testing.expectEqualStrings("Tagged", seen.hits[0].title.?);
+    const either = try idx.searcher().search(a, .{ .text = "", .filters = &.{ .{ .field = .source, .text = "c" }, .{ .field = .source, .text = "d" } } });
+    try testing.expectEqual(@as(usize, 3), either.hits.len);
+}
+
 test "the metadata columns are added to an older index, and removal clears tags" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -3215,7 +3249,7 @@ test "the metadata columns are added to an older index, and removal clears tags"
     var idx = try SqliteIndex.open(":memory:", .{});
     defer idx.close();
     // An index as it was before filters.
-    try idx.exec("DROP TABLE doc_meta; DROP INDEX docs_domain; DROP INDEX docs_ext; DROP INDEX docs_kind; DROP INDEX docs_modified; ALTER TABLE docs DROP COLUMN modified_at; ALTER TABLE docs DROP COLUMN indexed_at; ALTER TABLE docs DROP COLUMN author; ALTER TABLE docs DROP COLUMN size; ALTER TABLE docs DROP COLUMN ext; ALTER TABLE docs DROP COLUMN domain; ALTER TABLE docs DROP COLUMN path; ALTER TABLE docs DROP COLUMN kind;");
+    try idx.exec("DROP TABLE doc_meta; DROP INDEX docs_domain; DROP INDEX docs_ext; DROP INDEX docs_kind; DROP INDEX docs_modified; DROP INDEX docs_recent; DROP INDEX docs_kind_recent; DROP INDEX docs_connector_recent; ALTER TABLE docs DROP COLUMN modified_at; ALTER TABLE docs DROP COLUMN indexed_at; ALTER TABLE docs DROP COLUMN author; ALTER TABLE docs DROP COLUMN size; ALTER TABLE docs DROP COLUMN ext; ALTER TABLE docs DROP COLUMN domain; ALTER TABLE docs DROP COLUMN path; ALTER TABLE docs DROP COLUMN kind;");
     try testing.expect(!idx.detectMeta());
     try idx.migrateMeta();
     try testing.expect(idx.detectMeta());
