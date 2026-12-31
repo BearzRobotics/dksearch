@@ -1,0 +1,15 @@
+# /etc/dinit.d/dksearch
+#
+# The search interface and (if configured) the administration interface, under dinit.
+# Start and enable: `dinitctl enable dksearch`. See docs/deploy/README.md.
+type = process
+command = /usr/local/bin/dksearch serve --config /etc/dksearch/dksearch.toml
+working-dir = /var/lib/dksearch
+run-as = dksearch
+logfile = /var/log/dksearch.log
+# SIGTERM starts a graceful stop (requests in flight get shutdown_grace_ms).
+term-signal = TERM
+stop-timeout = 30
+restart = on-failure
+smooth-recovery = true
+restart-delay = 2

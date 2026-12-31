@@ -917,6 +917,38 @@ pub fn textParts(arena: Allocator, text: []const u8, max: usize) Allocator.Error
     return out.items;
 }
 
+/// What an administrator turns on and off while the server runs, kept in `data_dir/chat.json`.
+pub const Switch = struct {
+    /// The chat answers. Off, nothing is asked of the model and it is put out of memory.
+    on: bool = true,
+    /// Minutes the model stays in memory after the last question, 1-1440.
+    idle_minutes: u32 = 5,
+};
+
+pub const switch_file = "chat.json";
+
+/// A missing file is the default. One that cannot be read or understood leaves the chat off: it may be what says so.
+pub fn loadSwitch(io: Io, arena: Allocator, data_dir: []const u8) Allocator.Error!Switch {
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ data_dir, switch_file });
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(4096)) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.FileNotFound => .{},
+        else => .{ .on = false },
+    };
+    var s = std.json.parseFromSliceLeaky(Switch, arena, bytes, .{ .ignore_unknown_fields = true }) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => .{ .on = false },
+    };
+    s.idle_minutes = std.math.clamp(s.idle_minutes, 1, 1440);
+    return s;
+}
+
+pub fn saveSwitch(io: Io, arena: Allocator, data_dir: []const u8, s: Switch) !void {
+    const path = try std.fmt.allocPrint(arena, "{s}/{s}", .{ data_dir, switch_file });
+    const bytes = try std.fmt.allocPrint(arena, "{f}\n", .{std.json.fmt(s, .{})});
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
+}
+
 pub const Service = struct {
     client: *ollama.Client,
     model: []const u8,
@@ -936,6 +968,15 @@ pub const Service = struct {
     /// Sources an answer does not draw on unless the person picks them (`[answers] leave_out`): names separated by
     /// `;`, a `*` at the end standing for anything.
     leave_out: []const u8 = "",
+    /// Turned off by an administrator (`Switch.on`).
+    off: std.atomic.Value(bool) = .init(false),
+
+    /// Takes the switch into use. Turning the chat off also asks Ollama to drop the model now.
+    pub fn apply(self: *Service, arena: Allocator, s: Switch) void {
+        self.off.store(!s.on, .release);
+        self.client.keep_alive_s.store(s.idle_minutes * 60, .release);
+        if (!s.on) self.client.unload(arena, self.model) catch {}; // not running: nothing is loaded
+    }
 
     pub fn leftOut(self: *const Service, source: []const u8) bool {
         var it = std.mem.splitScalar(u8, self.leave_out, ';');
@@ -1314,4 +1355,20 @@ test "a citation after the full stop stays with its sentence, and wrong numbers 
     const passage = "A tenant may not be evicted without 30 days written notice from the landlord.";
     const got = try claims(a, "A tenant may be evicted without 90 days written notice from the landlord [1]. A tenant may not be evicted without 30 days written notice [1]. A tenant may be evicted without 30 days written notice from the landlord [1].", &.{passage}, &.{""});
     try std.testing.expect(!got[0].supported and got[1].supported and !got[2].supported);
+}
+
+test "the chat switch: missing means on, saved is read back, damaged means off" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    try testing.expect((try loadSwitch(testing.io, a, dir)).on);
+    try saveSwitch(testing.io, a, dir, .{ .on = false, .idle_minutes = 30 });
+    const read = try loadSwitch(testing.io, a, dir);
+    try testing.expect(!read.on);
+    try testing.expectEqual(@as(u32, 30), read.idle_minutes);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = switch_file, .data = "{" });
+    try testing.expect(!(try loadSwitch(testing.io, a, dir)).on);
 }

@@ -208,7 +208,7 @@ pub const App = struct {
     /// A fixed label for the access log; never the URL.
     pub fn label(target: []const u8) []const u8 {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
-        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/actions/config-check", "/actions/config-reload", "/actions/docserver", "/actions/docserver-test", "/actions/editor", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
+        for ([_][]const u8{ "/", "/logs", "/api/v1/admin/events", "/jobs", "/jobs/skipped", "/api/v1/admin/jobs/skipped", "/sources", "/sources/new", "/sources/edit", "/actions/sources", "/actions/source-test", "/api/v1/admin/sources/test", "/actions/config-check", "/actions/config-reload", "/actions/docserver", "/actions/docserver-test", "/actions/editor", "/api/v1/admin/config/check", "/api/v1/admin/config/reload", "/settings", "/actions/settings", "/maintenance", "/actions/maintenance", "/access", "/users", "/actions/user-save", "/actions/user-remove", "/actions/user-login", "/actions/user-settings", "/actions/key-add", "/actions/key-remove", "/actions/peer-test", "/actions/peer-edit", "/actions/collection-edit", "/docs", "/actions/embed", "/findimage", "/actions/findimage", "/chat-test", "/open-search", "/safesearch", "/actions/safesearch", "/actions/safesearch-pin", "/actions/safesearch-lists", "/zim", "/actions/zim", "/actions/zim-remove", "/actions/zim-folder", "/downloads", "/actions/legal-download", "/models", "/actions/model-pull", "/actions/model-remove", "/actions/model-use", "/actions/chat-switch", "/api/v1/admin/maintenance", "/login", "/logout", "/actions/import", "/actions/cancel", "/actions/background", "/search", "/api/v1/admin/search", "/assets/style.css", "/assets/admin.js", "/api/v1/admin/status", "/api/v1/admin/sources", "/api/v1/admin/jobs", "/api/v1/admin/imports", "/api/v1/admin/imports/cancel" }) |known| {
             if (std.mem.eql(u8, path, known)) return known;
         }
         return "other";
@@ -216,7 +216,7 @@ pub const App = struct {
 
     // --------------------------------------------------------- routing
 
-    const Route = enum { dashboard, action_config_check, action_config_reload, action_docserver, action_docserver_test, action_editor, api_config_check, api_config_reload, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
+    const Route = enum { dashboard, action_config_check, action_config_reload, action_docserver, action_docserver_test, action_editor, api_config_check, api_config_reload, action_source_test, api_source_test, logs_page, api_events, jobs, jobs_skipped, api_jobs_skipped, sources_page, sources_new, source_edit, action_sources, settings_page, action_settings, maintenance, action_maintenance, docs_page, action_embed, findimage_page, action_findimage, safesearch_page, action_safe_toggle, action_safe_pin, action_safe_lists, action_blocklists, action_restart, action_owner_password, action_thumbs_clear, action_zim_unqueue, action_zim_remove, chat_test, open_search, zim_page, crawl_page, action_zim, action_zim_folder, downloads_page, action_legal_download, models_page, action_model_pull, action_model_remove, action_model_use, action_chat_switch, access_page, users_page, action_user_save, action_user_remove, action_user_login, action_user_settings, action_peer_test, action_peer_edit, action_collection_edit, action_key_add, action_key_remove, api_maintenance, login, logout, style, brand_style, brand_logo, brand_favicon, script, api_status, api_sources, api_jobs, action_import, action_cancel, action_background, api_imports, api_imports_cancel, search_test, api_search, other };
 
     /// Anything not named here is for administrators alone.
     fn areaOf(route: Route) Area {
@@ -271,6 +271,7 @@ pub const App = struct {
             .{ "/actions/model-pull", .action_model_pull },
             .{ "/actions/model-remove", .action_model_remove },
             .{ "/actions/model-use", .action_model_use },
+            .{ "/actions/chat-switch", .action_chat_switch },
             .{ "/actions/collection-edit", .action_collection_edit },
             .{ "/actions/key-remove", .action_key_remove },
             .{ "/zim", .zim_page },
@@ -357,7 +358,7 @@ pub const App = struct {
             else => {},
         }
 
-        const post_only = route == .action_docserver or route == .action_docserver_test or route == .action_editor or route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
+        const post_only = route == .action_docserver or route == .action_docserver_test or route == .action_editor or route == .action_config_check or route == .action_config_reload or route == .api_config_check or route == .api_config_reload or route == .action_source_test or route == .api_source_test or route == .action_import or route == .action_cancel or route == .api_imports_cancel or route == .action_maintenance or route == .action_zim or route == .action_zim_folder or route == .action_legal_download or route == .action_embed or route == .action_findimage or route == .action_safe_toggle or route == .action_safe_pin or route == .action_safe_lists or route == .action_blocklists or route == .action_restart or route == .action_owner_password or route == .action_user_save or route == .action_user_remove or route == .action_user_login or route == .action_user_settings or route == .action_thumbs_clear or route == .action_zim_unqueue or route == .action_zim_remove or route == .action_background or route == .action_peer_test or route == .action_peer_edit or route == .action_model_pull or route == .action_model_remove or route == .action_model_use or route == .action_chat_switch or route == .action_collection_edit or route == .action_key_add or route == .action_key_remove or route == .api_maintenance or route == .action_sources or route == .action_settings;
         if (post_only and req.method != .POST) return methodNotAllowed(arena, is_api, "POST");
         if (route == .api_imports and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
         if (route == .api_sources and !head_ok and req.method != .POST) return methodNotAllowed(arena, true, "GET, HEAD, POST");
@@ -436,6 +437,7 @@ pub const App = struct {
             .action_model_pull => self.modelAction(arena, req, auth, .pull),
             .action_model_remove => self.modelAction(arena, req, auth, .remove),
             .action_model_use => self.modelAction(arena, req, auth, .use),
+            .action_chat_switch => self.chatSwitchAction(arena, req, auth),
             .access_page => self.pageAccessFull(arena, csrf, null, null, t.params.get("suggest") != null),
             .action_peer_test => self.testPeer(arena, req, auth),
             .action_peer_edit => self.editPeer(arena, req, auth),
@@ -3513,6 +3515,34 @@ pub const App = struct {
         return handler.htmlResponse(arena, .ok, aw.written());
     }
 
+    /// Turning the chat off and on, and how long its model stays in memory.
+    fn writeChatSwitch(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
+        const public = self.public.load(.acquire) orelse return;
+        if (public.answers == null) return;
+        const token = csrf orelse return;
+        const now = try dk.answer.loadSwitch(self.io, arena, self.opts.data_dir);
+        try w.print("<section class=\"card\"><h2>Chat</h2><p>The chat is <strong>{s}</strong>.</p><p class=\"muted\">Off, nothing is asked of the model and it is put out of memory at once; search works as usual and saved chats are kept. On, the model is loaded by the first question and leaves memory after the minutes below without one. Both apply without a restart.</p><form class=\"stack\" action=\"/actions/chat-switch\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"", .{if (now.on) "on" else "off"});
+        try html.writeEscaped(w, token);
+        try w.print("\"><label class=\"check\"><input type=\"checkbox\" name=\"on\" value=\"1\"{s}> The chat is on</label><label>Keep the model in memory for (minutes)<input type=\"number\" name=\"idle_minutes\" min=\"1\" max=\"1440\" value=\"{d}\"></label><div><button type=\"submit\" class=\"btn\">Save</button></div></form></section>", .{ if (now.on) " checked" else "", now.idle_minutes });
+    }
+
+    /// `POST /actions/chat-switch`: saves the switch and takes it into use.
+    fn chatSwitchAction(self: *App, arena: Allocator, req: server.Request, auth: Auth) error{OutOfMemory}!Response {
+        const params = switch (try self.checkAction(arena, req, auth, false)) {
+            .ok => |p| p,
+            .refused => |r| return r,
+        };
+        const csrf = try csrfCopy(arena, auth);
+        const public = self.public.load(.acquire);
+        const service = (if (public) |p| p.answers else null) orelse return actionFailure(arena, false, .{ .status = .conflict, .code = "no_chat", .message = "this server does not write answers" });
+        const minutes = std.fmt.parseInt(u32, params.get("idle_minutes") orelse "", 10) catch 0;
+        if (minutes < 1 or minutes > 1440) return self.pageModels(arena, csrf, "Give 1 to 1440 minutes; nothing was changed.", null);
+        const now: dk.answer.Switch = .{ .on = params.get("on") != null, .idle_minutes = minutes };
+        dk.answer.saveSwitch(self.io, arena, self.opts.data_dir, now) catch return actionFailure(arena, false, .{ .status = .internal_server_error, .code = "not_saved", .message = "the setting could not be written; nothing was changed" });
+        service.apply(arena, now);
+        return self.pageModels(arena, csrf, if (now.on) "Saved. The chat is on." else "Saved. The chat is off and its model is leaving memory.", null);
+    }
+
     /// The steps to AI search (search by meaning): a model, its vectors, the switch on the search page.
     fn writeAiSearch(self: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
         const model = self.opts.embeddings_model;
@@ -3575,6 +3605,7 @@ pub const App = struct {
             try w.writeAll("</p>");
         }
         try w.writeAll("<p class=\"muted\">Models for semantic search and written answers run in <a href=\"https://ollama.com\">Ollama</a>, a separate program you install and start yourself; dksearch never starts it and never downloads a model unless you press the button.</p>");
+        try self.writeChatSwitch(arena, w, csrf);
         // The steps to AI search come first and show whether or not Ollama answers.
         try self.writeAiSearch(arena, w, csrf);
         const client = dk.ollama.Client.init(self.gpa, self.io, self.opts.ollama_url) catch return error.OutOfMemory;

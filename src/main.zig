@@ -2175,6 +2175,7 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     if (cfg.answers.enabled) {
         ollama_client = dk.ollama.Client.init(gpa, io, if (cfg.ollama) |o| o.url else dk.ollama.default_url) catch return exit_io;
         answer_service = .{ .client = ollama_client.?, .model = cfg.answers.model, .passages = cfg.answers.passages, .max_chars = cfg.answers.max_chars, .timeout_s = cfg.answers.timeout_s, .max_per_minute = cfg.answers.max_per_minute, .io = io, .translate_to = if (cfg.answers.translate) cfg.answers.translate_language else null, .leave_out = cfg.answers.leave_out, .check = cfg.answers.check_passages };
+        answer_service.apply(arena_state.allocator(), dk.answer.loadSwitch(io, arena_state.allocator(), cfg.data_dir) catch return exit_io);
     }
     defer if (ollama_client) |c| c.deinit();
     var source_stats = dk.sourcestats.Cache.init(gpa, io);

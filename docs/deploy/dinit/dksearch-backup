@@ -1,0 +1,11 @@
+# /etc/dinit.d/dksearch-backup
+#
+# Writes a verified snapshot of state.db and content.db into a new directory under
+# /var/backups/dksearch (which must exist and belong to the dksearch user). dinit has
+# no timers: run `dinitctl start dksearch-backup` from cron for a daily backup.
+type = scripted
+command = /bin/sh -c "exec /usr/local/bin/dksearch backup --config /etc/dksearch/dksearch.toml /var/backups/dksearch/$$(date +%F-%H%M%S)"
+run-as = dksearch
+logfile = /var/log/dksearch-backup.log
+start-timeout = 0
+restart = false

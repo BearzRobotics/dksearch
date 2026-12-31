@@ -48,6 +48,20 @@ pub const Client = struct {
     io: Io,
     base: []const u8,
     http: if (have_http) std.http.Client else void,
+    /// Seconds a model stays in memory after a chat request; 0 leaves it to Ollama's own setting.
+    keep_alive_s: std.atomic.Value(u32) = .init(0),
+
+    fn keepAlive(self: *const Client) ?u32 {
+        const s = self.keep_alive_s.load(.acquire);
+        return if (s == 0) null else s;
+    }
+
+    /// Asks Ollama to drop `model` from memory.
+    pub fn unload(self: *Client, arena: Allocator, model: []const u8) Error!void {
+        if (!validModelName(model)) return error.Refused;
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .keep_alive = @as(u32, 0) }, .{})});
+        _ = try self.call(arena, "/api/generate", .{ .body = body });
+    }
 
     pub fn init(gpa: Allocator, io: Io, url: []const u8) !*Client {
         const self = try gpa.create(Client);
@@ -174,7 +188,7 @@ pub const Client = struct {
         if (!validModelName(model)) return error.Refused;
         const Msg = struct { role: []const u8, content: []const u8, images: ?[]const []const u8 = null };
         const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user, .images = if (images.len > 0) images else null } };
-        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = false, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{ .emit_null_optional_fields = false })});
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = false, .think = false, .keep_alive = self.keepAlive(), .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{ .emit_null_optional_fields = false })});
         const answer = try self.call(arena, "/api/chat", .{ .body = body, .timeout_s = timeout_s, .max_bytes = 4 * 1024 * 1024 });
         return parseChat(arena, answer);
     }
@@ -190,7 +204,7 @@ pub const Client = struct {
         if (!validModelName(model)) return error.Refused;
         const Msg = struct { role: []const u8, content: []const u8, images: ?[]const []const u8 = null };
         const msgs = [_]Msg{ .{ .role = "system", .content = system }, .{ .role = "user", .content = user, .images = if (images.len > 0) images else null } };
-        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = true, .think = false, .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{ .emit_null_optional_fields = false })});
+        const body = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(.{ .model = model, .messages = &msgs, .stream = true, .think = false, .keep_alive = self.keepAlive(), .options = .{ .temperature = 0.2, .num_ctx = answer_context_tokens } }, .{ .emit_null_optional_fields = false })});
         var buffer: [2]StreamTask = undefined;
         var select: Io.Select(StreamTask) = .init(self.io, &buffer);
         select.concurrent(.done, streamCall, .{ self, arena, body, sink }) catch return error.Unreachable;

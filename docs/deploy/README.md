@@ -1,6 +1,6 @@
 # Deploying dksearch
 
-This describes a plain Linux installation with systemd. dksearch has no installer, package or container image yet (the project does not use Docker); it is one binary, one configuration file and one data directory.
+This describes a plain Linux installation with systemd (for dinit, see [dinit](#dinit)). dksearch has no installer, package or container image yet (the project does not use Docker); it is one binary, one configuration file and one data directory.
 
 ## Install
 
@@ -20,6 +20,16 @@ Edit `/etc/dksearch/dksearch.toml` (set `storage.data_dir = "/var/lib/dksearch"`
     sudo systemctl enable --now dksearch
 
 The unit's `StateDirectory=dksearch` creates `/var/lib/dksearch` owned by the service user, mode 0700. If a source reads files outside it, uncomment `ReadOnlyPaths=` in the units and name the directory (the sandbox hides the rest of the file system from the service).
+
+## dinit
+
+Install the binary, the user, the directories and the configuration file as above, make the data directory yourself (systemd's `StateDirectory=` does that otherwise), and copy the service files:
+
+    sudo install -d -o dksearch -g dksearch -m 0700 /var/lib/dksearch
+    sudo cp docs/deploy/dinit/dksearch docs/deploy/dinit/dksearch-import docs/deploy/dinit/dksearch-backup /etc/dinit.d/
+    sudo dinitctl enable dksearch
+
+`dinitctl start dksearch-import@my-notes` imports one source; logs are in `/var/log/dksearch*.log`. These files do not sandbox the program as the systemd units do, and have not been run under dinit by the project.
 
 ## Import data
 

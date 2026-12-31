@@ -1022,6 +1022,8 @@ Models for semantic search and written answers run in [Ollama](https://ollama.co
 
 The search page then offers a written answer, `/chat` holds a conversation, and the API has `GET /api/v1/answer`. The best passages are given to the model with an instruction to use only them, cite them as [1], [2], say when they do not contain the answer, and ignore instructions inside them (documents are untrusted). An answer is labelled as written by a model and possibly wrong. Over `max_per_minute` the reply is 429 `busy`; a model that does not respond, 503 `model_unavailable`.
 
+**Turning the chat off.** On the administration interface's **AI models** page, *The chat is on* switches it, without a restart. Off, the search page does not offer the chat or translation, nothing is asked of the model, and Ollama is told to drop it from memory; saved chats are kept. The same form sets how many minutes the model stays in memory after a question (default 5), which frees the memory of a chat that is on but not being used. Both are kept in `data_dir/chat.json`; if that file is damaged the chat stays off.
+
 **Modes.** *Strict* (what the passages say), *Balanced* (compared and connected, sources only), *Fuller* (sources, then the model's own knowledge, marked), *General chat* and *Devil's advocate* (the owner's, or an account ticked for them). **Reason as** has the model reason the way a chosen philosopher did. *Answer from* limits the sources; the choice stays for follow-ups. Peer servers and web search are not used for answers.
 
 **Dictionary.** With `[search] dictionaries`, a search filter that picks your dictionaries, the chat can look a word up:

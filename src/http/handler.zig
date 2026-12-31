@@ -230,6 +230,8 @@ pub const Services = struct {
     draft_fetch: *const fn (Allocator, std.Io, []const u8) error{OutOfMemory}!?[]const u8 = dk.docservertest.fetchSaved,
     /// The optional AI answer over retrieved passages (`[answers]`; null when off).
     answers: ?*dk.answer.Service = null,
+    /// There is a chat, and it is turned off.
+    chat_off: bool = false,
     /// Other search engines as a fallback (opt-in; null when `[fallback]` is off).
     fallback: ?*const dk.fallback.Settings = null,
     /// This node's identity (signs answers to callers that sent a nonce) and the nonces already seen (so a signed
@@ -589,6 +591,11 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
     var services = services_in;
     services.request_target = target;
     services.accept_language = caller.accept_language;
+    // Turned off by an administrator: nothing here offers or asks the model.
+    if (services.answers) |svc| if (svc.off.load(.acquire)) {
+        services.answers = null;
+        services.chat_off = true;
+    };
     const regex = services.regex;
     const t = query.parseTarget(arena, target) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -1527,6 +1534,7 @@ pub const Tried = struct { answer: ?[]const u8 = null, why: []const u8 = "", mod
 /// `question` answered as the chat would answer it for someone who may see every source. Nothing is kept.
 pub fn tryAnswer(arena: Allocator, searcher: dk.search.Searcher, public: Services, question: []const u8, full: bool) error{OutOfMemory}!Tried {
     var services = public;
+    if (services.answers) |svc| if (svc.off.load(.acquire)) return .{ .why = "The chat is turned off (AI models page)." };
     services.scope = .{};
     services.safe = false;
     services.throttled = false;
@@ -4509,6 +4517,7 @@ fn chatFile(arena: Allocator, services: Services, params: query.Params) error{Ou
 }
 
 fn chatRefused(arena: Allocator, services: Services) error{OutOfMemory}!?Response {
+    if (services.chat_off) return try htmlError(arena, .service_unavailable, "Chat is off", "The chat is turned off. An administrator can turn it on again on the AI models page. Search works as usual, and saved chats are kept.");
     if (services.answers == null) return try htmlError(arena, .not_found, "Not found", "This server does not write answers.");
     if (services.user) |u| if (!u.chat) return try htmlError(arena, .forbidden, "Forbidden", "Your account may search, but not use the chat.");
     if (services.scope.none()) {
@@ -9272,4 +9281,20 @@ test "define: in the search box leads to the dictionary page, which shows a Star
     const page = handleSigned(a, idx.searcher(), services, .GET, "/dictionary?q=lantern", null, .{});
     try testing.expect(std.mem.indexOf(u8, page.body, "Invented Dictionary") != null);
     try testing.expect(std.mem.indexOf(u8, page.body, body) != null);
+}
+
+test "a chat that is turned off is not offered and asks the model nothing" {
+    var fake: FakeSearch = .{ .result = .{ .hits = &.{}, .has_more = false } };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const client = try dk.ollama.Client.init(testing.allocator, testing.io, "http://127.0.0.1:1");
+    defer client.deinit();
+    var svc: dk.answer.Service = .{ .client = client, .model = "m", .passages = 3, .max_chars = 1000, .timeout_s = 5, .max_per_minute = 5, .io = testing.io };
+    svc.off.store(true, .release);
+    const services: Services = .{ .answers = &svc };
+    const home = handleServices(a, fake.searcher(), services, .GET, "/");
+    try testing.expect(std.mem.indexOf(u8, home.body, "name=\"answer\"") == null);
+    const asked = handleServices(a, fake.searcher(), services, .GET, "/search?q=anything&answer=1");
+    try testing.expect(std.mem.indexOf(u8, asked.body, "class=\"answer") == null);
 }

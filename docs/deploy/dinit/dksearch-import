@@ -1,0 +1,14 @@
+# /etc/dinit.d/dksearch-import
+#
+# Imports one configured source: `dinitctl start dksearch-import@my-notes`.
+# It runs once; starting the service waits until the import is done.
+type = scripted
+command = /usr/local/bin/dksearch import --config /etc/dksearch/dksearch.toml $1
+working-dir = /var/lib/dksearch
+run-as = dksearch
+logfile = /var/log/dksearch-import.log
+# An import may take hours. SIGTERM cancels cleanly and saves the position.
+start-timeout = 0
+term-signal = TERM
+stop-timeout = 120
+restart = false
