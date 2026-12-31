@@ -240,6 +240,12 @@ const known = [_]Written{
     constitution("us", "US Const"),                     constitution("mi", "Mich. Const."),
     constitution("mi", "Mich Const"),                   constitution("mi", "Const. 1963"),
     constitution("mi", "Const 1963"),
+    // Jury instructions.
+    w("other", "mcivji", "M Civ JI"),                   w("other", "mcivji", "M. Civ. J.I."),
+    w("other", "mcivji", "Mich Civ JI"),                w("other", "mcrimji", "M Crim JI"),
+    w("other", "mcrimji", "M. Crim. J.I."),             w("other", "mcrimji", "Mich Crim JI"),
+    w("other", "sji", "SJI"),                           w("other", "sji2d", "SJI2d"),
+    w("other", "cji", "CJI"),                           w("other", "cji2d", "CJI2d"),
 };
 
 /// Reporters, without their full stops and spaces.
@@ -688,6 +694,266 @@ fn authorities(arena: Allocator, style: Style, t: []const u8, out: *std.ArrayLis
     }
 }
 
+// ---------------------------------------------------------------- books, articles and the like
+
+/// Where the run of capitalized words ending at `end` begins (an author, or the name of a code or dictionary);
+/// `end` when there is none.
+fn authorStart(t: []const u8, end: usize) usize {
+    var at = end;
+    var start = end;
+    var count: usize = 0;
+    while (at > 0 and count < 10) : (count += 1) {
+        const space = std.mem.lastIndexOfScalar(u8, t[0..at], ' ');
+        const from = if (space) |s| s + 1 else 0;
+        var word = t[from..at];
+        const opened = word.len > 0 and (word[0] == '(' or word[0] == '"' or word[0] == '[');
+        if (opened) word = word[1..];
+        if (word.len == 0) break;
+        const tail = word[word.len - 1];
+        if (tail == ';' or tail == ':' or tail == ',' or tail == ')') break;
+        const initial = word.len == 2 and std.ascii.isUpper(word[0]) and tail == '.';
+        if (tail == '.' and !initial and !oneOf(word, &.{ "Jr.", "Sr.", "St.", "Co.", "Inc." })) break;
+        if (oneOf(word, &signals)) break;
+        const joins = oneOf(word, &.{ "&", "and", "of" });
+        if (!std.ascii.isUpper(word[0]) and !joins) break;
+        if (!joins) start = @intFromPtr(word.ptr) - @intFromPtr(t.ptr);
+        if (opened) break;
+        at = space orelse break;
+    }
+    return start;
+}
+
+/// Whether `text` reads as a title: its words are capitalized, but for the small ones.
+fn titleLike(text: []const u8) bool {
+    var words = std.mem.tokenizeScalar(u8, text, ' ');
+    var count: usize = 0;
+    while (words.next()) |word| : (count += 1) {
+        if (std.ascii.isLower(word[0]) and !oneOf(word, &.{ "of", "and", "the", "on", "in", "a", "an", "for", "to", "or", "at", "by", "with", "from", "under", "v", "v." })) return false;
+    }
+    return count > 0;
+}
+
+/// The number after a `§` or `No` at `i`, and where it ends with its subsections.
+fn sectionNumber(style: Style, t: []const u8, i: usize) ?struct { from: usize, end: usize, whole: usize } {
+    const from = skipSign(t, i);
+    const end = numberAt(t, from) orelse return null;
+    const whole = partsAt(t, end);
+    return .{ .from = from, .end = if (style.subsections) whole else end, .whole = whole };
+}
+
+fn addCite(arena: Allocator, out: *std.ArrayList(Found), at: usize, kind: []const u8, text: []const u8, name: []const u8) Allocator.Error!void {
+    var key: std.ArrayList(u8) = .empty;
+    for (text) |c| if (c != ' ' and c != ',' and c != '.') try key.append(arena, std.ascii.toLower(c));
+    try out.append(arena, .{ .at = at, .how = .full, .kind = kind, .key = key.items, .text = text, .name = name });
+}
+
+fn secondary(arena: Allocator, style: Style, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    try restatements(arena, style, t, out);
+    try attorneyGeneral(arena, t, out);
+    try ordinances(arena, style, t, out);
+    try dictionaries(arena, t, out);
+    try articles(arena, t, out);
+    try treatises(arena, style, t, out);
+}
+
+/// `Restatement (Second) of Torts, § 402A`.
+fn restatements(arena: Allocator, style: Style, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, t, from, "Restatement")) |at| {
+        from = at + 1;
+        // One Restatement, not a heading about them.
+        const next = t[at + "Restatement".len ..];
+        for ([_][]const u8{ " (", " of ", " 2d", " 3d", " Second", " Third" }) |form| {
+            if (std.mem.startsWith(u8, next, form)) break;
+        } else continue;
+        const sign = std.mem.indexOfPos(u8, t, at, "\u{a7}") orelse return;
+        if (sign - at > 100 or std.mem.indexOf(u8, t[at..sign], "; ") != null) continue;
+        const n = sectionNumber(style, t, sign) orelse continue;
+        try addCite(arena, out, at, "other", t[at..n.end], "");
+    }
+}
+
+/// `OAG, 2001, No 7000` and `Op Atty Gen No. 7000`.
+fn attorneyGeneral(arena: Allocator, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    for ([_][]const u8{ "OAG", "Op Atty Gen", "Op. Atty. Gen.", "Op Att'y Gen", "Op. Att'y Gen.", "Op. Att\u{2019}y Gen.", "Op. Mich. Att'y Gen." }) |lead| {
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, t, from, lead)) |at| {
+            from = at + lead.len;
+            if (at > 0 and std.ascii.isAlphanumeric(t[at - 1])) continue;
+            // Only years and punctuation stand before the number.
+            var i = from;
+            while (i < t.len and i - from < 40 and (std.ascii.isDigit(t[i]) or std.mem.indexOfScalar(u8, " ,-", t[i]) != null or std.mem.startsWith(u8, t[i..], "\u{2013}"))) i += if (t[i] < 0x80) 1 else 3;
+            if (!std.mem.startsWith(u8, t[i..], "No")) continue;
+            i += 2;
+            while (i < t.len and (t[i] == '.' or t[i] == ' ')) i += 1;
+            const end = numberAt(t, i) orelse continue;
+            try addCite(arena, out, at, "other", t[at..end], "");
+        }
+    }
+}
+
+/// `Grand Rapids Code, § 1.5`, `Detroit Ordinance § 3-2-1`, `City of Troy Code of Ordinances, § 88.1`.
+fn ordinances(arena: Allocator, style: Style, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    for ([_][]const u8{ "Code of Ordinances", "Code", "Ordinance", "Ordinances" }) |word| {
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, t, from, word)) |at| {
+            from = at + word.len;
+            if (at < 2 or t[at - 1] != ' ') continue;
+            var i = from;
+            if (i < t.len and t[i] == ',') i += 1;
+            while (i < t.len and t[i] == ' ') i += 1;
+            if (!std.mem.startsWith(u8, t[i..], "\u{a7}")) continue;
+            const start = authorStart(t, at - 1);
+            // `Code of Ordinances` is taken whole, not again at its last word.
+            if (start == at - 1 or std.mem.endsWith(u8, t[0 .. at - 1], "Code of")) continue;
+            const n = sectionNumber(style, t, i) orelse continue;
+            try addCite(arena, out, start, "statutes", t[start..n.end], "");
+        }
+    }
+}
+
+/// `Black's Law Dictionary (11th ed)`.
+fn dictionaries(arena: Allocator, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, t, from, "Dictionary")) |at| {
+        from = at + "Dictionary".len;
+        if (at < 2 or t[at - 1] != ' ') continue;
+        const start = authorStart(t, at - 1);
+        if (start == at - 1) continue;
+        var end = from;
+        if (std.mem.startsWith(u8, t[end..], " of ")) {
+            var i = end + 4;
+            while (i < t.len) {
+                const stop = std.mem.indexOfAnyPos(u8, t, i, " ,.;:()") orelse t.len;
+                const word = t[i..stop];
+                if (word.len == 0 or !titleLike(word)) break;
+                if (std.ascii.isUpper(word[0])) end = stop;
+                if (stop >= t.len or t[stop] != ' ') break;
+                i = stop + 1;
+            }
+        }
+        const text = t[start..end];
+        if (std.mem.startsWith(u8, t[end..], " (")) if (std.mem.indexOfScalarPos(u8, t, end, ')')) |close| {
+            if (close - end <= 40) end = close + 1;
+        };
+        // One book however its edition is written the next time.
+        try addCite(arena, out, start, "other", text, "");
+        out.items[out.items.len - 1].text = t[start..end];
+    }
+}
+
+/// `Writer, Invented Title, 100 Mich L Rev 5 (2001)`.
+fn articles(arena: Allocator, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    for ([_][]const u8{ " L Rev ", " L. Rev. ", " Law Review ", " LJ ", " L J ", " L.J. ", " BJ ", " B.J. ", " Bar J ", " Bar Journal " }) |journal| {
+        var from: usize = 0;
+        while (std.mem.indexOfPos(u8, t, from, journal)) |at| {
+            from = at + 1;
+            const page = at + journal.len;
+            var end = page;
+            while (end < t.len and std.ascii.isDigit(t[end])) end += 1;
+            if (end == page) continue;
+            // Back over the journal's name to its volume.
+            var i = at;
+            var words: usize = 0;
+            const volume = while (words < 7) : (words += 1) {
+                const space = std.mem.lastIndexOfScalar(u8, t[0..i], ' ');
+                const first = if (space) |s| s + 1 else 0;
+                const word = t[first..i];
+                if (word.len == 0) break null;
+                if (std.ascii.isDigit(word[0])) {
+                    for (word) |c| {
+                        if (!std.ascii.isDigit(c)) break;
+                    } else break first;
+                    break null;
+                }
+                i = space orelse break null;
+            } else null;
+            var start = volume orelse continue;
+            var name: []const u8 = "";
+            if (start >= 2 and std.mem.eql(u8, t[start - 2 .. start], ", ")) {
+                // The title may have commas of its own, so try a few back.
+                var before = start - 2;
+                for (0..3) |_| {
+                    const comma = std.mem.lastIndexOf(u8, t[0..before], ", ") orelse break;
+                    before = comma;
+                    const title = t[comma + 2 .. start - 2];
+                    if (title.len > 200 or title.len == 0) break;
+                    const author = authorStart(t, comma);
+                    if (author >= comma or std.ascii.isLower(title[0]) or !titleLike(title)) continue;
+                    // `A Selective, Annotated Bibliography`: that is the title's beginning, not who wrote it.
+                    for ([_][]const u8{ "A ", "An ", "The ", "On " }) |article| {
+                        if (std.mem.startsWith(u8, t[author..comma], article)) break;
+                    } else {
+                        name = t[author..comma];
+                        start = author;
+                        break;
+                    }
+                }
+            }
+            const year = yearAt(t, end);
+            try addCite(arena, out, start, "other", t[start..end], name);
+            if (year) |y| out.items[out.items.len - 1].text = try std.fmt.allocPrint(arena, "{s} {s}", .{ t[start..end], y });
+        }
+    }
+}
+
+/// A book cited by section or edition: `2 Longhofer, Michigan Court Rules Practice, § 2116.1` or
+/// `Writer, Invented Treatise (2d ed)`. A volume or an edition is wanted, or prose would be taken for a book.
+fn treatises(arena: Allocator, style: Style, t: []const u8, out: *std.ArrayList(Found)) Allocator.Error!void {
+    // By section.
+    var from: usize = 0;
+    while (std.mem.indexOfPos(u8, t, from, "\u{a7}")) |sign| {
+        from = sign + "\u{a7}".len;
+        const n = sectionNumber(style, t, sign) orelse continue;
+        var title_end = sign;
+        while (title_end > 0 and (t[title_end - 1] == ' ' or t[title_end - 1] == ',')) title_end -= 1;
+        var edition = false;
+        if (title_end > 0 and t[title_end - 1] == ')') {
+            const open = std.mem.lastIndexOfScalar(u8, t[0..title_end], '(') orelse continue;
+            if (std.mem.indexOf(u8, t[open..title_end], "ed") == null or open == 0) continue;
+            edition = true;
+            title_end = open - 1;
+        }
+        try book(arena, out, t, title_end, n.end, edition);
+    }
+    // By edition alone.
+    from = 0;
+    while (std.mem.indexOfScalarPos(u8, t, from, '(')) |open| {
+        from = open + 1;
+        const close = std.mem.indexOfScalarPos(u8, t, open, ')') orelse break;
+        if (close - open > 40 or open == 0) continue;
+        const inside = t[open + 1 .. close];
+        if (std.mem.indexOf(u8, inside, " ed") == null or !std.ascii.isDigit(inside[0])) continue;
+        const after = std.mem.trimStart(u8, t[close + 1 ..], ", ");
+        if (std.mem.startsWith(u8, after, "\u{a7}")) continue;
+        try book(arena, out, t, open - 1, close + 1, true);
+    }
+}
+
+fn book(arena: Allocator, out: *std.ArrayList(Found), t: []const u8, title_end: usize, end: usize, edition: bool) Allocator.Error!void {
+    const comma = std.mem.lastIndexOf(u8, t[0..title_end], ", ") orelse return;
+    const title = t[comma + 2 .. title_end];
+    if (title.len < 4 or title.len > 150 or !titleLike(title)) return;
+    // Another citation or sentence would be inside it.
+    if (std.mem.indexOfAny(u8, title, ";\"") != null or std.mem.indexOf(u8, title, "\u{201c}") != null) return;
+    // These have finders of their own.
+    for ([_][]const u8{ "Dictionary", "Restatement" }) |w_| if (std.mem.indexOf(u8, title, w_) != null) return;
+    var start = authorStart(t, comma);
+    if (start >= comma) return;
+    const name = t[start..comma];
+    var volume = false;
+    if (start >= 2 and t[start - 1] == ' ') {
+        var i = start - 1;
+        while (i > 0 and std.ascii.isDigit(t[i - 1])) i -= 1;
+        if (i < start - 1 and start - 1 - i <= 3 and (i == 0 or t[i - 1] == ' ' or t[i - 1] == '(')) {
+            start = i;
+            volume = true;
+        }
+    }
+    if (!volume and !edition) return;
+    try addCite(arena, out, start, "other", t[start..end], name);
+}
+
 // ---------------------------------------------------------------- the table
 
 pub const Entry = struct {
@@ -810,6 +1076,7 @@ pub fn gather(arena: Allocator, style: Style, text: []const u8) Allocator.Error!
     var found: std.ArrayList(Found) = .empty;
     try cases(arena, style, text, &found);
     try authorities(arena, style, text, &found);
+    try secondary(arena, style, text, &found);
     std.mem.sort(Found, found.items, {}, lessFound);
 
     var list: std.ArrayList(Found) = .empty;
@@ -844,6 +1111,10 @@ pub fn gather(arena: Allocator, style: Style, text: []const u8) Allocator.Error!
                     if (same_name and (same_volume or f.key.len == 0)) break :short n;
                     if (same_volume and by_volume == null) by_volume = n;
                 }
+                // `Writer, supra` may be an article or a treatise, by its author.
+                if (by_volume == null and f.key.len == 0 and f.name.len > 0) for (list.items, 0..) |b, n| {
+                    if (std.mem.eql(u8, b.kind, "other") and b.name.len > 0 and std.mem.eql(u8, lastWord(b.name), lastWord(f.name))) break :short n;
+                };
                 break :short by_volume;
             },
         };
@@ -1286,4 +1557,38 @@ test "the early federal reporters are read, and the words How and Wall alone are
         if (std.mem.indexOf(u8, e.text, "F. Cas. 546") != null or std.mem.indexOf(u8, e.text, "How. 283") != null) early += 1;
     }
     try testing.expectEqual(@as(usize, 2), early);
+}
+
+test "books, articles, instructions, opinions and ordinances are found, and prose is not" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var why: []const u8 = "";
+    const style = try parseStyle(a, builtin("michigan").?.text, &why);
+    const wanted = [_][]const u8{
+        "M Civ JI 10.02",
+        "M Crim JI 7.15",
+        "Restatement (Second) of Torts, \u{a7} 402A",
+        "2 Longhofer, Michigan Court Rules Practice, \u{a7} 2116.1",
+        "Writer, Invented Treatise on Nothing (2d ed)",
+        "John A. Writer, An Invented Title, 100 Mich L Rev 5 (2001)",
+        "Black's Law Dictionary (11th ed)",
+        "OAG, 2001, No 7000",
+        "Grand Rapids Code, \u{a7} 1.5",
+        "City of Troy Code of Ordinances, \u{a7} 88.1",
+    };
+    for (wanted) |cite| {
+        const got = try gather(a, style, try std.fmt.allocPrint(a, "The point is settled. See {s}.", .{cite}));
+        errdefer std.debug.print("{s}: {d} entries, first {s}\n", .{ cite, got.entries.len, if (got.entries.len > 0) got.entries[0].text else "" });
+        try std.testing.expectEqual(@as(usize, 1), got.entries.len);
+        try std.testing.expectEqualStrings(cite, got.entries[0].text);
+    }
+    const commas = try gather(a, style, "See Jane Writer, A Short, Invented Survey, 39 Val U L Rev 393.");
+    try std.testing.expectEqualStrings("Jane Writer, A Short, Invented Survey, 39 Val U L Rev 393", commas.entries[0].text);
+    // Said again by its author.
+    const again = try gather(a, style, "See John A. Writer, An Invented Title, 100 Mich L Rev 5 (2001). Writer, supra. Id. at 7.");
+    try std.testing.expectEqual(@as(usize, 1), again.entries.len);
+    try std.testing.expectEqual(@as(usize, 3), again.occurrences.len);
+    const none = try gather(a, style, "Restatements, Periodicals, and Other Secondary Sources | 87 | | \u{a7} 3:1. In 2019, the plaintiff moved. On page 3 Defendant cites the Act, \u{a7} 5. The Dictionary says so, and the code is silent.");
+    try std.testing.expectEqual(@as(usize, 0), none.entries.len);
 }

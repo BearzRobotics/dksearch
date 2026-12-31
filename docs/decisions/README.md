@@ -159,3 +159,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0140 | A Dictionary mode in the chat |
 | 0141 | A Table of Authorities inside the Word file |
 | 0142 | Notes in projects, and a dictionary page |
+| 0143 | Books, articles and the like in the table of authorities |
