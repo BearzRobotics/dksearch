@@ -62,6 +62,34 @@ what it has read and goes on from there next time.
 starts), *Remove* (from the queue) or *Stop all*. An import started on the command line is listed there
 too, with *Stop it*. On the command line, Ctrl+C or `kill` does the same.
 
+# A LONG CRAWL OUTSIDE THE SERVER
+
+A crawl that runs for days can be run as its own process instead of from the administration pages:
+
+    dksearch import --config F web
+
+On a machine you log out of, give it a service of its own (or use `nohup`):
+
+    systemd-run --user --unit=crawl-web --working-directory=/srv/dksearch \
+        /usr/local/bin/dksearch import --config F web
+    journalctl --user -u crawl-web        # its messages
+    systemctl --user stop crawl-web       # stop it cleanly
+
+What this gets you:
+
+- Restarting or stopping the server does not interrupt it, so it does not repeat the part it was on.
+- Search keeps working while it runs, and what it has stored can be found.
+- It is listed on the *Jobs* page, where it can be stopped.
+
+What it does not get you: it does **not** run beside another import. It holds the data directory's one
+writer, so until it ends, scheduled imports and ones started in the administration pages cannot run,
+and it cannot start while the server is importing. A second data directory would avoid that, but it is
+a separate index, which the first server does not search.
+
+A crawl that is stopped keeps what it stored and continues from its last finished group of seeds
+(`window` seeds, 100 unless set) the next time. Give a `systemd-run` service no `Restart=`: run it again
+yourself, or let the server's schedule do it.
+
 # AS A SERVICE
 
     # ~/.config/systemd/user/dksearch.service
