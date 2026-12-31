@@ -75,7 +75,7 @@ pub fn headersWith(arena: Allocator, extra: []const Header) []const Header {
 /// Set by "Turn it back on": safe search stays on in this browser, owner and adult keys included (ended by the PIN).
 const safe_cookie = "dks_safe";
 
-const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, dictionary_page, projects_page, project_file, project_chart, project_template, templates_page, authorities_page, api_answer, api_suggest, api_spelling, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, notes_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, wopi_draft, draft, draft_library, other };
+const Route = enum { help_search, help_regex, citations_page, home, search_page, chat_page, chat_live, chats_action, chat_attach, chat_keep, chat_file, chat_dictate, settings_page, cite, sources_page, api_search, api_retrieve, api_cite, quote_page, dictionary_page, projects_page, project_file, project_chart, project_template, templates_page, authorities_page, api_answer, api_suggest, api_spelling, api_similar, unlock_page, lock_action, login_page, register_page, logout_action, feedback_action, suggest_action, search_script, notes_script, pdfread_script, api_export, api_peers, api_health, style, brand_style, brand_logo, brand_favicon, document, zim, wopi, wopi_draft, draft, draft_library, other };
 
 fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/")) return .home;
@@ -127,6 +127,7 @@ fn route(path: []const u8) Route {
     if (std.mem.eql(u8, path, "/assets/favicon")) return .brand_favicon;
     if (std.mem.eql(u8, path, "/assets/search.js")) return .search_script;
     if (std.mem.eql(u8, path, "/assets/notes.js")) return .notes_script;
+    if (std.mem.eql(u8, path, "/assets/pdfread.js")) return .pdfread_script;
     if (std.mem.startsWith(u8, path, "/doc/")) return .document;
     if (std.mem.startsWith(u8, path, "/zim/")) return .zim;
     if (std.mem.startsWith(u8, path, "/wopi/files/")) return .wopi;
@@ -674,6 +675,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .brand_favicon => try brandAsset(arena, brand.current.favicon),
         .search_script => .{ .status = .ok, .content_type = "text/javascript; charset=utf-8", .body = html.search_js, .headers = headersWith(arena, &.{asset_cache}) },
         .notes_script => .{ .status = .ok, .content_type = "text/javascript; charset=utf-8", .body = html.notes_js, .headers = headersWith(arena, &.{asset_cache}) },
+        .pdfread_script => .{ .status = .ok, .content_type = "text/javascript; charset=utf-8", .body = html.pdfread_js, .headers = headersWith(arena, &.{asset_cache}) },
         .api_health => try jsonResponse(arena, .ok, .{ .status = "ok" }),
         .citations_page => blk: {
             var work: citations.Work = .{};
@@ -5508,6 +5510,11 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
         };
         return .{ .status = .ok, .content_type = kind.contentType(), .body = old, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"version-{d}.docx\"", .{v + 1}) }, .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
     }
+    if (kind == .pdf) {
+        if (params.get("spots") != null) return spotsJson(arena, file);
+        if (params.get("words")) |asked| return pdfWords(arena, store.io, try store.filePath(arena, id, n), asked);
+        if (params.get("page")) |asked| return pdfPicture(arena, store.io, try store.filePath(arena, id, n), asked, params.get("crop"));
+    }
     const data = try store.readFile(arena, id, n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
     if (params.get("view") != null) {
         const words = try projectWords(arena, store, id, file.id, kind);
@@ -5527,14 +5534,9 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
         projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit, if (kind == .md or kind == .txt) try dk.projects.paragraphs(arena, words) else &.{}, draftSettings(services) != null, if (kind == .md) dk.render.markdown(arena, words, null) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLarge => "",
-        } else "", hasDictionaries(services)) catch return error.OutOfMemory;
+        } else "", hasDictionaries(services), if (kind == .pdf) try pdfPageCount(arena, store.io, try store.filePath(arena, id, n)) else 0) catch return error.OutOfMemory;
         var resp = htmlResponse(arena, .ok, aw.written());
-        // A PDF is shown in a frame of this page, from this server and no other.
-        const headers = try arena.dupe(Header, headersWith(arena, &.{no_store}));
-        if (kind == .pdf) for (headers) |*h| if (std.mem.eql(u8, h.name, "content-security-policy")) {
-            h.value = csp ++ "; frame-src 'self'";
-        };
-        resp.headers = headers;
+        resp.headers = headersWith(arena, &.{no_store});
         return resp;
     }
     // A drawing can carry script: sandboxed, and allowed to load nothing from anywhere.
@@ -5544,9 +5546,75 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
         no_store,
     }));
     for (headers) |*h| if (std.mem.eql(u8, h.name, "content-security-policy")) {
-        h.value = if (kind == .pdf) "frame-ancestors 'self'" else "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
+        h.value = if (kind == .pdf) "frame-ancestors 'none'" else "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
     };
     return .{ .status = .ok, .content_type = kind.contentType(), .body = data, .headers = headers };
+}
+
+fn spotsJson(arena: Allocator, file: dk.projects.File) error{OutOfMemory}!Response {
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    std.json.Stringify.value(.{ .spots = file.spots }, .{}, &aw.writer) catch return error.OutOfMemory;
+    return .{ .status = .ok, .content_type = "application/json", .body = aw.written(), .headers = headersWith(arena, &.{no_store}) };
+}
+
+/// Pages being drawn at once, over all requests.
+var pdf_drawing: std.atomic.Value(u32) = .init(0);
+
+/// One of the poppler tools on a project's PDF, with its output and time bounded; null if it failed.
+fn poppler(arena: Allocator, io: std.Io, argv: []const []const u8) error{OutOfMemory}!?[]const u8 {
+    const r = std.process.run(arena, io, .{
+        .argv = argv,
+        .stdout_limit = .limited(32 * 1024 * 1024),
+        .stderr_limit = .limited(64 * 1024),
+        .timeout = .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } },
+    }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    return if (r.term == .exited and r.term.exited == 0) r.stdout else null;
+}
+
+/// 0 when it cannot be read.
+fn pdfPageCount(arena: Allocator, io: std.Io, path: []const u8) error{OutOfMemory}!u32 {
+    const out = try poppler(arena, io, &.{ "pdfinfo", path }) orelse return 0;
+    var lines = std.mem.splitScalar(u8, out, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "Pages:")) continue;
+        return @min(std.fmt.parseInt(u32, std.mem.trim(u8, line[6..], " \t\r"), 10) catch 0, 5000);
+    }
+    return 0;
+}
+
+/// The words of one page with their places, as `pdftotext -bbox` writes them. Sent as plain text: the reader
+/// takes only the numbers and the words from it.
+fn pdfWords(arena: Allocator, io: std.Io, path: []const u8, asked: []const u8) error{OutOfMemory}!Response {
+    var buf: [12]u8 = undefined;
+    const page = std.fmt.bufPrint(&buf, "{d}", .{std.fmt.parseInt(u32, asked, 10) catch 0}) catch unreachable;
+    const out = try poppler(arena, io, &.{ "pdftotext", "-bbox", "-f", page, "-l", page, path, "-" }) orelse return htmlError(arena, .not_found, "Not found", "That page could not be read.");
+    return .{ .status = .ok, .content_type = "text/plain; charset=utf-8", .body = out, .headers = headersWith(arena, &.{ .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
+}
+
+/// One page as a PNG, or with `crop` ("x,y,w,h" in ten-thousandths) that part of it.
+fn pdfPicture(arena: Allocator, io: std.Io, path: []const u8, asked: []const u8, crop: ?[]const u8) error{OutOfMemory}!Response {
+    const none = "That page could not be drawn.";
+    const number_of = std.fmt.parseInt(u32, asked, 10) catch 0;
+    if (number_of == 0) return htmlError(arena, .not_found, "Not found", none);
+    if (pdf_drawing.fetchAdd(1, .acquire) >= 4) {
+        _ = pdf_drawing.fetchSub(1, .release);
+        return htmlError(arena, .service_unavailable, "Busy", "Several pages are being drawn; try again in a moment.");
+    }
+    defer _ = pdf_drawing.fetchSub(1, .release);
+    const page = try std.fmt.allocPrint(arena, "{d}", .{number_of});
+    var png = try poppler(arena, io, &.{ "pdftoppm", "-f", page, "-l", page, "-r", "130", "-png", "-singlefile", path }) orelse return htmlError(arena, .not_found, "Not found", none);
+    if (png.len < 24 or !std.mem.startsWith(u8, png, "\x89PNG")) return htmlError(arena, .not_found, "Not found", none);
+    if (crop) |text| {
+        const rects = try dk.projects.parseRects(arena, text) orelse return htmlError(arena, .bad_request, "Bad request", "That part could not be read.");
+        const r = rects[0];
+        // The page's size in pixels, from the picture's own header.
+        const wide: u64 = std.mem.readInt(u32, png[16..20], .big);
+        const high: u64 = std.mem.readInt(u32, png[20..24], .big);
+        var at: [4][]const u8 = undefined;
+        for (&at, [4]u64{ r.x * wide / 10000, r.y * high / 10000, @max(1, r.w * wide / 10000), @max(1, r.h * high / 10000) }) |*out, v| out.* = try std.fmt.allocPrint(arena, "{d}", .{v});
+        png = try poppler(arena, io, &.{ "pdftoppm", "-f", page, "-l", page, "-r", "130", "-x", at[0], "-y", at[1], "-W", at[2], "-H", at[3], "-png", "-singlefile", path }) orelse return htmlError(arena, .not_found, "Not found", none);
+    }
+    return .{ .status = .ok, .content_type = "image/png", .body = png, .headers = headersWith(arena, &.{ .{ .name = "x-content-type-options", .value = "nosniff" }, .{ .name = "cache-control", .value = "private, max-age=3600" } }) };
 }
 
 fn bibles(arena: Allocator, services: Services) error{OutOfMemory}!dk.scripture.Library {
@@ -5876,6 +5944,25 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
         var resp = htmlResponse(arena, .ok, aw.written());
         resp.headers = headersWith(arena, &.{no_store});
         return resp;
+    }
+    // The PDF reader's highlights, and passages it copies into a note.
+    if (std.mem.eql(u8, action, "spot") or std.mem.eql(u8, action, "unspot") or std.mem.eql(u8, action, "spot-note")) {
+        const n = number(form, "n");
+        const what: dk.projects.Change = if (std.mem.eql(u8, action, "unspot"))
+            .{ .remove_spot = .{ .file = n, .at = number(form, "at") } }
+        else if (std.mem.eql(u8, action, "spot-note"))
+            .{ .note_spot = .{ .file = n, .at = number(form, "at"), .note = form.get("note") orelse "" } }
+        else
+            .{ .add_spot = .{ .file = n, .spot = .{ .page = number(form, "page"), .color = @intCast(@min(number(form, "color"), 3)), .rects = try dk.projects.parseRects(arena, form.get("rects") orelse "") orelse return htmlError(arena, .bad_request, "Bad request", "That place could not be read."), .words = form.get("words") orelse "", .note = form.get("note") orelse "" } } };
+        store.change(arena, id, what, now) catch |e| return projectFailure(arena, e);
+        const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+        return spotsJson(arena, project.file(n) orelse return projectFailure(arena, error.NotFound));
+    }
+    if (std.mem.eql(u8, action, "capture")) {
+        const at = number(form, "note");
+        store.change(arena, id, .{ .append_note = .{ .id = at, .title = form.get("title") orelse "", .text = form.get("text") orelse "", .updated = now } }, now) catch |e| return projectFailure(arena, e);
+        const made = if (at == 0) (try store.load(arena, id) orelse return projectFailure(arena, error.NotFound)).last else at;
+        return .{ .status = .ok, .content_type = "application/json", .body = try std.fmt.allocPrint(arena, "{{\"note\":{d}}}", .{made}), .headers = headersWith(arena, &.{no_store}) };
     }
     // The editor's preview: the words as they would be shown, nothing saved.
     if (std.mem.eql(u8, action, "preview")) {

@@ -164,3 +164,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0145 | StarDict dictionaries and `define:` |
 | 0146 | Dictionaries in every chat, and no Dictionary mode |
 | 0147 | A panel for the project page, and an editor for notes |
+| 0148 | A PDF reader for projects |

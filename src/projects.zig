@@ -135,6 +135,8 @@ pub const File = struct {
     added: i64 = 0,
     /// What the person marked in it (text files): the file itself is not written.
     marks: []const Mark = &.{},
+    /// Highlights on the pages of a PDF, with their notes: the file itself is not written.
+    spots: []const Spot = &.{},
     /// Drafts: how many times the document server has saved it (each earlier state is kept beside it) and how many
     /// editing sessions have ended.
     version: u32 = 0,
@@ -145,6 +147,57 @@ pub const File = struct {
 pub const max_versions = 10;
 
 pub const max_marks = 1000;
+pub const max_spot_rects = 200;
+
+/// A place on a page, in ten-thousandths of its width and height.
+pub const Rect = struct { x: u16, y: u16, w: u16, h: u16 };
+
+/// A highlight on one page of a PDF, counted from 1: the lines covered, the words under them (none for an area),
+/// and a note.
+pub const Spot = struct { page: u32, color: u8 = 0, rects: []const Rect = &.{}, words: []const u8 = "", note: []const u8 = "" };
+
+/// "x,y,w,h;x,y,w,h" as rectangles inside the page; null if it is anything else.
+pub fn parseRects(arena: Allocator, text: []const u8) error{OutOfMemory}!?[]const Rect {
+    var out: std.ArrayList(Rect) = .empty;
+    var each = std.mem.splitScalar(u8, text, ';');
+    while (each.next()) |one| {
+        if (out.items.len >= max_spot_rects) return null;
+        var v: [4]u16 = undefined;
+        var parts = std.mem.splitScalar(u8, one, ',');
+        for (&v) |*n| n.* = std.fmt.parseInt(u16, parts.next() orelse return null, 10) catch return null;
+        if (parts.next() != null or v[2] == 0 or v[3] == 0 or @as(u32, v[0]) + v[2] > 10001 or @as(u32, v[1]) + v[3] > 10001) return null;
+        try out.append(arena, .{ .x = v[0], .y = v[1], .w = v[2], .h = v[3] });
+    }
+    return out.items;
+}
+
+/// Adds `add` to the file numbered `file`, takes away spot `drop`, or with `note` rewrites spot `at`'s note.
+fn respot(arena: Allocator, p: *Project, file: u32, add: ?Spot, drop: ?usize, note: ?struct { at: usize, text: []const u8 }) error{ OutOfMemory, NotFound, TooMany }!void {
+    const files = try arena.dupe(File, p.files);
+    for (files) |*f| {
+        if (f.id != file) continue;
+        var spots: std.ArrayList(Spot) = .empty;
+        for (f.spots, 0..) |s, i| if (drop == null or i != drop.?) try spots.append(arena, s);
+        if (drop != null and spots.items.len == f.spots.len) return error.NotFound;
+        if (note) |n| {
+            if (n.at >= spots.items.len) return error.NotFound;
+            spots.items[n.at].note = cut(n.text, 4000);
+        }
+        if (add) |s| {
+            if (s.page == 0 or s.rects.len == 0) return error.NotFound;
+            if (spots.items.len >= max_marks) return error.TooMany;
+            var new = s;
+            new.color = @min(s.color, 3);
+            new.words = cut(s.words, 4000);
+            new.note = cut(s.note, 4000);
+            try spots.append(arena, new);
+        }
+        f.spots = spots.items;
+        p.files = files;
+        return;
+    }
+    return error.NotFound;
+}
 
 /// A highlight or a note on one paragraph, counted from 1. Without `words` the whole paragraph is marked.
 pub const Mark = struct { para: u32, words: []const u8 = "", note: []const u8 = "" };
@@ -291,6 +344,11 @@ pub const Change = union(enum) {
     remove_source: u32,
     add_mark: struct { file: u32, mark: Mark },
     remove_mark: struct { file: u32, at: usize },
+    add_spot: struct { file: u32, spot: Spot },
+    remove_spot: struct { file: u32, at: usize },
+    note_spot: struct { file: u32, at: usize, note: []const u8 },
+    /// Puts words at the end of a note; number 0 makes a new one with that title.
+    append_note: Note,
     add_relation: Relation,
     add_note: Note,
     /// Replaces the title, words and place of the note with that number.
@@ -366,6 +424,25 @@ pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
             p.last += 1;
             new.id = p.last;
             try notes.append(arena, new);
+        },
+        .add_spot => |s| try respot(arena, &p, s.file, s.spot, null, null),
+        .remove_spot => |s| try respot(arena, &p, s.file, null, s.at, null),
+        .note_spot => |s| try respot(arena, &p, s.file, null, null, .{ .at = s.at, .text = s.note }),
+        .append_note => |n| {
+            if (n.id == 0) {
+                if (notes.items.len >= max_notes) return error.TooMany;
+                var new = try tidyNote(arena, n);
+                p.last += 1;
+                new.id = p.last;
+                try notes.append(arena, new);
+            } else for (notes.items) |*have| {
+                if (have.id != n.id) continue;
+                var more = have.*;
+                more.text = try std.mem.concat(arena, u8, &.{ have.text, if (have.text.len > 0) "\n\n" else "", n.text });
+                more.updated = n.updated;
+                have.* = try tidyNote(arena, more);
+                break;
+            } else return error.NotFound;
         },
         .edit_note => |n| {
             // Not under itself, or under one of its own.
@@ -789,6 +866,12 @@ fn write(w: *std.Io.Writer, p: Project) std.Io.Writer.Error!void {
             if (m.note.len > 0) try w.print(": {s}", .{m.note});
             try w.writeByte('\n');
         }
+        for (f.spots) |m| {
+            try w.print("  - page {d}", .{m.page});
+            if (m.words.len > 0) try w.print(", “{s}”", .{m.words});
+            if (m.note.len > 0) try w.print(": {s}", .{m.note});
+            try w.writeByte('\n');
+        }
     }
 }
 
@@ -964,4 +1047,28 @@ test "notes nest, take their title from the first line, are never cut, and canno
     try std.testing.expect(std.mem.indexOf(u8, out, "\n#### Injury\n") != null);
     p = try apply(a, p, .{ .remove_note = 2 });
     try std.testing.expectEqual(@as(u32, 1), p.note(3).?.parent);
+}
+
+test "highlights on a PDF are kept with the file, and a passage goes to the end of a note" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p: Project = .{ .title = "Invented", .files = &.{.{ .id = 1, .name = "a.pdf", .size = 1 }} };
+    const rects = (try parseRects(a, "100,200,300,40;100,250,120,40")).?;
+    try std.testing.expectEqual(@as(usize, 2), rects.len);
+    for ([_][]const u8{ "", "1,2,3", "1,2,3,4,5", "9000,1,2000,5", "1,1,0,5", "-1,1,2,2" }) |bad| try std.testing.expect(try parseRects(a, bad) == null);
+    p = try apply(a, p, .{ .add_spot = .{ .file = 1, .spot = .{ .page = 2, .color = 9, .rects = rects, .words = " heard " } } });
+    try std.testing.expectEqualStrings("heard", p.files[0].spots[0].words);
+    try std.testing.expectEqual(@as(u8, 3), p.files[0].spots[0].color);
+    p = try apply(a, p, .{ .note_spot = .{ .file = 1, .at = 0, .note = "Why it matters" } });
+    try std.testing.expectEqualStrings("Why it matters", p.files[0].spots[0].note);
+    try std.testing.expectError(error.NotFound, apply(a, p, .{ .remove_spot = .{ .file = 1, .at = 5 } }));
+    p = try apply(a, p, .{ .remove_spot = .{ .file = 1, .at = 0 } });
+    try std.testing.expectEqual(@as(usize, 0), p.files[0].spots.len);
+
+    p = try apply(a, p, .{ .append_note = .{ .id = 0, .title = "Notes on a.pdf", .text = "> one" } });
+    const made = p.notes[0].id;
+    p = try apply(a, p, .{ .append_note = .{ .id = made, .title = "", .text = "> two" } });
+    try std.testing.expectEqualStrings("> one\n\n> two", p.notes[0].text);
+    try std.testing.expectEqualStrings("Notes on a.pdf", p.notes[0].title);
 }

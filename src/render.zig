@@ -32,6 +32,8 @@ fn isRelative(url: []const u8) bool {
 fn rewrite(ctx: ?*anyopaque, arena: Allocator, kind: htmlsafe.UrlKind, url: []const u8) Allocator.Error!?[]const u8 {
     const places: *const Places = @ptrCast(@alignCast(ctx.?));
     if (kind == .image) {
+        // A note's picture of part of a PDF page.
+        if (places.relative and std.mem.startsWith(u8, url, "projects/file?") and isRelative(url)) return url;
         const b = places.images orelse return null;
         const t = std.mem.trim(u8, url, " \t\r\n");
         if (!std.mem.startsWith(u8, t, "dkimg:")) return null;

@@ -68,7 +68,23 @@ fn editForm(w: *Writer, id: []const u8, n: u32, action: []const u8, button: []co
 }
 
 /// One file: the picture, what it says, and the authorities it names, to add as sources.
-pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8, can_write: bool, formatted: []const u8, dictionaries: bool) Writer.Error!void {
+/// The PDF reader: its bar, the pages (drawn by the script) and the list of highlights.
+fn writeReader(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, pages: u32) Writer.Error!void {
+    if (pages == 0) return w.writeAll("<p class=\"notice\">This PDF cannot be shown here: it may be damaged or locked, or pdftoppm and pdfinfo (poppler-utils) are not installed. It can still be opened or downloaded above.</p>");
+    try w.print("<div class=\"pdf-reader\" data-id=\"{s}\" data-n=\"{d}\" data-pages=\"{d}\" data-name=\"", .{ id, f.id, pages });
+    try esc(w, f.name);
+    try w.print("\"><noscript><p>The reader needs script; <a href=\"/projects/file?id={s}&amp;n={d}\">open the PDF</a>.</p></noscript>", .{ id, f.id });
+    try w.print("<div class=\"pdf-bar\"><label class=\"inline\">Page <input type=\"number\" class=\"pdf-number\" min=\"1\" max=\"{d}\" value=\"1\"></label> of {d} <button type=\"button\" class=\"btn secondary small pdf-out\" aria-label=\"Smaller\">&minus;</button><button type=\"button\" class=\"btn secondary small pdf-in\" aria-label=\"Larger\">+</button> <button type=\"button\" class=\"btn secondary small pdf-area\" aria-pressed=\"false\" title=\"Drag a box over a picture, a table or a scanned page\">&#9974; Area</button>", .{ pages, pages });
+    try w.writeAll("<label class=\"inline\">&ldquo;To note&rdquo; adds to <select class=\"pdf-into\"><option value=\"0\">a new note</option>");
+    for (p.notes) |n| {
+        try w.print("<option value=\"{d}\">", .{n.id});
+        try esc(w, n.title);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("</select></label> <span class=\"pdf-said muted small\" role=\"status\"></span></div><div class=\"pdf-body\"><div class=\"pdf-pages\"></div><div class=\"pdf-marks\" aria-label=\"Highlights and notes\"></div></div></div>" ++ pdf_script);
+}
+
+pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8, can_write: bool, formatted: []const u8, dictionaries: bool, pdf_pages: u32) Writer.Error!void {
     try beginWorkspace(w, f.name, id, p, .{ .file = f.id, .dictionaries = dictionaries });
     try w.writeAll("<h2 class=\"doctitle\">");
     try esc(w, f.name);
@@ -103,7 +119,7 @@ pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, ki
         }
         try w.writeAll("</fieldset>");
     }
-    if (kind == .pdf) try w.print("<iframe class=\"pj-pdf\" title=\"The PDF\" src=\"/projects/file?id={s}&amp;n={d}\"></iframe>", .{ id, f.id });
+    if (kind == .pdf) try writeReader(w, id, p, f, pdf_pages);
     if (formatted.len > 0) {
         try w.writeAll("<div class=\"doctext rendered\">");
         try w.writeAll(formatted);
@@ -435,6 +451,7 @@ pub const Notes = struct {
     editing: bool = false,
 };
 
+const pdf_script = "<script src=\"/assets/pdfread.js?v=" ++ html.pdfread_js_version ++ "\" defer></script>";
 const notes_script = "<script src=\"/assets/notes.js?v=" ++ html.notes_js_version ++ "\" defer></script>";
 
 /// What is marked in the left panel.

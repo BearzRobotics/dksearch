@@ -24,6 +24,8 @@ pub const style_version = assetVersion(style_css);
 pub const search_js = @embedFile("assets/search.js");
 pub const notes_js = @embedFile("assets/notes.js");
 pub const notes_js_version = assetVersion(notes_js);
+pub const pdfread_js = @embedFile("assets/pdfread.js");
+pub const pdfread_js_version = assetVersion(pdfread_js);
 pub const search_js_version = assetVersion(search_js);
 
 /// The script that makes the search box multi-line; loaded at the end of the pages that have the box.

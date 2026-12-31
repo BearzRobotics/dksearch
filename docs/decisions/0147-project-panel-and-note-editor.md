@@ -19,6 +19,5 @@ The project page was one long column, and a note had to be typed in Markdown by 
 
 - The buttons need script; the text box and saving do not.
 - A table stays Markdown; Tab and row and column buttons edit it.
-- A project's PDF is shown in a frame of its page, so it may be framed by this server only, and that
-  one page allows a frame from itself.
+- A PDF is read with the reader of 0148.
 - The document server's editor is still its own page.
