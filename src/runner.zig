@@ -345,6 +345,34 @@ fn removeEntries(pipe: *pipeline.Pipeline, entries: []const storage.Entry) !u64 
     return entries.len;
 }
 
+/// How much of a source a pruning would remove.
+pub const PruneCount = struct {
+    gone: u64 = 0,
+    total: u64 = 0,
+
+    /// Too much to remove unasked: more than a tenth of the source and more than 50 documents. A drive or a folder
+    /// that is not there looks like this.
+    pub fn tooMany(self: PruneCount) bool {
+        return self.gone > @max(50, self.total / 10);
+    }
+};
+
+/// Counts, without removing anything, what `pruneSource` would remove.
+pub fn countGone(arena: Allocator, pipe: *pipeline.Pipeline, conn: connector_mod.Connector, source: []const u8, control: *connector_mod.Control) Error!PruneCount {
+    var out: PruneCount = .{};
+    var cursor: ?[]const u8 = null;
+    while (!control.isCancelled()) {
+        const entries = pipe.docs.list(arena, source, cursor, page) catch |e| return stateError(e);
+        if (entries.len == 0) break;
+        cursor = entries[entries.len - 1].source_id;
+        for (entries) |e| {
+            out.total += 1;
+            if (conn.exists(e.source_id) == .gone) out.gone += 1;
+        }
+    }
+    return out;
+}
+
 /// Removes the documents of `source` that its connector says have left the
 /// source. Only items answered `.gone` are removed; `.unknown` is kept. Call
 /// it after a run that completed, since an unreadable source must not look
@@ -966,4 +994,11 @@ test "a batch that is never committed leaves no trace in the stores" {
     const got = try ct.store().get(testing.allocator, d.id());
     defer testing.allocator.free(got);
     try testing.expectEqualStrings("pending text", got);
+}
+
+test "removing is too much when it is more than a tenth and more than fifty" {
+    try testing.expect(!(PruneCount{ .gone = 3, .total = 3 }).tooMany());
+    try testing.expect(!(PruneCount{ .gone = 900, .total = 10_000 }).tooMany());
+    try testing.expect((PruneCount{ .gone = 1001, .total = 10_000 }).tooMany());
+    try testing.expect((PruneCount{ .gone = 51, .total = 100 }).tooMany());
 }

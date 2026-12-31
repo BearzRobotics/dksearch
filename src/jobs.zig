@@ -788,6 +788,16 @@ pub const Manager = struct {
         out.rejected = r.rejected;
         out.reasons = r.reasons;
         if (r.failure) |f| out.failure = self.gpa.dupe(u8, f) catch null; // `f` lives in the arena
+        // Only after a run that saw the whole source, and only for a source that asks.
+        if (source.prune and r.state == .completed) self.pruneAfter(arena, &pipe, inst.connector(), source.name, control, out);
+    }
+
+    fn pruneAfter(self: *Manager, arena: Allocator, pipe: *pipeline.Pipeline, conn: connector.Connector, name: []const u8, control: *connector.Control, out: *Outcome) void {
+        const found = runner.countGone(arena, pipe, conn, name, control) catch return self.summaryPrint(out, "Imported, but the files that are gone could not be looked for (storage problem).", .{});
+        if (found.gone == 0 or control.isCancelled()) return;
+        if (found.tooMany()) return self.summaryPrint(out, "Nothing was removed: {d} of {d} documents look gone, which is too many to remove unasked. If the files really are deleted, run `dksearch import --prune {s}`.", .{ found.gone, found.total, name });
+        const done = runner.pruneSource(arena, pipe, conn, name, control) catch return self.summaryPrint(out, "Imported, but removing documents whose files are gone failed (storage problem).", .{});
+        self.summaryPrint(out, "Removed {d} of {d} documents whose files are gone.", .{ done.removed, found.total });
     }
 
     const OwnedDownload = struct {
@@ -1277,6 +1287,32 @@ fn waitIdle(m: *Manager) !void {
         try testing.io.sleep(.fromMilliseconds(10), .awake);
     }
     return error.TestTimedOut;
+}
+
+test "a source that asks for it loses the documents of deleted files after an import" {
+    var env: Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var m = Manager.init(testing.allocator, testing.io, env.options());
+    defer m.deinit();
+    try m.start("notes");
+    try waitIdle(&m);
+    try env.notes.dir.deleteFile(testing.io, "b.txt");
+
+    // Not asked for: kept.
+    try m.start("notes");
+    try waitIdle(&m);
+    {
+        var index = try index_sqlite.SqliteIndex.open(env.options().index_path, .{ .sync = .off });
+        defer index.close();
+        try testing.expectEqual(@as(u64, 2), try index.count());
+    }
+    env.opts_sources[0].prune = true;
+    try m.start("notes");
+    try waitIdle(&m);
+    var index = try index_sqlite.SqliteIndex.open(env.options().index_path, .{ .sync = .off });
+    defer index.close();
+    try testing.expectEqual(@as(u64, 1), try index.count());
 }
 
 test "an import runs in the background, finishes, and is remembered" {

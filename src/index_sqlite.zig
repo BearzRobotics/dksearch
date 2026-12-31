@@ -522,6 +522,10 @@ pub const SqliteIndex = struct {
             \\CREATE INDEX IF NOT EXISTS docs_recent ON docs(COALESCE(modified_at, published_at, indexed_at, 0) DESC, id);
             \\CREATE INDEX IF NOT EXISTS docs_kind_recent ON docs(kind, COALESCE(modified_at, published_at, indexed_at, 0) DESC, id);
             \\CREATE INDEX IF NOT EXISTS docs_connector_recent ON docs(connector, COALESCE(modified_at, published_at, indexed_at, 0) DESC, id);
+            \\CREATE INDEX IF NOT EXISTS docs_oldest ON docs(COALESCE(modified_at, published_at, indexed_at, 9223372036854775807), id);
+            \\CREATE INDEX IF NOT EXISTS docs_largest ON docs(COALESCE(size, -1) DESC, id);
+            \\CREATE INDEX IF NOT EXISTS docs_smallest ON docs(COALESCE(size, 9223372036854775807), id);
+            \\CREATE INDEX IF NOT EXISTS docs_title ON docs(lower(COALESCE(title, '')), id);
             \\CREATE TABLE IF NOT EXISTS doc_meta(
             \\  doc   INTEGER NOT NULL,
             \\  key   TEXT NOT NULL,
@@ -3305,7 +3309,7 @@ test "the metadata columns are added to an older index, and removal clears tags"
     var idx = try SqliteIndex.open(":memory:", .{});
     defer idx.close();
     // An index as it was before filters.
-    try idx.exec("DROP TABLE doc_meta; DROP INDEX docs_domain; DROP INDEX docs_ext; DROP INDEX docs_kind; DROP INDEX docs_modified; DROP INDEX docs_recent; DROP INDEX docs_kind_recent; DROP INDEX docs_connector_recent; ALTER TABLE docs DROP COLUMN modified_at; ALTER TABLE docs DROP COLUMN indexed_at; ALTER TABLE docs DROP COLUMN author; ALTER TABLE docs DROP COLUMN size; ALTER TABLE docs DROP COLUMN ext; ALTER TABLE docs DROP COLUMN domain; ALTER TABLE docs DROP COLUMN path; ALTER TABLE docs DROP COLUMN kind;");
+    try idx.exec("DROP TABLE doc_meta; DROP INDEX docs_domain; DROP INDEX docs_ext; DROP INDEX docs_kind; DROP INDEX docs_modified; DROP INDEX docs_recent; DROP INDEX docs_kind_recent; DROP INDEX docs_connector_recent; DROP INDEX docs_oldest; DROP INDEX docs_largest; DROP INDEX docs_smallest; DROP INDEX docs_title; ALTER TABLE docs DROP COLUMN modified_at; ALTER TABLE docs DROP COLUMN indexed_at; ALTER TABLE docs DROP COLUMN author; ALTER TABLE docs DROP COLUMN size; ALTER TABLE docs DROP COLUMN ext; ALTER TABLE docs DROP COLUMN domain; ALTER TABLE docs DROP COLUMN path; ALTER TABLE docs DROP COLUMN kind;");
     try testing.expect(!idx.detectMeta());
     try idx.migrateMeta();
     try testing.expect(idx.detectMeta());

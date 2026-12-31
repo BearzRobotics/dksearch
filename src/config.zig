@@ -210,6 +210,9 @@ pub const Source = struct {
     share: bool = false,
     /// Chat draws its passages from this source first, when they are on the question.
     preferred: bool = false,
+    /// After an import the server ran to the end, remove the documents whose files are gone (files and gutenberg
+    /// sources), unless that is much of the source.
+    prune: bool = false,
     /// How often the server imports this source by itself (`schedule = "daily"`, `"6h"`, `"30m"`): the
     /// text as written, and in seconds (0: never, import by hand or with a timer).
     schedule: ?[]const u8 = null,
@@ -877,7 +880,7 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
     return cfg;
 }
 
-const source_common_keys = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share", "material", "material_by_folder", "preferred" };
+const source_common_keys = [_][]const u8{ "name", "kind", "enabled", "retain_text", "rights", "boost", "schedule", "share", "material", "material_by_folder", "preferred", "prune" };
 
 /// An array of strings, copied into `a`.
 fn stringList(a: Allocator, src: []const u8, key: []const u8, v: toml.Value, diag: *Diagnostic) Error![]const []const u8 {
@@ -1396,6 +1399,7 @@ fn readSources(a: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnost
             }
             s.material_by_folder = try a.dupe(u8, m);
         }
+        if (try optBool(src, where, t, "prune", diag)) |b| s.prune = b;
         if (try str(src, where, t, "schedule", diag)) |sv| {
             s.schedule_seconds = parseInterval(sv) orelse {
                 diag.set(src, std.fmt.bufPrint(&kbuf, "source[{d}].schedule", .{i}) catch "source.schedule", "must be hourly, daily, weekly, or a number with m, h or d (30m, 6h, 2d; at least 10 minutes), got \"{s}\"", .{sv});
