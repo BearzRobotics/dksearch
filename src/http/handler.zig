@@ -7081,6 +7081,9 @@ test "source list with counts, the sources page, a default collection with the w
     var stats = dk.sourcestats.Cache.init(testing.allocator, testing.io);
     defer stats.deinit();
     const colls = [_]dk.config.Collection{.{ .name = "reading", .sources = &.{ "books", "backup" } }};
+    // Counted beside the requests: wait for the first count.
+    _ = try stats.get(a, idx.searcher());
+    stats.wait();
     const services: Services = .{ .sources = &store, .source_stats = &stats, .content = mem.store(), .collections = &colls, .default_collection = "reading" };
 
     // The picker shows how many documents each source has; the sources page lists them with their collections.

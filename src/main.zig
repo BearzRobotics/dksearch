@@ -2179,6 +2179,8 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
     defer if (ollama_client) |c| c.deinit();
     var source_stats = dk.sourcestats.Cache.init(gpa, io);
     defer source_stats.deinit();
+    // Counted now, so the first page has them.
+    _ = source_stats.get(arena_state.allocator(), searcher) catch {};
     var retrieve_cache = dk.retrievecache.Cache.init(gpa, io, @as(usize, cfg.search.retrieve_cache_mb) * 1024 * 1024);
     defer retrieve_cache.deinit();
     var throttle: dkhttp.handler.Throttle = .{ .per_minute = cfg.access.anonymous_costly_per_minute, .io = io };

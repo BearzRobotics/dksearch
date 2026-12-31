@@ -4266,10 +4266,8 @@ fn unixNow(io: Io) i64 {
 
 fn writeDashboard(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot, csrf: ?[]const u8) !void {
     var total: u64 = 0;
-    var max_docs: u64 = 1;
     for (snap.counts) |c| {
         total += c.documents;
-        max_docs = @max(max_docs, c.documents);
     }
     var storage_total: u64 = 0;
     for (snap.sizes) |sz| storage_total += sz orelse 0;
@@ -4310,7 +4308,7 @@ fn writeDashboard(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot
             try w.writeAll("</td><td>");
             try html.writeEscaped(w, s.kind);
             const docs = App.docsFor(snap, s.name);
-            try w.print("</td><td><meter min=\"0\" max=\"{d}\" value=\"{d}\"></meter> <span class=\"num\">{d}</span></td>", .{ max_docs, docs, docs });
+            try w.print("</td><td><span class=\"num\">{d}</span></td>", .{docs});
             if (i < snap.last.len and snap.last[i] != null) {
                 try writeJobCells(w, snap.last[i].?);
             } else try w.writeAll("<td colspan=\"4\" class=\"muted\">never run</td>");
@@ -4324,7 +4322,7 @@ fn writeDashboard(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot
             if (known) continue;
             try w.writeAll("<tr><td><strong>");
             try html.writeEscaped(w, c.source);
-            try w.print("</strong></td><td><span class=\"badge off\">not in the configuration</span></td><td><meter min=\"0\" max=\"{d}\" value=\"{d}\"></meter> <span class=\"num\">{d}</span></td><td colspan=\"4\" class=\"muted\">&mdash;</td></tr>\n", .{ max_docs, c.documents, c.documents });
+            try w.print("</strong></td><td><span class=\"badge off\">not in the configuration</span></td><td><span class=\"num\">{d}</span></td><td colspan=\"4\" class=\"muted\">&mdash;</td></tr>\n", .{c.documents});
         }
         try w.writeAll("</tbody></table></div>\n");
     }
