@@ -725,7 +725,7 @@ fn handleInner(arena: Allocator, searcher: dk.search.Searcher, services_in: Serv
         .dictionary_page => try dictionaryPage(arena, searcher, services, t.params),
         .project_chart => try projectChart(arena, searcher, services, method, caller, t.params),
         .project_template => try projectTemplate(arena, services, t.params),
-        .project_file => try projectFile(arena, services, method, caller, t.params),
+        .project_file => try projectFile(arena, searcher, services, method, caller, t.params),
         .templates_page => try templatesPage(arena, services, method, caller, t.params),
         .authorities_page => try authoritiesPage(arena, searcher, services, method, caller, t.params),
         .chat_attach => try chatAttach(arena, services, method, caller),
@@ -2782,6 +2782,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     var want_page: ?u32 = null;
     var want_citing = false;
     var want_translation = false;
+    var want_mark = false;
     if (std.mem.endsWith(u8, hex, "/translate")) {
         want_translation = true;
         hex = hex[0 .. hex.len - "/translate".len];
@@ -2792,6 +2793,9 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     } else if (std.mem.endsWith(u8, hex, "/open")) {
         want_open = true;
         hex = hex[0 .. hex.len - "/open".len];
+    } else if (std.mem.endsWith(u8, hex, "/mark")) {
+        want_mark = true;
+        hex = hex[0 .. hex.len - "/mark".len];
     } else if (std.mem.endsWith(u8, hex, "/read")) {
         want_read = true;
         hex = hex[0 .. hex.len - "/read".len];
@@ -2823,6 +2827,15 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     // A document outside the caller's scope, or of a blocked domain, is as good as absent.
     if (!services.scope.allows(hit.connector) or hitBlocked(services, hit)) return htmlError(arena, .not_found, "Not found", "No such document.");
     if (services.safe and !(searcher.visible(arena, id, true) catch false)) return htmlError(arena, .not_found, "Not found", "No such document.");
+    if (want_mark) {
+        const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to keep highlights and notes.");
+        if (!try hasPdf(arena, services, hit)) return htmlError(arena, .not_found, "Not found", "This document has no PDF here.");
+        var aw: std.Io.Writer.Allocating = .init(arena);
+        projectspage.writeMarkChoice(&aw.writer, hex, hit.title orelse "A document", std.fmt.parseInt(u32, params.get("page") orelse "0", 10) catch 0, try store.list(arena)) catch return error.OutOfMemory;
+        var resp = htmlResponse(arena, .ok, aw.written());
+        resp.headers = headersWith(arena, &.{no_store});
+        return resp;
+    }
     if (want_citing) return citedBy(arena, searcher, services, id, hit);
     if (want_translation) return translation(arena, services, id, hit, params);
     if (want_pdf) return if (services.originals) |orig| documentPdf(arena, orig, hit, want_page) else htmlError(arena, .not_found, "Not found", "PDFs are not served here.");
@@ -2843,6 +2856,9 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
     if (services.originals) |orig| if (hit.url) |u| if (std.mem.endsWith(u8, u, ".md") and try orig.pdfPath(arena, hit.connector, u) != null) {
         try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/pdf", .{hex}), .label = "Open the PDF it was made from" });
     };
+    if (try hasPdf(arena, services, hit)) if (try projectStore(arena, services) != null) {
+        try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/mark", .{hex}), .label = "Read and mark up" });
+    };
     if (can_open) {
         if (is_book) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/read", .{hex}), .label = "Read in the browser" });
         try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/file", .{hex}), .label = "Open the original file" });
@@ -2861,6 +2877,7 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
             while (at > 0 and whole[at - 1] != '\n') at -= 1;
             if (at > 0) if (dk.cited.pageAt(whole, at)) |page| if (can_open and std.mem.indexOf(u8, hit.url.?, ".pdf") != null) {
                 try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/file#page={d}", .{ hex, page }), .label = try std.fmt.allocPrint(arena, "Open the original at page {d}", .{page}) });
+                if (try projectStore(arena, services) != null) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}/mark?page={d}", .{ hex, page }), .label = try std.fmt.allocPrint(arena, "Mark up page {d}", .{page}) });
             };
             if (at > 0) try open_links.append(arena, .{ .href = try std.fmt.allocPrint(arena, "/doc/{s}", .{hex}), .label = "Show from the beginning" });
             const bytes = whole[at..];
@@ -2989,6 +3006,18 @@ fn wopiPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, 
     var r = try jsonResponse(arena, .ok, info);
     r.headers = headersWith(arena, &.{no_store});
     return r;
+}
+
+fn hasPdf(arena: Allocator, services: Services, hit: dk.search.Hit) error{OutOfMemory}!bool {
+    const o = services.originals orelse return false;
+    return try o.pdfPath(arena, hit.connector, hit.url orelse return false) != null;
+}
+
+/// The PDF of a library document a project reads, if it is still there and this caller may see it.
+fn libraryPdf(arena: Allocator, searcher: dk.search.Searcher, services: Services, doc: []const u8) error{OutOfMemory}!?[]const u8 {
+    const o = services.originals orelse return null;
+    const hit = visibleDocument(arena, searcher, services, doc) orelse return null;
+    return o.pdfPath(arena, hit.connector, hit.url orelse return null);
 }
 
 /// The original file of a document, for the browser to show or download.
@@ -5475,7 +5504,7 @@ fn citationsIn(arena: Allocator, words: []const u8) error{OutOfMemory}![]const [
 }
 
 /// `/projects/file`: a file kept in a project. A POST adds one; a GET sends it, or with `view=1` its page.
-fn projectFile(arena: Allocator, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
+fn projectFile(arena: Allocator, searcher: dk.search.Searcher, services: Services, method: http.Method, caller: Caller, params: query.Params) error{OutOfMemory}!Response {
     const store = try projectStore(arena, services) orelse return htmlError(arena, .forbidden, "Sign in", "Sign in to keep research projects.");
     const now = std.Io.Clock.real.now(store.io).toSeconds();
     if (method == .POST) {
@@ -5510,12 +5539,19 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
         };
         return .{ .status = .ok, .content_type = kind.contentType(), .body = old, .headers = headersWith(arena, &.{ .{ .name = "content-disposition", .value = try std.fmt.allocPrint(arena, "attachment; filename=\"version-{d}.docx\"", .{v + 1}) }, .{ .name = "x-content-type-options", .value = "nosniff" }, no_store }) };
     }
+    // Where the file is: the project's own, or the library's, which is checked each time.
+    const path: ?[]const u8 = if (file.library.len > 0) try libraryPdf(arena, searcher, services, file.library) else try store.filePath(arena, id, n);
     if (kind == .pdf) {
         if (params.get("spots") != null) return spotsJson(arena, file);
-        if (params.get("words")) |asked| return pdfWords(arena, store.io, try store.filePath(arena, id, n), asked);
-        if (params.get("page")) |asked| return pdfPicture(arena, store.io, try store.filePath(arena, id, n), asked, params.get("crop"));
+        const asked_words = params.get("words");
+        const asked_page = params.get("page");
+        if (asked_words != null or asked_page != null) {
+            const there = path orelse return htmlError(arena, .not_found, "Not found", "That PDF is not available.");
+            return if (asked_words) |w| pdfWords(arena, store.io, there, w) else pdfPicture(arena, store.io, there, asked_page.?, params.get("crop"));
+        }
     }
-    const data = try store.readFile(arena, id, n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
+    if (file.library.len > 0 and params.get("view") == null) return seeOther(arena, try std.fmt.allocPrint(arena, "/doc/{s}/pdf", .{file.library}));
+    const data = if (file.library.len > 0) "" else try store.readFile(arena, id, n) orelse return htmlError(arena, .not_found, "Not found", "That file is not there.");
     if (params.get("view") != null) {
         const words = try projectWords(arena, store, id, file.id, kind);
         var aw: std.Io.Writer.Allocating = .init(arena);
@@ -5534,7 +5570,7 @@ fn projectFile(arena: Allocator, services: Services, method: http.Method, caller
         projectspage.writeFile(&aw.writer, id, project, file, kind, words, cites, douay, suggestions, edit, if (kind == .md or kind == .txt) try dk.projects.paragraphs(arena, words) else &.{}, draftSettings(services) != null, if (kind == .md) dk.render.markdown(arena, words, null) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.TooLarge => "",
-        } else "", hasDictionaries(services), if (kind == .pdf) try pdfPageCount(arena, store.io, try store.filePath(arena, id, n)) else 0) catch return error.OutOfMemory;
+        } else "", hasDictionaries(services), if (kind != .pdf) 0 else if (path) |there| try pdfPageCount(arena, store.io, there) else 0) catch return error.OutOfMemory;
         var resp = htmlResponse(arena, .ok, aw.written());
         resp.headers = headersWith(arena, &.{no_store});
         return resp;
@@ -5819,6 +5855,25 @@ fn projectAction(arena: Allocator, searcher: dk.search.Searcher, services: Servi
         }
     }.of;
     const name = form.get("title") orelse "";
+    // A library PDF read in a project: the one chosen, or a new one.
+    if (std.mem.eql(u8, action, "read-library")) {
+        const doc = form.get("doc") orelse "";
+        const hit = visibleDocument(arena, searcher, services, doc) orelse return htmlError(arena, .not_found, "Not found", "No such document.");
+        if (!try hasPdf(arena, services, hit)) return htmlError(arena, .not_found, "Not found", "This document has no PDF here.");
+        const title = hit.title orelse "document";
+        var new: dk.projects.Id = undefined;
+        if (id.len == 0) {
+            new = store.create(arena, if (std.mem.trim(u8, name, " ").len > 0) name else title, now) catch |e| return projectFailure(arena, e);
+            id = &new;
+        }
+        store.change(arena, id, .{ .add_library = .{ .doc = doc, .name = title, .added = now } }, now) catch |e| return projectFailure(arena, e);
+        const project = try store.load(arena, id) orelse return projectFailure(arena, error.NotFound);
+        const file = for (project.files) |f| {
+            if (std.mem.eql(u8, f.library, doc)) break f;
+        } else return projectFailure(arena, error.NotFound);
+        const page = number(form, "page");
+        return seeOther(arena, try std.fmt.allocPrint(arena, "/projects/file?id={s}&n={d}&view=1{s}", .{ id, file.id, if (page > 0) try std.fmt.allocPrint(arena, "#page-{d}", .{page}) else "" }));
+    }
     if (std.mem.eql(u8, action, "create")) {
         const made = store.create(arena, name, now) catch |e| return projectFailure(arena, e);
         return seeOther(arena, try std.fmt.allocPrint(arena, "/projects?id={s}", .{&made}));

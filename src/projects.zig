@@ -137,6 +137,8 @@ pub const File = struct {
     marks: []const Mark = &.{},
     /// Highlights on the pages of a PDF, with their notes: the file itself is not written.
     spots: []const Spot = &.{},
+    /// A PDF of the library read here: the document's id. Nothing is copied; only the highlights are the project's.
+    library: []const u8 = "",
     /// Drafts: how many times the document server has saved it (each earlier state is kept beside it) and how many
     /// editing sessions have ended.
     version: u32 = 0,
@@ -345,6 +347,8 @@ pub const Change = union(enum) {
     add_mark: struct { file: u32, mark: Mark },
     remove_mark: struct { file: u32, at: usize },
     add_spot: struct { file: u32, spot: Spot },
+    /// A library document to read in the project; nothing if it is there already.
+    add_library: struct { doc: []const u8, name: []const u8, added: i64 = 0 },
     remove_spot: struct { file: u32, at: usize },
     note_spot: struct { file: u32, at: usize, note: []const u8 },
     /// Puts words at the end of a note; number 0 makes a new one with that title.
@@ -424,6 +428,18 @@ pub fn apply(arena: Allocator, project: Project, change: Change) Error!Project {
             p.last += 1;
             new.id = p.last;
             try notes.append(arena, new);
+        },
+        .add_library => |l| for (p.files) |f| {
+            if (std.mem.eql(u8, f.library, l.doc)) break;
+        } else {
+            if (p.files.len >= max_files) return error.TooMany;
+            var name = cut(l.name, max_name_bytes - ".pdf".len);
+            if (name.len == 0) name = "document";
+            p.last += 1;
+            const files = try arena.alloc(File, p.files.len + 1);
+            @memcpy(files[0..p.files.len], p.files);
+            files[p.files.len] = .{ .id = p.last, .name = try std.mem.concat(arena, u8, &.{ name, ".pdf" }), .size = 0, .added = l.added, .library = l.doc };
+            p.files = files;
         },
         .add_spot => |s| try respot(arena, &p, s.file, s.spot, null, null),
         .remove_spot => |s| try respot(arena, &p, s.file, null, s.at, null),
@@ -1071,4 +1087,16 @@ test "highlights on a PDF are kept with the file, and a passage goes to the end 
     p = try apply(a, p, .{ .append_note = .{ .id = made, .title = "", .text = "> two" } });
     try std.testing.expectEqualStrings("> one\n\n> two", p.notes[0].text);
     try std.testing.expectEqualStrings("Notes on a.pdf", p.notes[0].title);
+}
+
+test "a library document is read in a project once, by reference" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var p = try apply(a, .{ .title = "Invented" }, .{ .add_library = .{ .doc = "ab12", .name = "An Invented Treatise" } });
+    p = try apply(a, p, .{ .add_library = .{ .doc = "ab12", .name = "Again" } });
+    try std.testing.expectEqual(@as(usize, 1), p.files.len);
+    try std.testing.expectEqualStrings("An Invented Treatise.pdf", p.files[0].name);
+    try std.testing.expectEqualStrings("ab12", p.files[0].library);
+    try std.testing.expectEqual(@as(u64, 0), p.files[0].size);
 }

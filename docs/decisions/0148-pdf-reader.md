@@ -21,4 +21,6 @@ highlight with a project or to send a passage to a note.
 
 - Highlights are not inside the PDF, so other programs do not show them.
 - Removing the file from the project leaves notes' pictures of it broken; quotations remain.
-- Only project files have the reader; library documents do not.
+- A library document is read by reference: the project keeps its id and the highlights. Every request
+  for its pages checks that the caller may see that document. If it leaves the library, the
+  highlights and notes remain but its pages cannot be shown.

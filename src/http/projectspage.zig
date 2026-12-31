@@ -47,7 +47,7 @@ fn writeFiles(w: *Writer, id: []const u8, p: Project) Writer.Error!void {
             try w.print("<li><a href=\"/projects/file?id={s}&amp;n={d}&amp;view=1\">", .{ id, f.id });
             try esc(w, f.name);
             try w.writeAll("</a> <span class=\"muted\">");
-            try writeSize(w, f.size);
+            if (f.library.len > 0) try w.writeAll("from the library") else try writeSize(w, f.size);
             try w.writeAll("</span>");
             const kind = dk.projects.fileKind(f.name) orelse .txt;
             if (kind.isPicture() and f.size <= thumbnail_bytes) try w.print("<br><img class=\"diagram\" loading=\"lazy\" alt=\"\" src=\"/projects/file?id={s}&amp;n={d}\">", .{ id, f.id });
@@ -70,7 +70,7 @@ fn editForm(w: *Writer, id: []const u8, n: u32, action: []const u8, button: []co
 /// One file: the picture, what it says, and the authorities it names, to add as sources.
 /// The PDF reader: its bar, the pages (drawn by the script) and the list of highlights.
 fn writeReader(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, pages: u32) Writer.Error!void {
-    if (pages == 0) return w.writeAll("<p class=\"notice\">This PDF cannot be shown here: it may be damaged or locked, or pdftoppm and pdfinfo (poppler-utils) are not installed. It can still be opened or downloaded above.</p>");
+    if (pages == 0) return w.writeAll("<p class=\"notice\">This PDF cannot be shown here: it may be damaged or locked, no longer in the library or not open to you, or pdftoppm and pdfinfo (poppler-utils) are not installed.</p>");
     try w.print("<div class=\"pdf-reader\" data-id=\"{s}\" data-n=\"{d}\" data-pages=\"{d}\" data-name=\"", .{ id, f.id, pages });
     try esc(w, f.name);
     try w.print("\"><noscript><p>The reader needs script; <a href=\"/projects/file?id={s}&amp;n={d}\">open the PDF</a>.</p></noscript>", .{ id, f.id });
@@ -84,13 +84,40 @@ fn writeReader(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, page
     try w.writeAll("</select></label> <span class=\"pdf-said muted small\" role=\"status\"></span></div><div class=\"pdf-body\"><div class=\"pdf-pages\"></div><div class=\"pdf-marks\" aria-label=\"Highlights and notes\"></div></div></div>" ++ pdf_script);
 }
 
+/// Which project to read a library PDF in.
+pub fn writeMarkChoice(w: *Writer, doc: []const u8, title: []const u8, page: u32, projects: []const dk.projects.Listed) Writer.Error!void {
+    try begin(w, "Read and mark up");
+    try w.writeAll("<h2 class=\"doctitle\">");
+    try esc(w, title);
+    try w.writeAll("</h2><p>Your highlights and notes are kept in a project. Which one?</p><form action=\"/projects\" method=\"post\"><input type=\"hidden\" name=\"action\" value=\"read-library\"><input type=\"hidden\" name=\"doc\" value=\"");
+    try esc(w, doc);
+    try w.print("\"><input type=\"hidden\" name=\"page\" value=\"{d}\"><label>Project <select name=\"id\">", .{page});
+    for (projects) |p| {
+        try w.print("<option value=\"{s}\">", .{&p.id});
+        try esc(w, p.title);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("<option value=\"\">A new project</option></select></label> <label>Name of a new one <input type=\"text\" name=\"title\" maxlength=\"200\"></label> <button type=\"submit\" class=\"btn\">Read it</button></form><p><a href=\"/doc/");
+    try esc(w, doc);
+    try w.writeAll("\">Back to the document</a></p>");
+    try end(w);
+}
+
 pub fn writeFile(w: *Writer, id: []const u8, p: Project, f: dk.projects.File, kind: dk.projects.FileKind, words: []const u8, cites: []const []const u8, douay: bool, suggestions: []const dk.scripture.Suggestion, edit: ?Edit, paras: []const []const u8, can_write: bool, formatted: []const u8, dictionaries: bool, pdf_pages: u32) Writer.Error!void {
     try beginWorkspace(w, f.name, id, p, .{ .file = f.id, .dictionaries = dictionaries });
     try w.writeAll("<h2 class=\"doctitle\">");
     try esc(w, f.name);
+    if (f.library.len > 0) {
+        try w.writeAll("</h2><p><a href=\"/doc/");
+        try esc(w, f.library);
+        try w.writeAll("\">The document in the library</a> · <a href=\"/doc/");
+        try esc(w, f.library);
+        try w.writeAll("/pdf\">Open the PDF</a> <span class=\"muted small\">Your highlights are kept in this project; the book is not copied.</span></p>");
+    } else {
     try w.print("</h2><p><a href=\"/projects/file?id={s}&amp;n={d}&amp;download=1\">Download</a> · <a href=\"/projects/file?id={s}&amp;n={d}\">Open</a> <span class=\"muted\">", .{ id, f.id, id, f.id });
     try writeSize(w, f.size);
     try w.writeAll("</span></p>");
+    }
     if (kind.isWritable()) {
         if (can_write) try w.print("<p><a class=\"btn\" href=\"/projects/file?id={s}&amp;n={d}&amp;write=1\">Write in the document server</a></p>", .{ id, f.id });
         if (f.version > 0) {
