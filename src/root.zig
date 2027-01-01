@@ -16,6 +16,7 @@ pub const wordforms = @import("wordforms.zig");
 pub const image = @import("image.zig");
 pub const queryparse = @import("queryparse.zig");
 pub const citelink = @import("citelink.zig");
+pub const pagerefs = @import("pagerefs.zig");
 pub const cited = @import("cited.zig");
 pub const projects = @import("projects.zig");
 pub const byzantine = @import("byzantine.zig");
@@ -233,6 +234,7 @@ test {
     _ = @import("sqlite.zig");
     _ = @import("attachments.zig");
     _ = @import("profile.zig");
+    _ = @import("pagerefs.zig");
 }
 
 test "the vendored xml-zig library is available" {

@@ -2919,6 +2919,14 @@ fn documentPage(arena: Allocator, searcher: dk.search.Searcher, services: Servic
             error.TooLarge => null, // too big to format: the plain text is shown
         };
         if (rendered) |r| rendered = try dk.citelink.link(arena, r, .of(hit.title orelse ""));
+        // A set's page references, and the place in its volume where this part of it begins.
+        if (rendered) |r| if (services.data_dir) |data| if (services.io) |io| if (try dk.pagerefs.load(arena, io, data)) |map| if (map.covers(hit.connector)) {
+            rendered = try dk.pagerefs.link(arena, r, map);
+            for (map.starts) |start| if (std.mem.eql(u8, start.doc, hex)) if (map.volume(start.volume)) |v| try open_links.append(arena, .{
+                .href = try std.fmt.allocPrint(arena, "/doc/{s}/pdf#page={d}", .{ v.doc, start.page }),
+                .label = "Open the PDF at this chapter",
+            });
+        };
     };
     var aw: std.Io.Writer.Allocating = .init(arena);
     const similar = try similarTo(arena, searcher, services, id, 5);
