@@ -426,6 +426,8 @@ form.search textarea[name="q"] {
 /* The picture gallery is as wide as the window; the search box and the notices above it keep the reading width. */
 main.gallery-page { max-width: none; padding-left: 1.5rem; padding-right: 1.5rem; }
 .gallery-page > :not(ul.gallery) { max-width: 44rem; }
+/* On a wide screen the results and their search line sit towards the left, clear of the menu button. */
+@media (min-width: 60rem) { main.results-page:not(.gallery-page) { margin-left: clamp(4rem, 8vw, 10rem); } }
 
 /* The owner's "a site is missing" form */
 details.suggest { margin: 1.5rem 0 1rem; color: var(--muted); font-size: 0.9rem; }
@@ -590,6 +592,7 @@ details.picker > summary { cursor: pointer; padding: 0.4rem 0.7rem; border: 1px 
 
 /* Spelling suggestions under a search or question box. */
 .spelling { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; text-align: left; }
+.spelling[hidden] { display: none; }
 .spelling button { font: inherit; padding: 0 0.4rem; margin-left: 0.25rem; }
 
 /* Chat list: the title, its date, and a menu at the corner to rename or delete. */

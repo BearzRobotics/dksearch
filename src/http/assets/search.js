@@ -421,7 +421,8 @@
 })();
 
 // Spelling suggestions under the search box and the chat's question box, when the server has a word list
-// (search.spelling_file). The tick box turns them off in this browser. Choosing a word puts it in the box.
+// (search.spelling_file). A tick box under the search form's Filters turns them off in this browser, for the chat too.
+// Nothing is shown unless a word has a suggestion. Choosing a word puts it in the box.
 "use strict";
 (function () {
   var area = document.querySelector('form.search [name="q"], form.ask textarea[name="q"]');
@@ -439,16 +440,20 @@
     bar.className = "spelling muted small";
     tick.type = "checkbox";
     tick.checked = on;
+    label.className = "check";
     label.appendChild(tick);
-    label.appendChild(document.createTextNode(" Spelling"));
+    label.appendChild(document.createTextNode(" Suggest spellings"));
     list.setAttribute("aria-live", "polite");
-    bar.appendChild(label);
+    bar.hidden = true;
     bar.appendChild(list);
+    var filters = area.form.querySelector(".filterrow > details");
+    if (filters) filters.appendChild(label);
     if (area.form.classList.contains("ask")) area.parentNode.insertAdjacentElement("afterend", bar);
     else area.form.appendChild(bar);
     var timer = 0, asked = 0;
     function show(words) {
       list.textContent = "";
+      bar.hidden = !words.length;
       words.forEach(function (w) {
         var one = document.createElement("span");
         one.appendChild(document.createTextNode(w.word + " \u2192 "));
