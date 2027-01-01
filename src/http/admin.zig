@@ -402,7 +402,7 @@ pub const App = struct {
             .api_events => handler.jsonResponse(arena, .ok, .{ .events = try dk.events.process.list(self.io, arena) }),
             .jobs_skipped => self.pageSkipped(arena, csrf, t.params),
             .api_jobs_skipped => self.apiSkipped(arena, t.params),
-            .maintenance => self.pageMaintenance(arena, csrf),
+            .maintenance => self.pageMaintenance(arena, csrf, t.params),
             .action_maintenance => self.startOperation(arena, req, auth, false),
             .action_source_test => self.testSource(arena, req, auth, csrf, false),
             .api_source_test => self.testSource(arena, req, auth, csrf, true),
@@ -782,7 +782,7 @@ pub const App = struct {
                 return actionFailure(arena, is_api, .{ .status = .bad_request, .code = "confirmation_required", .message = "removing documents needs confirmation: send confirm=yes (or type the source name to confirm)" });
             }
         }
-        self.opts.jobs.?.startOp(op, if (op == .remove) source else null) catch |e| return actionFailure(arena, is_api, switch (e) {
+        const queued = self.opts.jobs.?.startOrQueueOp(op, if (op == .remove) source else null) catch |e| return actionFailure(arena, is_api, switch (e) {
             error.UnknownSource => .{ .status = .not_found, .code = "unknown_source", .message = "no such source" },
             error.SourceDisabled => .{ .status = .conflict, .code = "source_disabled", .message = "that source is disabled in the configuration" },
             error.NotConfigured => .{ .status = .conflict, .code = "not_configured", .message = "backups from the interface need a backup directory: set [admin] backup_dir" },
@@ -795,11 +795,15 @@ pub const App = struct {
             error.NoSpace => .{ .status = .conflict, .code = "no_space", .message = "not enough room" },
         });
         if (is_api) {
-            var r = try handler.jsonResponse(arena, .accepted, .{ .started = op_text });
+            var r = try handler.jsonResponse(arena, .accepted, .{ .started = op_text, .queued = queued });
             r.status = .accepted;
             return r;
         }
-        return redirect(arena, "/maintenance", null);
+        // `source` has been accepted as a source name; only such characters go into the address.
+        const safe = for (source) |ch| {
+            if (!std.ascii.isAlphanumeric(ch) and ch != '-' and ch != '_') break false;
+        } else true;
+        return redirect(arena, try std.fmt.allocPrint(arena, "/maintenance?done={s}&op={t}&source={s}", .{ if (queued) "queued" else "started", op, if (safe) source else "" }), null);
     }
 
     // --------------------------------------------------- editing sources
@@ -1180,7 +1184,7 @@ pub const App = struct {
         }
         if (query.parseForm(arena, std.mem.trimEnd(u8, req.body, "\r\n"))) |f| {
             // One waiting source, the running one alone, or an import started on the command line.
-            const one: ?bool = if (f.get("remove")) |name| self.opts.jobs.?.unqueue(name) else if (f.get("skip") != null) self.opts.jobs.?.skipCurrent() else if (f.get("external") != null) self.stopExternal(arena) else null;
+            const one: ?bool = if (f.get("remove")) |name| self.opts.jobs.?.unqueueOp(if (f.get("op")) |o| std.meta.stringToEnum(dk.jobs.Op, o) else null, name) else if (f.get("skip") != null) self.opts.jobs.?.skipCurrent() else if (f.get("external") != null) self.stopExternal(arena) else null;
             if (one) |done| {
                 if (is_api) return handler.jsonResponse(arena, .ok, .{ .cancelling = done });
                 return redirect(arena, "/jobs", null);
@@ -1647,11 +1651,12 @@ pub const App = struct {
         return handler.htmlResponse(arena, .ok, aw.written());
     }
 
-    fn pageMaintenance(self: *App, arena: Allocator, csrf: ?[]const u8) error{OutOfMemory}!Response {
+    fn pageMaintenance(self: *App, arena: Allocator, csrf: ?[]const u8, params: query.Params) error{OutOfMemory}!Response {
         const snap = self.snapshot(arena, 1);
         var aw: Io.Writer.Allocating = .init(arena);
         const w = &aw.writer;
         writePage(w, "Maintenance", csrf, "maintenance") catch return error.OutOfMemory;
+        writeJobPopup(self, arena, w, params) catch return error.OutOfMemory;
         writeMaintenance(self, arena, w, snap, csrf) catch return error.OutOfMemory;
         w.writeAll("</main></body></html>\n") catch return error.OutOfMemory;
         return handler.htmlResponse(arena, .ok, aw.written());
@@ -4228,6 +4233,70 @@ fn writeRunningCard(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u
     try w.writeAll("</section>\n");
 }
 
+fn jobWords(op: dk.jobs.Op) []const u8 {
+    return switch (op) {
+        .import => "Import of ",
+        .remove => "Removal of ",
+        .check => "Check of the stored data",
+        .backup => "Backup",
+        .rebuild => "Rebuild of the search index",
+        .download, .legal_download => "Download of ",
+        .model_pull => "Pull of the model ",
+        .embed => "Vectors for semantic search",
+    };
+}
+
+/// The operation and what it is on, where that says anything.
+fn writeJob(w: *Io.Writer, op: dk.jobs.Op, source: []const u8) !void {
+    try w.writeAll(jobWords(op));
+    switch (op) {
+        .check, .backup, .rebuild, .embed => {},
+        else => try html.writeEscaped(w, source),
+    }
+}
+
+/// Says what became of a button just pressed, over the page until dismissed.
+fn writeJobPopup(app: *App, arena: Allocator, w: *Io.Writer, params: query.Params) !void {
+    const m = app.opts.jobs orelse return;
+    const done = params.get("done") orelse return;
+    const queued = std.mem.eql(u8, done, "queued");
+    if (!queued and !std.mem.eql(u8, done, "started")) return;
+    const op = std.meta.stringToEnum(dk.jobs.Op, params.get("op") orelse return) orelse return;
+    try w.writeAll("<dialog open class=\"popup\"><p><strong>");
+    try writeJob(w, op, params.get("source") orelse "");
+    if (queued) {
+        try w.writeAll(" is queued in Jobs.</strong></p><p>");
+        if (try m.current(arena)) |c| {
+            try w.writeAll("It starts when this one ends: ");
+            try writeJob(w, c.op, c.source);
+            try w.writeAll(". ");
+        } else try w.writeAll("It starts when the other program writing to the data has finished. ");
+    } else try w.writeAll(" has started.</strong></p><p>");
+    try w.writeAll("<a href=\"/jobs\">See Jobs</a></p><form method=\"dialog\"><button type=\"submit\" class=\"btn\">OK</button></form></dialog>\n");
+}
+
+/// What waits, each with a button that takes it off the queue.
+fn writeWaiting(arena: Allocator, w: *Io.Writer, m: *dk.jobs.Manager, csrf: ?[]const u8) !void {
+    const list = try m.waiting(arena);
+    var any = false;
+    for (list) |x| {
+        if (x.op == .download) continue;
+        if (!any) try w.writeAll("<section class=\"card\"><h2>Waiting, in this order</h2><ol>");
+        any = true;
+        try w.writeAll("<li>");
+        try writeJob(w, x.op, x.name);
+        if (csrf) |token| {
+            try w.writeAll(" <form class=\"inline\" action=\"/actions/cancel\" method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"");
+            try html.writeEscaped(w, token);
+            try w.print("\"><input type=\"hidden\" name=\"op\" value=\"{t}\"><input type=\"hidden\" name=\"remove\" value=\"", .{x.op});
+            try html.writeEscaped(w, x.name);
+            try w.writeAll("\"><button type=\"submit\" class=\"btn secondary\">Take off the queue</button></form>");
+        }
+        try w.writeAll("</li>");
+    }
+    if (any) try w.writeAll("</ol><p class=\"muted\">Cancelling the running import also cancels the waiting imports, but not maintenance.</p></section>\n");
+}
+
 fn writeImportsPanel(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const u8) !void {
     if (page_user) |u| if (!mayUse(u, .library)) return;
     const m = app.opts.jobs orelse {
@@ -4237,6 +4306,7 @@ fn writeImportsPanel(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const 
     if (csrf) |token| try writeBackgroundCard(w, token, m.background(arena));
     if (try m.current(arena)) |c| {
         try writeRunningCard(app, arena, w, csrf, c);
+        try writeWaiting(arena, w, m, csrf);
         if (c.op != .download) if (try m.downloading(arena)) |d| {
             try w.writeAll("<p class=\"muted\">Also downloading <code>");
             try html.writeEscaped(w, d.source);
@@ -4263,8 +4333,6 @@ fn writeImportsPanel(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const 
             try html.writeEscaped(w, token);
             try w.writeAll("\"><input type=\"hidden\" name=\"all\" value=\"1\"><button type=\"submit\" class=\"btn secondary\">Refresh all sources</button></form> ");
         }
-        const waiting = m.queued();
-        if (waiting > 0) try w.print("<p class=\"muted\">{d} more {s} waiting for their turn; cancelling the running import also cancels these.</p>", .{ waiting, if (waiting == 1) "source" else "sources" });
     } else {
         try w.writeAll("<p class=\"muted\">Sign in with the password to use the buttons, or use the API.</p>");
     }
@@ -4293,6 +4361,7 @@ fn writeImportsPanel(app: *App, arena: Allocator, w: *Io.Writer, csrf: ?[]const 
         try w.writeAll(".</p>");
     }
     try w.writeAll("</section>\n");
+    try writeWaiting(arena, w, m, csrf);
 }
 
 fn unixNow(io: Io) i64 {
@@ -4909,12 +4978,13 @@ fn writeMaintenance(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapsh
         return;
     };
     try writeImportsPanel(app, arena, w, csrf);
-    const idle = (try m.current(arena)) == null;
     const token = csrf orelse {
         try w.writeAll("<p class=\"muted\">Sign in with the password to use the buttons, or use the API (<code>POST /api/v1/admin/maintenance</code>).</p>\n");
         return;
     };
-    const off = if (idle) "" else " disabled";
+    // Nothing is greyed out while a job runs: what is asked for waits its turn.
+    const off = "";
+    if ((try m.current(arena)) != null) try w.writeAll("<p class=\"notice\">A job is running. What you start here is queued and runs next.</p>");
 
     try w.writeAll("<section class=\"card\"><h2>Check the stored data</h2><p class=\"muted\">Verifies the databases and every stored text against its record (read-only). It can take a long time on a large index; the progress bar shows how far it is.</p>");
     try w.print("<form action=\"/actions/maintenance\" method=\"post\"><input type=\"hidden\" name=\"op\" value=\"check\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn\"{s}>Run the check</button></form></section>\n", .{ token, off });
@@ -5715,6 +5785,8 @@ test "maintenance: check, backup, confirmed removal, and the page" {
     const done = try f.call(a, .POST, "/actions/maintenance", .{ .cookie = cookie, .body = form });
     try testing.expectEqual(http.Status.see_other, done.status);
     try f.waitIdle();
+    const popup = try f.call(a, .GET, "/maintenance?done=queued&op=remove&source=notes", .{ .cookie = cookie });
+    try testing.expect(std.mem.indexOf(u8, popup.body, "Removal of notes is queued in Jobs.") != null);
     const last = try f.call(a, .GET, "/api/v1/admin/imports", .{ .auth = auth });
     try testing.expect(std.mem.indexOf(u8, last.body, "\"op\":\"remove\"") != null);
     // The fixture's database already held two records for "notes", plus the two imported files.

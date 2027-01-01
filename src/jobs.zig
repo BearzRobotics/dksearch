@@ -271,7 +271,11 @@ pub const Manager = struct {
                 _ = self.queueDownload(.{ .meta4_url = s.meta4, .file_name = s.name, .size = s.size }) catch {};
             } else if (std.mem.eql(u8, s.op, "import")) {
                 _ = self.queueImport(s.name) catch {};
-            }
+            } else if (std.meta.stringToEnum(Op, s.op)) |op| switch (op) {
+                .check, .backup, .rebuild => _ = self.startOrQueueOp(op, null) catch {},
+                .remove => _ = self.startOrQueueOp(op, s.name) catch {},
+                else => {},
+            };
         }
     }
 
@@ -281,6 +285,34 @@ pub const Manager = struct {
         self.start(name) catch |e| {
             if (e != error.AlreadyRunning) return e;
             _ = try self.queueImport(name);
+            return true;
+        };
+        return false;
+    }
+
+    /// Starts a check, backup, rebuild or removal, or puts it in the queue when something else is writing. Queued
+    /// ones go before the waiting imports, so that they run as soon as the current job ends. True if it was queued.
+    pub fn startOrQueueOp(self: *Manager, op: Op, arg: ?[]const u8) StartError!bool {
+        // A request that could never run is refused by `startOp` before it looks at what is running.
+        self.startOp(op, arg) catch |e| {
+            if (e != error.AlreadyRunning and e != error.LockHeld) return e;
+            const name = if (op == .remove) arg.? else "";
+            {
+                self.mutex.lockUncancelable(self.io);
+                defer self.mutex.unlock(self.io);
+                if (self.closing) return error.AlreadyRunning;
+                var at: usize = 0;
+                for (self.queue.items, 0..) |q, i| {
+                    if (q.op == op and std.mem.eql(u8, q.name, name)) return true;
+                    if (q.op != .import and q.op != .download) at = i + 1;
+                }
+                const copy = self.gpa.dupe(u8, name) catch return error.OutOfMemory;
+                self.queue.insert(self.gpa, at, .{ .op = op, .name = copy }) catch {
+                    self.gpa.free(copy);
+                    return error.OutOfMemory;
+                };
+            }
+            self.keepQueue();
             return true;
         };
         return false;
@@ -407,10 +439,15 @@ pub const Manager = struct {
 
     /// Takes `name` (an import or a download) off the queue. False if it was not waiting.
     pub fn unqueue(self: *Manager, name: []const u8) bool {
+        return self.unqueueOp(null, name);
+    }
+
+    /// As `unqueue`, but only an item of kind `op` when that is given.
+    pub fn unqueueOp(self: *Manager, op: ?Op, name: []const u8) bool {
         const found = found: {
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            for (self.queue.items, 0..) |it, i| if (std.mem.eql(u8, it.name, name)) {
+            for (self.queue.items, 0..) |it, i| if ((op == null or it.op == op.?) and std.mem.eql(u8, it.name, name)) {
                 it.free(self.gpa);
                 _ = self.queue.orderedRemove(i);
                 break :found true;
@@ -439,7 +476,8 @@ pub const Manager = struct {
             defer item.free(self.gpa);
             const started: StartError!void = switch (item.op) {
                 .download => self.startDownload(.{ .meta4_url = item.dl.?.meta4_url, .file_name = item.dl.?.file_name, .size = item.dl.?.size }),
-                else => self.start(item.name),
+                .import => self.start(item.name),
+                else => self.startOp(item.op, if (item.op == .remove) item.name else null),
             };
             started catch |e| {
                 if (e == error.AlreadyRunning or e == error.LockHeld) {
@@ -467,6 +505,7 @@ pub const Manager = struct {
     /// Tries the waiting items again: one put back because another program held the data has nothing else to start it.
     pub fn retryQueued(self: *Manager) void {
         self.startNext();
+        self.keepQueue();
     }
 
     /// Starts importing `name` in the background and returns at once.
@@ -665,7 +704,8 @@ pub const Manager = struct {
             r.control.cancel();
             var i: usize = 0;
             while (i < self.queue.items.len) {
-                if ((self.queue.items[i].op == .download) == downloads) {
+                // Maintenance that waits stays: stopping an import is how it gets its turn.
+                if (self.queue.items[i].op == (if (downloads) Op.download else Op.import)) {
                     self.queue.orderedRemove(i).free(self.gpa);
                 } else i += 1;
             }
@@ -1381,6 +1421,41 @@ test "refresh all runs every enabled source one after another, and cancelling fo
     try testing.expect(m.cancel());
     try testing.expectEqual(@as(usize, 0), m.queued());
     try waitIdle(&m);
+}
+
+test "a removal asked for during an import waits its turn, ahead of the imports, and outlives a cancel" {
+    var env: Env = undefined;
+    try env.init();
+    defer env.deinit();
+    var m = Manager.init(testing.allocator, testing.io, env.options());
+    defer m.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var control: connector.Control = .{};
+    const busy = try testing.allocator.dupe(u8, "big-crawl");
+    m.running = .{ .op = .import, .source = busy, .started_at = 0, .control = &control };
+    defer {
+        m.running = null;
+        testing.allocator.free(busy);
+    }
+    m.mutex.lockUncancelable(testing.io);
+    try m.queue.append(testing.allocator, .{ .op = .import, .name = try testing.allocator.dupe(u8, "notes") });
+    m.mutex.unlock(testing.io);
+
+    try testing.expect(try m.startOrQueueOp(.remove, "notes"));
+    try testing.expect(try m.startOrQueueOp(.remove, "notes")); // asked twice, queued once
+    var waiting = try m.waiting(a);
+    try testing.expectEqual(@as(usize, 2), waiting.len);
+    try testing.expect(waiting[0].op == .remove and waiting[1].op == .import);
+
+    // Cancelling the import forgets the waiting imports only.
+    try testing.expect(m.cancel());
+    waiting = try m.waiting(a);
+    try testing.expectEqual(@as(usize, 1), waiting.len);
+    try testing.expect(waiting[0].op == .remove);
+    try testing.expect(!m.unqueueOp(.import, "notes"));
+    try testing.expect(m.unqueueOp(.remove, "notes"));
 }
 
 test "downloads wait their turn behind what runs: queued once, in order, removable, and the room is checked" {

@@ -64,7 +64,7 @@ These use the network:
 
 `crawl`, `archive` and `peer` are the only connectors that use the network. The `wikipedia`, `feeds`, `crawl`, `archive` and `peer` connectors are built by default and can be left out with `zig build -Dwikipedia=false`, `-Dfeeds=false` and `-Dcrawler=false` (the last one removes the three network connectors).
 
-A separate administration interface (a dashboard with sources, storage and a live progress bar for a running import, import jobs and why items were skipped, counters, a query-testing page that shows ranking scores, and optionally starting and cancelling imports, and with `actions` on, running a check, a backup or the removal of a source from the Maintenance page) is served on its own address when the configuration has an `[admin]` table and credentials exist; see **admin-token**, **admin-password** and SECURITY CONSIDERATIONS.
+A separate administration interface (a dashboard with sources, storage and a live progress bar for a running import, import jobs and why items were skipped, counters, a query-testing page that shows ranking scores, and optionally starting and cancelling imports, and with `actions` on, running a check, a backup or the removal of a source from the Maintenance page) is served on its own address when the configuration has an `[admin]` table and credentials exist; see **admin-token**, **admin-password** and SECURITY CONSIDERATIONS. Something asked for on the Maintenance page while a job is writing is queued, ahead of the waiting imports, and runs when that job ends; a message says so, and the Jobs page lists what waits and can take it off the queue. Cancelling an import forgets the waiting imports, not queued maintenance.
 
 # CONVENTIONS
 

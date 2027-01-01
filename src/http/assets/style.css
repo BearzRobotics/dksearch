@@ -719,3 +719,5 @@ main.docpage.projects { max-width: none; }
 .pdf-mark textarea { width: 100%; }
 .pdf-goto { background: none; border: 0; padding: 0; color: var(--accent); font-weight: 700; cursor: pointer; }
 .doctext.rendered img[src^="projects/file"] { max-width: 100%; height: auto; border: 1px solid var(--border); }
+
+dialog.popup { position: fixed; top: 20vh; margin: 0 auto; z-index: 20; max-width: min(28rem, 90vw); padding: 1.2rem 1.4rem; border: 1px solid var(--border); border-left: 4px solid var(--run); border-radius: 0.6rem; background: var(--card); color: var(--fg); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35); }
