@@ -489,6 +489,29 @@
   });
 })();
 
+// The list of dictionaries on a definition card: choosing one shows its entry in place.
+"use strict";
+(function () {
+  var card = document.querySelector(".defcard"), form = card && card.querySelector("form");
+  if (!form || !window.fetch || !window.DOMParser) return;
+  var choice = form.querySelector("select"), asked = 0;
+  form.querySelector("button").hidden = true;
+  choice.addEventListener("change", function () {
+    var mine = ++asked;
+    var url = "/dictionary?panel=1&q=" + encodeURIComponent(form.querySelector('[name="q"]').value) + "&d=" + encodeURIComponent(choice.value);
+    fetch(url, { credentials: "same-origin" })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (text) {
+        var got = new DOMParser().parseFromString(text, "text/html").querySelector(".dictentry");
+        if (mine !== asked) return;
+        if (!got) throw new Error("no entry");
+        card.querySelector(".dictentry").replaceWith(document.importNode(got, true));
+      })
+      // The dictionary page itself, when the entry could not be fetched.
+      .catch(function () { if (mine === asked) form.submit(); });
+  });
+})();
+
 // The Copy button of a code box, where the browser lets a page copy (this computer, or https).
 "use strict";
 (function () {

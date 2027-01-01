@@ -169,3 +169,4 @@ Each record states the context, the options considered, the decision and who mad
 | 0150 | Removing deleted files after a server import, and indexes for sort orders |
 | 0151 | Files that have not changed are not read again |
 | 0152 | Page references into a numbered set of books are linked when shown |
+| 0153 | A definition card above the results |

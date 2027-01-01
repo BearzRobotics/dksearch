@@ -1,6 +1,6 @@
 # 0145: StarDict dictionaries and `define:`
 
-Date: 2026-12-30. Status: accepted.
+Date: 2026-12-30. Status: accepted. Where `define: word` leads was changed by 0153.
 
 ## Context
 

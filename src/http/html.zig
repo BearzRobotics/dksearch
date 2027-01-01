@@ -205,6 +205,8 @@ pub const Form = struct {
     regex_enabled: bool = false,
     /// A message about the regex filter (bad pattern, too busy, ...).
     regex_notice: ?[]const u8 = null,
+    /// The dictionaries' answer to `define word`, shown above the results.
+    definition: ?DictionaryPage = null,
     /// The searcher asked for exact spelling (`fuzzy=0`); kept when paging.
     exact_only: bool = false,
     /// The sources this server has, for the Source drop-down (grouped by kind).
@@ -744,18 +746,14 @@ pub fn writeDictionaryBody(w: *Writer, page: DictionaryPage) Writer.Error!void {
     try w.writeAll("<form action=\"/dictionary\" method=\"get\" role=\"search\"><div class=\"row\"><input type=\"search\" name=\"q\" maxlength=\"200\" aria-label=\"Word to look up\" required value=\"");
     try writeEscaped(w, page.asked);
     try w.writeAll("\">");
-    if (page.names.len > 1) {
-        try w.writeAll(" <select name=\"d\" aria-label=\"Dictionary\">");
-        for (page.names, 0..) |name, n| {
-            try w.writeAll("<option value=\"");
-            try writeEscaped(w, name);
-            try w.writeAll(if (n == page.chosen) "\" selected>" else "\">");
-            try writeEscaped(w, name);
-            try w.writeAll("</option>");
-        }
-        try w.writeAll("</select>");
-    }
+    if (page.names.len > 1) try writeDictionaryChoice(w, page);
     try w.writeAll(" <button type=\"submit\" class=\"btn\">Look up</button></div></form>");
+    try writeDictionaryEntry(w, page);
+}
+
+/// What the chosen dictionary says, under its name. The dictionary page and the card on a search page share it.
+fn writeDictionaryEntry(w: *Writer, page: DictionaryPage) Writer.Error!void {
+    try w.writeAll("<div class=\"dictentry\">");
     if (page.note.len > 0) {
         try w.writeAll("<p class=\"muted\">");
         try writeEscaped(w, page.note);
@@ -788,6 +786,36 @@ pub fn writeDictionaryBody(w: *Writer, page: DictionaryPage) Writer.Error!void {
         }
         try w.writeAll("</ul>");
     }
+    try w.writeAll("</div>");
+}
+
+/// The definition above the results of a search for `define word`: marked as a dictionary's words, with every
+/// dictionary that has the word in a list. Without a script the list is sent to the dictionary page.
+fn writeDefinitionCard(w: *Writer, page: DictionaryPage) Writer.Error!void {
+    try w.writeAll("<section class=\"defcard\" aria-label=\"Definition\"><p class=\"dictmark\">&#128214; Dictionary</p><h2>");
+    try writeEscaped(w, page.asked);
+    try w.writeAll("</h2>");
+    if (page.names.len > 1) {
+        try w.writeAll("<form action=\"/dictionary\" method=\"get\"><input type=\"hidden\" name=\"q\" value=\"");
+        try writeEscaped(w, page.asked);
+        try w.writeAll("\">");
+        try writeDictionaryChoice(w, page);
+        try w.writeAll(" <button type=\"submit\" class=\"btn\">Show</button></form>");
+    }
+    try writeDictionaryEntry(w, page);
+    try w.writeAll("</section>\n");
+}
+
+fn writeDictionaryChoice(w: *Writer, page: DictionaryPage) Writer.Error!void {
+    try w.writeAll(" <select name=\"d\" aria-label=\"Dictionary\">");
+    for (page.names, 0..) |name, n| {
+        try w.writeAll("<option value=\"");
+        try writeEscaped(w, name);
+        try w.writeAll(if (n == page.chosen) "\" selected>" else "\">");
+        try writeEscaped(w, name);
+        try w.writeAll("</option>");
+    }
+    try w.writeAll("</select>");
 }
 
 /// The dictionary page: the box, the dictionaries that have the word, and the chosen one's entry.
@@ -1422,6 +1450,7 @@ pub fn writeResults(w: *Writer, f: Form, page: dk.search.Page, offset: u32, page
     try writeBrandHeading(w);
     try writeForm(w, f);
     try w.writeAll("</div>\n");
+    if (f.definition) |d| try writeDefinitionCard(w, d);
     if (f.semantic_text) |t| {
         try w.writeAll("<p class=\"muted small\">");
         try writeEscaped(w, t);

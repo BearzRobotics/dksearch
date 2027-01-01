@@ -1822,12 +1822,32 @@ fn hasDictionaries(services: Services) bool {
 /// The name the documents of `search.dictionaries` go by beside the StarDict dictionaries.
 const library_dictionaries = "Dictionaries in your library";
 
-/// `/dictionary?q=&d=`: a word's entry from the dictionary chosen, word for word, and the others that have it. No
-/// model is asked. StarDict dictionaries are read by headword; those in the library are searched.
-fn dictionaryPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
-    if (!hasDictionaries(services)) return htmlError(arena, .not_found, "No dictionaries", "No dictionaries are set up here (search.dictionaries, search.stardict).");
-    var page: html.DictionaryPage = .{ .asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n") };
-    if (std.ascii.startsWithIgnoreCase(page.asked, "define:")) page.asked = std.mem.trim(u8, page.asked["define:".len..], " \t");
+/// The word of `define word` or `define: word`. Without the colon it is taken only for a few plain words, so that a
+/// search such as "define a macro in c" stays a search.
+fn definitionAsked(typed: []const u8) ?struct { word: []const u8, colon: bool } {
+    if (std.ascii.startsWithIgnoreCase(typed, "define:")) {
+        const word = std.mem.trim(u8, typed["define:".len..], " \t");
+        return if (word.len > 0) .{ .word = word, .colon = true } else null;
+    }
+    if (!std.ascii.startsWithIgnoreCase(typed, "define ")) return null;
+    const word = std.mem.trim(u8, typed["define ".len..], " \t");
+    if (word.len == 0 or std.mem.indexOfAny(u8, word, ":\"()~*") != null) return null;
+    if (std.mem.count(u8, word, " ") > 2) return null;
+    return .{ .word = word, .colon = false };
+}
+
+/// `params` with the words searched for replaced.
+fn withQuery(arena: Allocator, params: query.Params, words: []const u8) error{OutOfMemory}!query.Params {
+    const pairs = try arena.dupe(std.meta.Child(@FieldType(query.Params, "pairs")), params.pairs);
+    for (pairs) |*p| if (std.mem.eql(u8, p.name, "q")) {
+        p.value = words;
+    };
+    return .{ .pairs = pairs };
+}
+
+/// The dictionaries that have `asked`, and the entry of the one wanted (`asked_for`, else the default).
+fn dictionaryLookup(arena: Allocator, searcher: dk.search.Searcher, services: Services, asked: []const u8, asked_for: []const u8) error{OutOfMemory}!html.DictionaryPage {
+    var page: html.DictionaryPage = .{ .asked = asked };
     const word: ?[]const u8 = if (page.asked.len > 0 and page.asked.len <= 200) try dk.dictionary.term(arena, page.asked) else null;
     if (page.asked.len > 0 and word == null) page.note = "Type a word or a short phrase.";
     if (word != null and !services.scope.none()) {
@@ -1850,7 +1870,6 @@ fn dictionaryPage(arena: Allocator, searcher: dk.search.Searcher, services: Serv
                 }
             }
         };
-        const asked_for = params.get("d") orelse "";
         // Searching the library takes far longer than reading a headword, so it is done when chosen or when nothing else
         // has the word.
         const wants_library = std.mem.eql(u8, asked_for, library_dictionaries) or names.items.len == 0;
@@ -1884,6 +1903,16 @@ fn dictionaryPage(arena: Allocator, searcher: dk.search.Searcher, services: Serv
             if (!std.mem.eql(u8, names.items[page.chosen], library_dictionaries)) page.library = null;
         }
     }
+    return page;
+}
+
+/// `/dictionary?q=&d=`: a word's entry from the dictionary chosen, word for word, and the others that have it. No
+/// model is asked. StarDict dictionaries are read by headword; those in the library are searched.
+fn dictionaryPage(arena: Allocator, searcher: dk.search.Searcher, services: Services, params: query.Params) error{OutOfMemory}!Response {
+    if (!hasDictionaries(services)) return htmlError(arena, .not_found, "No dictionaries", "No dictionaries are set up here (search.dictionaries, search.stardict).");
+    var asked = std.mem.trim(u8, params.get("q") orelse "", " \t\r\n");
+    if (std.ascii.startsWithIgnoreCase(asked, "define:")) asked = std.mem.trim(u8, asked["define:".len..], " \t");
+    const page = try dictionaryLookup(arena, searcher, services, asked, params.get("d") orelse "");
     var aw: std.Io.Writer.Allocating = .init(arena);
     if (params.get("panel") != null) {
         html.writeDictionaryBody(&aw.writer, page) catch return error.OutOfMemory;
@@ -3893,17 +3922,24 @@ fn asksForMedia(q: dk.search.Query) bool {
 }
 
 fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexsearch.Service, services: Services, sources: []const html.SourceChoice, boosts: []const dk.search.SourceBoost, params: query.Params) error{OutOfMemory}!Response {
-    // Looking a word up has its own page.
-    // `define: word` in the search box asks the dictionaries.
-    if (hasDictionaries(services)) {
-        const typed = std.mem.trim(u8, params.get("q") orelse "", " \t");
-        const defined = if (std.ascii.startsWithIgnoreCase(typed, "define:")) std.mem.trim(u8, typed["define:".len..], " \t") else null;
-        if (defined != null or params.get("dictionary") != null) return seeOther(arena, dictionaryHref(arena, defined orelse typed) catch return error.OutOfMemory);
+    const typed_box = std.mem.trim(u8, params.get("q") orelse "", " \t");
+    const asked = if (hasDictionaries(services)) definitionAsked(typed_box) else null;
+    // The Dictionary button: looking a word up has its own page.
+    if (hasDictionaries(services) and params.get("dictionary") != null)
+        return seeOther(arena, dictionaryHref(arena, if (asked) |d| d.word else typed_box) catch return error.OutOfMemory);
+    // `define word` in the search box: the dictionaries' entry above an ordinary search for the word. Without the
+    // colon the words are only taken that way when a dictionary has them.
+    var definition: ?html.DictionaryPage = null;
+    if (asked) |d| {
+        const found = try dictionaryLookup(arena, searcher, services, d.word, "");
+        if (d.colon or found.names.len > 0) definition = found;
     }
     // Asking for an answer is a conversation, on its own screen.
     if (params.get("answer")) |v| if (std.mem.eql(u8, v, "1") and services.answers != null and !services.scope.none())
         return chatPage(arena, searcher, services, params);
-    const parsed = switch (try parseQuery(arena, params, true)) {
+    var searched = params;
+    if (definition != null) searched = try withQuery(arena, params, asked.?.word);
+    const parsed = switch (try parseQuery(arena, searched, true)) {
         .ok => |p| p,
         .bad => |b| return htmlError(arena, .bad_request, "Bad request", try std.fmt.allocPrint(arena, "{s}: {s}", .{ b.name, b.message })),
     };
@@ -4021,6 +4057,11 @@ fn pageSearch(arena: Allocator, searcher: dk.search.Searcher, regex: ?*dk.regexs
         form.answers_offered = true;
     }
     form.dictionary_offered = hasDictionaries(services);
+    // The box and the pager keep what was typed; the card is for the first page of an ordinary search.
+    if (definition != null) {
+        form.q = typed_box;
+        if (mode == .all and q.offset == 0) form.definition = definition;
+    }
     form.snippets = snippetCount(params);
     form.mode = mode;
     if (gallery) {
@@ -9279,7 +9320,7 @@ test "a Word draft's authorities are looked for in the library, cases written wi
     try testing.expect(got[0].state == .found and got[1].state == .missing and got[2].state == .unchecked);
 }
 
-test "define: in the search box leads to the dictionary page, which shows a StarDict entry" {
+test "define in the search box shows the dictionary entry above the results; the Dictionary button has its own page" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -9292,7 +9333,20 @@ test "define: in the search box leads to the dictionary page, which shows a Star
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "d.idx", .data = "lantern\x00\x00\x00\x00\x00\x00\x00\x00\x12" });
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "d.dict", .data = body });
     const services: Services = .{ .io = testing.io, .stardict = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path}) };
-    const sent = handleSigned(a, idx.searcher(), services, .GET, "/search?q=define%3A+lantern", null, .{});
+    for ([_][]const u8{ "/search?q=define%3A+lantern", "/search?q=define+lantern" }) |target| {
+        const results = handleSigned(a, idx.searcher(), services, .GET, target, null, .{});
+        try testing.expectEqual(std.http.Status.ok, results.status);
+        try testing.expect(std.mem.indexOf(u8, results.body, "class=\"defcard\"") != null);
+        try testing.expect(std.mem.indexOf(u8, results.body, "Invented Dictionary") != null);
+        try testing.expect(std.mem.indexOf(u8, results.body, body) != null);
+    }
+    // No dictionary has it: without the colon it is only a search; with the colon the card says so.
+    const plain_search = handleSigned(a, idx.searcher(), services, .GET, "/search?q=define+gramophone", null, .{});
+    try testing.expect(std.mem.indexOf(u8, plain_search.body, "class=\"defcard\"") == null);
+    const none = handleSigned(a, idx.searcher(), services, .GET, "/search?q=define%3Agramophone", null, .{});
+    try testing.expect(std.mem.indexOf(u8, none.body, "No dictionary has that word.") != null);
+    try testing.expect(definitionAsked("define a macro in the c language") == null);
+    const sent = handleSigned(a, idx.searcher(), services, .GET, "/search?q=lantern&dictionary=1", null, .{});
     try testing.expectEqual(std.http.Status.see_other, sent.status);
     const page = handleSigned(a, idx.searcher(), services, .GET, "/dictionary?q=lantern", null, .{});
     try testing.expect(std.mem.indexOf(u8, page.body, "Invented Dictionary") != null);
