@@ -483,3 +483,23 @@
     look();
   });
 })();
+
+// The Copy button of a code box, where the browser lets a page copy (this computer, or https).
+"use strict";
+(function () {
+  if (!navigator.clipboard) return;
+  function arm() {
+    document.querySelectorAll(".codehead button[hidden]").forEach(function (b) { b.hidden = false; });
+  }
+  arm();
+  // Answers arrive after the page.
+  new MutationObserver(arm).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest(".codehead button") : null;
+    if (!b) return;
+    navigator.clipboard.writeText(b.closest(".codebox").querySelector("pre").textContent).then(function () {
+      b.textContent = "Copied";
+      setTimeout(function () { b.textContent = "Copy"; }, 2000);
+    });
+  });
+})();

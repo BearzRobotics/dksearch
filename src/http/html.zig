@@ -7,6 +7,7 @@ const std = @import("std");
 const Writer = std.Io.Writer;
 const dk = @import("dksearch");
 const brand = @import("brand.zig");
+const highlight = @import("highlight.zig");
 const query = @import("query.zig");
 
 const citations = @import("citations.zig");
@@ -330,8 +331,7 @@ pub fn writeChat(w: *Writer, c: Chat) Writer.Error!void {
         if (dk.thinkers.find(t.thinker)) |who| try w.print("<p class=\"understood muted small\">Reasoned as {s} would</p>", .{who.name});
         const deep = t.full or t.balanced or t.general or t.against;
         try w.writeAll(if (deep) "<div class=\"bot full\"><div class=\"full-text\">" else "<div class=\"bot\">");
-        var part: Part = .documents;
-        if (t.dictionary) try writeEntries(w, t, i) else if (t.full) try writeFullAnswer(w, t, i) else try writeClaims(w, t, i, if (t.balanced or t.general or t.against) &part else null);
+        if (t.dictionary) try writeEntries(w, t, i) else try writeAnswer(w, t, i, deep);
         if (deep) try w.writeAll("</div>");
         // The script puts the two buttons here.
         if (c.may_mark and t.answer.len > 0) {
@@ -533,6 +533,79 @@ fn writeChatSide(w: *Writer, c: Chat) Writer.Error!void {
 
 /// The answer's text, escaped, with each `[2]` (or `[1, 3]`) that names a source turned into a link to it.
 fn writeCited(w: *Writer, text: []const u8, sources: usize, turn: usize) Writer.Error!void {
+    try writeMarked(w, text, 0, text.len, sources, turn);
+}
+
+/// The little Markdown a model writes even when asked not to: `**bold**`, `` `code` `` and `#` headings.
+/// Each is on one line.
+const Mark = struct { open: usize, close: usize, open_len: usize, close_len: usize, code: bool };
+
+/// The first mark of `text` that starts at or after `from`.
+fn nextMark(text: []const u8, from: usize) ?Mark {
+    var i = from;
+    while (i < text.len) : (i += 1) {
+        const line_end = std.mem.indexOfScalarPos(u8, text, i, '\n') orelse text.len;
+        if (text[i] == '#' and (i == 0 or text[i - 1] == '\n')) {
+            var n: usize = 1;
+            while (i + n < text.len and text[i + n] == '#') n += 1;
+            if (n <= 6 and i + n < line_end and text[i + n] == ' ')
+                return .{ .open = i, .close = line_end, .open_len = n + 1, .close_len = 0, .code = false };
+        }
+        if (text[i] == '`') {
+            if (std.mem.indexOfScalarPos(u8, text[0..line_end], i + 1, '`')) |close| if (close > i + 1)
+                return .{ .open = i, .close = close, .open_len = 1, .close_len = 1, .code = true };
+        }
+        // "2**8" and a lone "**" are left as written.
+        if (std.mem.startsWith(u8, text[i..], "**") and i + 2 < line_end and !std.ascii.isWhitespace(text[i + 2])) {
+            var at = i + 3;
+            while (std.mem.indexOfPos(u8, text[0..line_end], at, "**")) |close| : (at = close + 1) {
+                if (!std.ascii.isWhitespace(text[close - 1]))
+                    return .{ .open = i, .close = close, .open_len = 2, .close_len = 2, .code = false };
+            }
+        }
+    }
+    return null;
+}
+
+/// `whole[from..to]`, marked as `whole` says: a mark may begin in one sentence and end in the next, and
+/// each sentence's tags are closed within it.
+fn writeMarked(w: *Writer, whole: []const u8, from: usize, to: usize, sources: usize, turn: usize) Writer.Error!void {
+    var at = from;
+    var seek: usize = 0;
+    while (at < to) {
+        const m = nextMark(whole, seek) orelse break;
+        seek = m.close + m.close_len;
+        if (m.close + m.close_len <= at) continue;
+        if (m.open >= to) break;
+        if (m.open > at) try writeLinked(w, whole[at..m.open], sources, turn);
+        const start = @max(at, m.open + m.open_len);
+        const end = @min(to, m.close);
+        if (start < end) {
+            try w.writeAll(if (m.code) "<code>" else "<strong>");
+            // Inside code nothing is a link or a mark.
+            if (m.code) try writeEscaped(w, whole[start..end]) else try writeInside(w, whole[start..end], sources, turn);
+            try w.writeAll(if (m.code) "</code>" else "</strong>");
+        }
+        at = @max(at, @min(to, m.close + m.close_len));
+    }
+    if (at < to) try writeLinked(w, whole[at..to], sources, turn);
+}
+
+/// What is inside bold: code within it is still code.
+fn writeInside(w: *Writer, text: []const u8, sources: usize, turn: usize) Writer.Error!void {
+    var at: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, text, at, '`')) |open| {
+        const close = std.mem.indexOfScalarPos(u8, text, open + 1, '`') orelse break;
+        try writeLinked(w, text[at..open], sources, turn);
+        try w.writeAll("<code>");
+        try writeEscaped(w, text[open + 1 .. close]);
+        try w.writeAll("</code>");
+        at = close + 1;
+    }
+    try writeLinked(w, text[at..], sources, turn);
+}
+
+fn writeLinked(w: *Writer, text: []const u8, sources: usize, turn: usize) Writer.Error!void {
     var i: usize = 0;
     var plain: usize = 0;
     while (i < text.len) : (i += 1) {
@@ -616,7 +689,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
     const list = dk.answer.claims(scratch.allocator(), a.answer, texts[0..n], headings[0..n]) catch return writeCited(w, a.answer, a.sources.len, turn);
     var at: usize = 0;
     for (list) |c| {
-        try writeCited(w, a.answer[at..c.start], a.sources.len, turn);
+        try writeMarked(w, a.answer, at, c.start, a.sources.len, turn);
         if (badges) |part| if (partHeading(a.answer[c.start..c.end])) |now| {
             part.* = now;
             try w.writeAll(if (now == .documents) "<strong class=\"part\">From the sources</strong>" else "<strong class=\"part\">From the model's general knowledge</strong> <span class=\"badge model\">Model knowledge: not from any source</span>");
@@ -627,7 +700,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         if (c.cites.len > 0) try w.print(" c{d}", .{(c.cites[0] - 1) % 6});
         if (!c.supported) try w.writeAll(if (c.cites.len > 0) " weak\" title=\"The passage it cites does not clearly say this: check it" else " weak\" title=\"No source is named for this");
         try w.writeAll("\">");
-        try writeCited(w, a.answer[c.start..c.end], a.sources.len, turn);
+        try writeMarked(w, a.answer, c.start, c.end, a.sources.len, turn);
         try w.writeAll("</span>");
         // Not for the model's own part, which the badge at its head speaks for, unless it cites something there.
         if (badges) |part| if (part.* == .documents or c.cites.len > 0) {
@@ -646,7 +719,7 @@ fn writeClaims(w: *Writer, a: dk.answer.Turn, turn: usize, badges: ?*Part) Write
         }
         at = c.end;
     }
-    try writeCited(w, a.answer[at..], a.sources.len, turn);
+    try writeMarked(w, a.answer, at, a.answer.len, a.sources.len, turn);
 }
 
 /// The largest diagram drawn as a picture; a larger one is shown as its text.
@@ -749,25 +822,55 @@ fn writeEntries(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
     }
 }
 
-fn writeFullAnswer(w: *Writer, a: dk.answer.Turn, turn: usize) Writer.Error!void {
+/// The next line at or after `from` that is a fence: three backticks, perhaps indented.
+fn fenceAt(text: []const u8, from: usize) ?usize {
+    var at = from;
+    while (std.mem.indexOfPos(u8, text, at, "```")) |open| : (at = open + 3) {
+        const start = if (std.mem.lastIndexOfScalar(u8, text[0..open], '\n')) |n| n + 1 else 0;
+        if (std.mem.trim(u8, text[start..open], " \t").len == 0) return open;
+    }
+    return null;
+}
+
+/// An answer: its words as `writeClaims` shows them, and what is between lines of three backticks in a box,
+/// exactly as written (or, in a fuller answer, as a diagram).
+fn writeAnswer(w: *Writer, a: dk.answer.Turn, turn: usize, badges: bool) Writer.Error!void {
     var rest = a.answer;
     var part: Part = .documents;
-    while (std.mem.indexOf(u8, rest, "```")) |open| {
+    const marked: ?*Part = if (badges) &part else null;
+    while (fenceAt(rest, 0)) |open| {
         var words = a;
-        words.answer = rest[0..open];
-        try writeClaims(w, words, turn, &part);
+        words.answer = std.mem.trimEnd(u8, rest[0..open], " \t");
+        try writeClaims(w, words, turn, marked);
         const after = rest[open + 3 ..];
         const line = std.mem.indexOfScalar(u8, after, '\n') orelse after.len;
+        const lang = std.mem.trim(u8, after[0..line], " \t\r`");
         const body = after[@min(line + 1, after.len)..];
-        const close = std.mem.indexOf(u8, body, "```") orelse body.len;
-        const block = std.mem.trimEnd(u8, body[0..close], " \r\n");
-        // A picture nobody asked for is left out.
-        if (a.draw or std.mem.indexOf(u8, block, "<svg") == null) try writeDiagram(w, block);
+        const close = fenceAt(body, 0) orelse body.len;
+        const block = std.mem.trimEnd(u8, body[0..close], " \t\r\n");
+        const picture = a.full and (lang.len == 0 or std.ascii.eqlIgnoreCase(lang, "svg") or std.mem.startsWith(u8, std.mem.trimStart(u8, block, " \r\n"), "<svg"));
+        if (picture) {
+            // A picture nobody asked for is left out.
+            if (a.draw or std.mem.indexOf(u8, block, "<svg") == null) try writeDiagram(w, block);
+        } else try writeCodeBox(w, block, lang);
         rest = body[@min(close + 3, body.len)..];
+        if (rest.len > 0 and rest[0] == '\n') rest = rest[1..];
     }
     var words = a;
     words.answer = rest;
-    try writeClaims(w, words, turn, &part);
+    try writeClaims(w, words, turn, marked);
+}
+
+fn writeCodeBox(w: *Writer, code: []const u8, lang: []const u8) Writer.Error!void {
+    try w.writeAll("<div class=\"codebox\"><div class=\"codehead\"><span>");
+    // A language's name is short and plain; anything else after the backticks is not shown.
+    const named = lang.len <= 20 and for (lang) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '#' and c != '-') break false;
+    } else true;
+    if (named) try writeEscaped(w, lang);
+    try w.writeAll("</span><button type=\"button\" class=\"copy\" hidden>Copy</button></div><pre><code>");
+    try highlight.write(w, code, lang);
+    try w.writeAll("</code></pre></div>");
 }
 
 /// SVG is shown only as a picture, where it can neither run script nor load anything; other text in a fixed-width font.
@@ -797,7 +900,7 @@ fn writeDiagram(w: *Writer, text: []const u8) Writer.Error!void {
 test "a fuller answer says what stands behind each sentence" {
     var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
-    try writeFullAnswer(&aw.writer, .{ .question = "q", .full = true, .sources = &.{.{ .n = 1, .title = "t", .href = "h", .source = "s", .heading = "", .text = "The ravens of the god are named Huginn and Muninn." }}, .answer = "From your documents.\nThe ravens are named Huginn and Muninn [1]. Nobody can say why.\nFrom the model's general knowledge (not from your documents).\nRavens are clever birds." }, 1);
+    try writeAnswer(&aw.writer, .{ .question = "q", .full = true, .sources = &.{.{ .n = 1, .title = "t", .href = "h", .source = "s", .heading = "", .text = "The ravens of the god are named Huginn and Muninn." }}, .answer = "From your documents.\nThe ravens are named Huginn and Muninn [1]. Nobody can say why.\nFrom the model's general knowledge (not from your documents).\nRavens are clever birds." }, 1, true);
     const out = aw.written();
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "badge ok"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, out, "badge none"));
@@ -807,7 +910,7 @@ test "a fuller answer says what stands behind each sentence" {
 test "a diagram in a fuller answer: SVG as a picture, other text as written, nothing as markup" {
     var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer aw.deinit();
-    try writeFullAnswer(&aw.writer, .{ .question = "q", .full = true, .draw = true, .answer = "Before.\n```svg\n<svg viewBox=\"0 0 1 1\"><script>x()</script></svg>\n```\n```\n<b> --> c\n```\nAfter." }, 1);
+    try writeAnswer(&aw.writer, .{ .question = "q", .full = true, .draw = true, .answer = "Before.\n```svg\n<svg viewBox=\"0 0 1 1\"><script>x()</script></svg>\n```\n```\n<b> --> c\n```\nAfter." }, 1, true);
     const out = aw.written();
     try std.testing.expect(std.mem.indexOf(u8, out, "src=\"data:image/svg+xml;base64,") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "<script") == null);
@@ -2429,4 +2532,15 @@ test "a translate link is offered only for addresses an outside service could re
     var w: Writer = .fixed(&buf);
     try writeTranslateLink(&w, "https://t.example/tr?tl=en&u={url}", "https://example.org/a b");
     try std.testing.expect(std.mem.indexOf(u8, w.buffered(), "href=\"https://t.example/tr?tl=en&amp;u=https%3A%2F%2Fexample.org%2Fa") != null);
+}
+
+test "bold, code and fenced blocks are shown as such; what is in a box stays as written" {
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    try writeAnswer(&aw.writer, .{ .question = "q", .answer = "## Head\n**Term. More** and `a[1] **x**` but 2**8 and <b>.\n```python\nif x: # **not bold** [1]\n```\nDone." }, 1, false);
+    const out = aw.written();
+    for ([_][]const u8{ "<strong>Head</strong>", "<code>a[1] **x**</code>", "2**8", "&lt;b&gt;", "<span class=\"hl-k\">if</span>", "<span class=\"hl-c\"># **not bold** [1]</span>", "class=\"copy\" hidden", "Done." }) |want| try std.testing.expect(std.mem.indexOf(u8, out, want) != null);
+    // The bold that runs over two sentences opens and closes in each.
+    try std.testing.expectEqual(std.mem.count(u8, out, "<strong>"), std.mem.count(u8, out, "</strong>"));
+    try std.testing.expect(std.mem.indexOf(u8, out, "**Term") == null and std.mem.indexOf(u8, out, "More**") == null);
 }

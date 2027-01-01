@@ -154,6 +154,8 @@ Options: **--prune** also removes the source's documents whose items are no long
 
 If the source itself cannot be read (the directory is missing or unmounted), nothing is removed; an empty `files` root counts as unreadable, since that is what an unmounted drive looks like. A folder inside the source that cannot be opened is reported and skipped. Without **--prune**, re-importing never deletes anything.
 
+**How chat answers are shown.** `**bold**`, `` `code` `` and `#` headings are shown formatted; other text stays as the model wrote it. What stands between lines of three backticks is shown in a box exactly as written, coloured for common languages, with a **Copy** button where the browser allows copying (on this computer, or over https).
+
 **Page references into a set of books.** If the data directory holds `pagerefs.json`, references such as "7 Plato: Laws 681d" (volume 7, page 681) in the formatted view of documents from the sources it names become links to that page of the volume's PDF. The file is `{"sources": ["name"], "volumes": [{"number": 7, "doc": "<document id>", "runs": [[first_pdf_page, last_pdf_page, pdf_minus_printed]]}], "starts": [{"doc": "<document id>", "volume": 7, "page": 20}]}`; `starts` gives a document that is part of a volume a link to where it begins.
 
 **Unchanged files are not read again.** The `files` connector records each file's size and time when its documents are stored (with the source's settings and, for Markdown with `pdf_dir`, the original PDF's). The next import leaves such a file alone if every one of those documents is still held; they count as unchanged. Sources with `media` or `transcribe` are always read. **--reread** reads everything, for a file rewritten with the same size and time.

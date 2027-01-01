@@ -721,3 +721,11 @@ main.docpage.projects { max-width: none; }
 .doctext.rendered img[src^="projects/file"] { max-width: 100%; height: auto; border: 1px solid var(--border); }
 
 dialog.popup { position: fixed; top: 20vh; margin: 0 auto; z-index: 20; max-width: min(28rem, 90vw); padding: 1.2rem 1.4rem; border: 1px solid var(--border); border-left: 4px solid var(--run); border-radius: 0.6rem; background: var(--card); color: var(--fg); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35); }
+
+.codebox { margin: 0.6rem 0; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--card); overflow: hidden; white-space: normal; }
+.codehead { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; padding: 0.2rem 0.6rem; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 0.8rem; min-height: 1.4rem; }
+.codehead button { font-size: 0.8rem; padding: 0.05rem 0.6rem; }
+.codebox pre { margin: 0; padding: 0.7rem 0.8rem; overflow: auto; white-space: pre; font: 0.85rem/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.bot code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+.hl-k { color: #a2259b; } .hl-s { color: #1a7f37; } .hl-c { color: #6e7781; font-style: italic; } .hl-n { color: #0b62c4; }
+@media (prefers-color-scheme: dark) { .hl-k { color: #e48be0; } .hl-s { color: #7ee787; } .hl-c { color: #9aa4b0; } .hl-n { color: #79c0ff; } }
