@@ -2056,6 +2056,9 @@ fn serve(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8) u8 {
                 },
                 .sources = cfg.sources,
                 .backup_dir = cfg.admin_options.backup_dir,
+                .backup_vectors = cfg.admin_options.backup_vectors,
+                .backup_settings = cfg.admin_options.backup_settings,
+                .backup_every_seconds = cfg.admin_options.backup_every_seconds,
                 .zim_dir = cfg.admin_options.zim_dir,
                 .download_dir = cfg.admin_options.download_dir,
                 .config_path = config_path,
@@ -2541,13 +2544,24 @@ fn backupCmd(io: Io, gpa: std.mem.Allocator, config_path: ?[]const u8, dest_dir:
     // The meaning vectors take days to make again, so they go too when there are any.
     const vec = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{cfg.data_dir}, 0) catch return exit_io;
     const vec_to = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{dest_dir}, 0) catch return exit_io;
-    if (Io.Dir.cwd().access(io, vec, .{})) |_| {
+    if (!cfg.admin_options.backup_vectors) {} else if (Io.Dir.cwd().access(io, vec, .{})) |_| {
         dk.maintenance.backupFile(vec, vec_to, true) catch |e| {
             err(io, "backup of {s} failed: {t}. Remove any partial file in {s} before retrying", .{ vec, e, dest_dir });
             return exit_io;
         };
         out(io, "{s} -> {s}\n", .{ vec, vec_to });
     } else |_| {}
+    if (cfg.admin_options.backup_settings) {
+        const copied = dk.backup.copySettings(io, a, dest_dir, cfg.data_dir, config_path, cfg.sources, dest_dir) catch |e| {
+            err(io, "copying the settings failed: {t}; the databases are copied", .{e});
+            return exit_io;
+        };
+        out(io, "{d} settings file(s) copied to {s}/settings, {d} could not be\n", .{ copied.files, dest_dir, copied.skipped });
+    }
+    dk.backup.finish(io, a, dest_dir) catch |e| {
+        err(io, "cannot write into {s}: {t}", .{ dest_dir, e });
+        return exit_io;
+    };
     out(io, "backup complete and verified. index.db is not backed up: `dksearch rebuild` recreates it\n", .{});
     return exit_ok;
 }

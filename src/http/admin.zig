@@ -4993,9 +4993,28 @@ fn writeMaintenance(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapsh
     if (m.opts.backup_dir) |dir| {
         try w.writeAll("<p class=\"muted\">Writes verified copies of <code>state.db</code> and <code>content.db</code> (the only copies of what was imported) into a new folder under <code>");
         try html.writeEscaped(w, dir);
-        try w.print("</code>. The server keeps working. The index is not copied; <code>dksearch restore</code> recreates it.</p><form action=\"/actions/maintenance\" method=\"post\"><input type=\"hidden\" name=\"op\" value=\"backup\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn\"{s}>Back up now</button></form>", .{ token, off });
+        try w.writeAll("</code>. The server keeps working. The index is not copied; <code>dksearch restore</code> recreates it.</p><dl>");
+        const io = app.io;
+        try w.print("<div><dt>Meaning vectors</dt><dd>{s}</dd></div><div><dt>Settings, accounts, chats and projects</dt><dd>{s}</dd></div>", .{ if (m.opts.backup_vectors) "included" else "left out", if (m.opts.backup_settings) "included" else "left out" });
+        try w.print("<div><dt>By itself</dt><dd>{s}</dd></div>", .{switch (m.opts.backup_every_seconds) {
+            0 => "off",
+            86400 => "daily",
+            else => "weekly",
+        }});
+        try w.print("<div><dt>Room one takes</dt><dd>about {d} MiB</dd></div>", .{dk.backup.estimate(io, m.opts.data_dir, m.opts.backup_vectors) >> 20});
+        if (dk.kiwix.freeBytes(dir)) |free| try w.print("<div><dt>Free there</dt><dd>{d} MiB</dd></div>", .{free >> 20});
+        try w.writeAll("<div><dt>Last finished</dt><dd>");
+        if (dk.backup.newest(io, dir)) |t| {
+            const es = std.time.epoch.EpochSeconds{ .secs = @intCast(@max(t, 0)) };
+            const yd = es.getEpochDay().calculateYearDay();
+            const md = yd.calculateMonthDay();
+            const ds = es.getDaySeconds();
+            try w.print("{d}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2} UTC", .{ yd.year, @backingInt(md.month), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour() });
+        } else try w.writeAll("none yet");
+        try w.writeAll("</dd></div></dl><p class=\"muted small\">Old backups are never deleted. Change these on the <a href=\"/settings\">Settings</a> page; a change applies after a restart.</p>");
+        try w.print("<form action=\"/actions/maintenance\" method=\"post\"><input type=\"hidden\" name=\"op\" value=\"backup\"><input type=\"hidden\" name=\"csrf\" value=\"{s}\"><button type=\"submit\" class=\"btn\"{s}>Back up now</button></form>", .{ token, off });
     } else {
-        try w.writeAll("<p class=\"muted\">Not set up: add <code>backup_dir = \"/path/to/backups\"</code> to the <code>[admin]</code> table of the configuration (a folder you control; the interface never writes anywhere else) and restart.</p>");
+        try w.writeAll("<p class=\"muted\">Off: name a backup folder on the <a href=\"/settings\">Settings</a> page (<code>[admin] backup_dir</code>) and restart. The interface never writes a backup anywhere else.</p>");
     }
     try w.writeAll("</section>\n");
 

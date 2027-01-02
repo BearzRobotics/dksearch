@@ -16,6 +16,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const config = @import("config.zig");
 const jobs = @import("jobs.zig");
+const backup = @import("backup.zig");
 const state_sqlite = @import("state_sqlite.zig");
 const events = @import("events.zig");
 
@@ -69,14 +70,49 @@ pub fn nextDueWith(sources: []const config.Source, last: []const LastStart, chan
 /// locked by a command-line import) are not failures: the source is simply tried again later.
 pub fn run(gpa: Allocator, io: Io, manager: *jobs.Manager, state_path: [:0]const u8, stop: *const std.atomic.Value(bool), log: *const fn (Io, []const u8) void) void {
     var waited: u32 = tick_seconds; // look right at the start
+    var backup_tried: ?i64 = null;
     while (!stop.load(.acquire)) {
         if (waited >= tick_seconds) {
             waited = 0;
             tick(gpa, io, manager, state_path, log);
+            backupDue(io, manager, &backup_tried, log);
         }
         io.sleep(.{ .nanoseconds = std.time.ns_per_s }, .awake) catch return;
         waited += 1;
     }
+}
+
+/// A backup that failed (no room, say) is not asked for again at once.
+const backup_retry_seconds = 6 * 3600;
+
+/// Whether a scheduled backup should be asked for: none finished within the interval, and none tried just now.
+fn backupIsDue(every: u32, newest: ?i64, tried: ?i64, now: i64) bool {
+    if (every == 0) return false;
+    if (tried) |t| if (now - t < backup_retry_seconds) return false;
+    return if (newest) |n| now - n >= every else true;
+}
+
+fn backupDue(io: Io, manager: *jobs.Manager, tried: *?i64, log: *const fn (Io, []const u8) void) void {
+    const base = manager.opts.backup_dir orelse return;
+    const now = Io.Clock.real.now(io).toSeconds();
+    if (!backupIsDue(manager.opts.backup_every_seconds, backup.newest(io, base), tried.*, now)) return;
+    // Only when nothing runs; otherwise the next tick asks again.
+    manager.startOp(.backup, null) catch |e| {
+        if (e != error.AlreadyRunning) events.add(io, .warning, .scheduler, "scheduled backup not started: {t}", .{e});
+        return;
+    };
+    tried.* = now;
+    events.add(io, .info, .scheduler, "scheduled backup started", .{});
+    log(io, "scheduled backup started");
+}
+
+test "a scheduled backup is due when the last is old, and a failed one waits" {
+    try testing.expect(!backupIsDue(0, null, null, 1000));
+    try testing.expect(backupIsDue(86400, null, null, 1000));
+    try testing.expect(!backupIsDue(86400, 100_000, null, 100_000 + 86399));
+    try testing.expect(backupIsDue(86400, 100_000, null, 100_000 + 86400));
+    try testing.expect(!backupIsDue(86400, null, 100_000, 100_000 + backup_retry_seconds - 1));
+    try testing.expect(backupIsDue(86400, null, 100_000, 100_000 + backup_retry_seconds));
 }
 
 /// Whether the source is imported when its seeds file changes.

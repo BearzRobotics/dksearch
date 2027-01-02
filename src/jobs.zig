@@ -26,6 +26,7 @@ const events = @import("events.zig");
 const rebuild = @import("rebuild.zig");
 const sourcestore = @import("sourcestore.zig");
 const kiwix = @import("kiwix.zig");
+const backup = @import("backup.zig");
 const legaldl = @import("legaldl.zig");
 const ollama = @import("ollama.zig");
 const sourceedit = @import("sourceedit.zig");
@@ -55,6 +56,11 @@ pub const Options = struct {
     /// Where backups made from the interface go (a new subdirectory per
     /// backup). Null turns the backup operation off.
     backup_dir: ?[]const u8 = null,
+    backup_vectors: bool = true,
+    /// Copy the configuration, seeds files and the data directory's other files too.
+    backup_settings: bool = true,
+    /// How often the scheduler asks for a backup; 0: never.
+    backup_every_seconds: u32 = 0,
     /// Where ZIM files downloaded from the Kiwix library go. Null turns downloads off.
     zim_dir: ?[]const u8 = null,
     /// Where legal collections are fetched into, a folder for each. Null turns those downloads off.
@@ -1129,12 +1135,17 @@ pub const Manager = struct {
         defer arena_state.deinit();
         const a = arena_state.allocator();
 
-        const t = now();
-        const es = std.time.epoch.EpochSeconds{ .secs = @intCast(@max(t, 0)) };
-        const yd = es.getEpochDay().calculateYearDay();
-        const md = yd.calculateMonthDay();
-        const ds = es.getDaySeconds();
-        const dir_path = std.fmt.allocPrint(a, "{s}/dksearch-{d:0>4}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}", .{ base, yd.year, @backingInt(md.month), md.day_index + 1, ds.getHoursIntoDay(), ds.getMinutesIntoHour(), ds.getSecondsIntoMinute() }) catch {
+        const need = backup.estimate(self.io, self.opts.data_dir, self.opts.backup_vectors);
+        Io.Dir.cwd().createDirPath(self.io, base) catch {
+            self.fail(out, "cannot create the backup directory (check backup_dir and its permissions)");
+            return;
+        };
+        if (kiwix.freeBytes(base)) |free| if (free < need +| kiwix.free_margin) {
+            out.state = .failed;
+            self.summaryPrint(out, "Not started: a backup needs about {d} MiB and {s} has {d} MiB free.", .{ need >> 20, base, free >> 20 });
+            return;
+        };
+        const dir_path = backup.folderName(a, base, now()) catch {
             self.fail(out, "out of memory");
             return;
         };
@@ -1167,7 +1178,7 @@ pub const Manager = struct {
             return;
         };
         if (std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{self.opts.data_dir}, 0)) |vec| {
-            if (Io.Dir.cwd().access(self.io, vec, .{})) |_| {
+            if (!self.opts.backup_vectors) {} else if (Io.Dir.cwd().access(self.io, vec, .{})) |_| {
                 const to = std.fmt.allocPrintSentinel(a, "{s}/vectors.db", .{dir_path}, 0) catch return self.fail(out, "out of memory");
                 maintenance.backupFile(vec, to, !self.opts.sync_off) catch {
                     self.fail(out, "backing up vectors.db failed; state.db and content.db are copied");
@@ -1175,9 +1186,18 @@ pub const Manager = struct {
                 };
             } else |_| {}
         } else |_| return self.fail(out, "out of memory");
+        var left_out: u64 = 0;
+        if (self.opts.backup_settings) {
+            const copied = backup.copySettings(self.io, a, dir_path, self.opts.data_dir, self.opts.config_path, self.sources(), base) catch {
+                self.fail(out, "copying the settings failed; the databases are copied");
+                return;
+            };
+            left_out = copied.skipped;
+        }
+        backup.finish(self.io, a, dir_path) catch return self.fail(out, "cannot write into the backup directory");
         control.setProgress(2, 2);
         out.state = .completed;
-        self.summaryPrint(out, "Verified copies of state.db, content.db and any meaning vectors are in {s}. The index is not copied; `dksearch restore` recreates it.", .{dir_path});
+        self.summaryPrint(out, "A verified backup is in {s}{s}{s}; {d} settings file(s) could not be copied. The index is not copied; `dksearch restore` recreates it.", .{ dir_path, if (self.opts.backup_vectors) ", with the meaning vectors" else "", if (self.opts.backup_settings) ", with the settings" else "", left_out });
     }
 
     /// Deletes the ZIM file `file` from the ZIM folder and takes the sources that read it out of the configuration.

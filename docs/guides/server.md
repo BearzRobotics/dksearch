@@ -50,7 +50,7 @@ on the Settings page takes in changes to sources without a restart. Options that
 | try a source without storing anything | `dksearch test-source --config F NAME` |
 | make vectors after an import | `dksearch embed --config F` |
 | take a source's documents out | `dksearch remove --config F NAME` |
-| back up, and restore into an empty data directory | `dksearch backup --config F DIR`, `dksearch restore` |
+| back up (records, text, vectors, settings), and restore into an empty data directory | `dksearch backup --config F DIR`, `dksearch restore` |
 | check for damage, rebuild the search index | `dksearch check --config F`, `dksearch rebuild --config F` |
 | give a program access | `dksearch api-key add NAME --config F ...` |
 

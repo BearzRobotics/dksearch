@@ -124,6 +124,12 @@ pub const AdminOptions = struct {
     /// A folder the interface may write backups into (a new subdirectory per
     /// backup). Null: backups from the interface are off.
     backup_dir: ?[]const u8 = null,
+    /// Backups include the meaning vectors.
+    backup_vectors: bool = true,
+    /// Backups include the configuration, seeds files and what else the data directory holds.
+    backup_settings: bool = true,
+    /// How often the server makes a backup by itself; 0: never.
+    backup_every_seconds: u32 = 0,
     /// A folder the interface may download ZIM files from the Kiwix library into. Null: downloads are off.
     zim_dir: ?[]const u8 = null,
     /// A folder the interface may fetch legal collections into (`dksearch download` from the browser). Null: off.
@@ -570,7 +576,7 @@ const server_keys = [_][]const u8{
     "max_requests_per_connection", "shutdown_grace_ms",
     "access_log",
 };
-const admin_keys = server_keys ++ [_][]const u8{ "secrets_file", "session_idle_minutes", "session_max_hours", "cookie_secure", "actions", "backup_dir", "zim_dir", "download_dir" };
+const admin_keys = server_keys ++ [_][]const u8{ "secrets_file", "session_idle_minutes", "session_max_hours", "cookie_secure", "actions", "backup_dir", "backup_vectors", "backup_settings", "backup_every", "zim_dir", "download_dir" };
 const storage_keys = [_][]const u8{"data_dir"};
 const index_keys = [_][]const u8{"tokenizer"};
 const search_keys = [_][]const u8{ "common_word_percent", "word_forms", "fuzzy", "title_weight", "body_weight", "recency_boost", "tag_boost", "recency_half_life_days", "stop_words_file", "synonyms_file", "spelling_file", "dictionaries", "stardict", "default_dictionary", "chunk_index_min_kb", "retrieve_cache_mb", "per_domain", "trusted_first", "trusted_min_boost", "peer_cache_seconds", "default_collection", "translate_url", "query_syntax", "query_timeout_ms", "regex", "regex_max_pattern", "regex_max_candidates", "regex_budget_ms", "regex_max_steps", "regex_concurrency" };
@@ -637,6 +643,14 @@ fn build(gpa: Allocator, src: []const u8, root: *toml.Table, diag: *Diagnostic) 
                 return error.InvalidValue;
             }
             cfg.admin_options.backup_dir = try a.dupe(u8, bd);
+        }
+        if (try optBool(src, "admin", t, "backup_vectors", diag)) |b| cfg.admin_options.backup_vectors = b;
+        if (try optBool(src, "admin", t, "backup_settings", diag)) |b| cfg.admin_options.backup_settings = b;
+        if (try str(src, "admin", t, "backup_every", diag)) |every| {
+            cfg.admin_options.backup_every_seconds = if (std.mem.eql(u8, every, "off")) 0 else if (std.mem.eql(u8, every, "daily")) 86400 else if (std.mem.eql(u8, every, "weekly")) 7 * 86400 else {
+                diag.set(src, "admin.backup_every", "must be \"off\", \"daily\" or \"weekly\"", .{});
+                return error.InvalidValue;
+            };
         }
         if (try str(src, "admin", t, "zim_dir", diag)) |zd| {
             if (zd.len == 0) {

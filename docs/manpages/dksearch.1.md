@@ -233,41 +233,27 @@ Examples: dksearch check --config dksearch.toml
 
 backup
 
-Write a consistent, verified copy of `state.db` and `content.db` (the only copies of what was imported) into the directory DIR, creating it if needed. Each copy is a snapshot taken at one instant, made with SQLite's own copy mechanism, so it is safe while **serve** or **import** runs.
+Write a consistent, verified copy of `state.db` and `content.db` (the only copies of what was imported) into the directory DIR, creating it if needed. Each database copy is a snapshot taken at one instant, made with SQLite's own copy mechanism, so it is safe while **serve** or **import** runs.
 
-`state.db` is copied first and `content.db` second, so the copy of the content always contains every text the copy of the records refers to. The copies are synced to disk and checked with SQLite's integrity check before the command reports success. It never overwrites: if either destination file exists it stops before writing anything. `index.db` is not copied, because **rebuild** recreates it.
+`state.db` is copied first and `content.db` second, so the copy of the content always contains every text the copy of the records refers to. The meaning vectors (`vectors.db`) follow when there are any. The copies are synced to disk and checked with SQLite's integrity check. It never overwrites: if either database is already in DIR it stops before writing anything. `index.db` is not copied, because **rebuild** recreates it.
+
+DIR/settings then gets the configuration file, the seeds files of its sources (`seeds/NAME-FILE`) and the other files of `data_dir` (`data/`: accounts, credentials, the safe-search PIN, saved chats, projects), without databases, thumbnails or the lock. Links are not followed and files over 256 MiB are left out. The folder is readable by its owner only, since passwords and keys are in it. Not copied: the documents your sources read (keep those as you keep any files), files the configuration names that are outside `data_dir` other than seeds files, and the models of Ollama. An empty file `complete` is written last: a backup without it did not finish.
+
+`[admin] backup_vectors = false` leaves the vectors out and `backup_settings = false` the settings, for this command and the administration interface alike.
 
 Usage: dksearch backup [--config FILE] DIR
 
 Arguments: DIR, the destination directory. Use a new directory for each backup.
 
-Examples: dksearch backup --config dksearch.toml /backups/dksearch-2026-11-14
+Examples: dksearch backup --config dksearch.toml /backups/dksearch-2027-01-02
 
-help
+**From the administration interface.** With `backup_dir` set, the *Back up* card of the **Maintenance** page shows what a backup includes, about how much room it takes, what is free there and when the last one finished, and **Back up now** writes one into a new `dksearch-YYYYMMDD-HHMMSS` folder (UTC) under `backup_dir`. It is not started when there is not room for it. The options are on the **Settings** page under *Administration* and apply after a restart. With `backup_every` set to `daily` or `weekly` the running server makes one when the last finished backup is that old, trying again six hours after one that failed. Old backups are never deleted.
 
-Show help at the terminal: `dksearch --help` lists the commands and topics, `dksearch help COMMAND` (or `dksearch COMMAND --help`) explains one command, and the topics `dksearch help start`, `dksearch help config` and `dksearch help admin` give a first run, the shape of the configuration file and the steps to set up the administration interface.
-
-Usage: dksearch help [COMMAND | start | config | admin]
-
-eval
-
-Measure the ranking. JUDGMENTS is a text file with one JSON object per line, naming a query and the documents relevant to it, by URL or by document id: `{"query": "lighthouse keeper", "relevant": ["https://example.org/keeper"]}`, or with grades from 1 up, `{"query": "tides", "relevant": {"https://example.org/tides": 3, "https://example.org/moon": 1}}`.
-
-Blank lines and lines starting with `#` are skipped. Each query is run against the index as **serve** would run it, and the command prints, per query and as means, precision and recall in the first K hits, the reciprocal rank of the first relevant hit, and nDCG (with gain 2^grade-1), then lists judged documents that were outside the first K with their rank (searched to 100).
-
-A query the search cannot run (no searchable terms) is reported as failed and scores zero. Nothing is written. Use it to compare settings, such as the tokenizer, on judgments you trust; a handful of queries shows direction, not proof.
-
-Usage: dksearch eval [--config FILE] [-k N] [--language CODES] [--json] JUDGMENTS
-
-Arguments: JUDGMENTS, the file described above. **-k** is the cutoff, 1-100, default 10. **--language** is the language the reader prefers (as the browser's Accept-Language: `en`, `en,fr`; `none` for no preference), default `en`. **--json** prints one JSON object instead of the table.
-
-The search is asked as the results page asks it: pictures are left out, a page in the index twice counts once, and `[search] per_domain` applies, so the numbers say what a person would see.
-
-Examples: dksearch eval --config dksearch.toml judgments.jsonl
+**Damage check and moving to another machine.** **check** (above) verifies the databases and every stored text. To move, make a backup, set up the new machine with the same paths for your documents, put your configuration file from `settings/` and the files of `settings/data/` back, and run **restore**.
 
 restore
 
-Recreate `state.db` and `content.db` in `data_dir` from a backup directory DIR made by **backup**, then rebuild the search index from them. The backup is checked first (SQLite integrity and every text against its record) and nothing is written if it is damaged.
+Recreate `state.db` and `content.db` (and `vectors.db`, if the backup has one and there is none yet) in `data_dir` from a backup directory DIR made by **backup**, then rebuild the search index from them. The files under `settings/` are not put back for you: copy what you need. The backup is checked first (SQLite integrity and every text against its record) and nothing is written if it is damaged.
 
 It never overwrites: if `state.db`, `content.db` or `index.db` already exists in `data_dir` it stops before writing anything, so move the old files away or point `data_dir` at an empty directory.
 
@@ -460,7 +446,10 @@ Configuration keys
 | admin.session_idle_minutes | Integer | 30 | A sign-in session ends after this much inactivity, 1-1440. |
 | admin.session_max_hours | Integer | 8 | A sign-in session ends this long after it began, however active, 1-168. |
 | admin.actions | Boolean | false | Let the administration interface start and cancel imports of configured sources, run the maintenance operations check, backup and remove-source (never rebuild or restore, which replace files the server is using), and add, edit, enable, disable and delete sources by rewriting the `[[source]]` tables of the configuration file (the server must have been started with `--config`; the file is validated as a whole first, the previous version is kept as `FILE.bak`, and the change takes effect at once without a restart). Off: the interface is strictly read-only. |
-| admin.backup_dir | String | none | A folder you control where the administration interface may write backups (a new `dksearch-DATE` subfolder per backup, holding `state.db`, `content.db` and, when there are meaning vectors, `vectors.db`). Unset: backups from the interface are off (the `backup` command works regardless). The interface never writes anywhere else, and there is no way to give it another path. |
+| admin.backup_dir | String | none | A folder you control where the administration interface may write backups (a new `dksearch-DATE` subfolder per backup; see **backup**). Unset: backups from the interface are off (the `backup` command works regardless). The interface never writes anywhere else, and there is no way to give it another path. |
+| admin.backup_vectors | Boolean | true | Backups include `vectors.db`. |
+| admin.backup_settings | Boolean | true | Backups include the configuration, seeds files and the other files of `data_dir`. |
+| admin.backup_every | String | "off" | `"daily"` or `"weekly"`: the server makes a backup by itself into `backup_dir`. |
 | admin.zim_dir | String | none | A folder you control where the administration interface may download ZIM files from the Kiwix library (ZIM files page: search, confirm, download; verified against the library's SHA-256 before it gets its name; interrupted downloads continue). Unset: downloads are off. Needs `admin.actions`. Add the file afterwards as a source of kind `zim`. Before a download the page shows the free space in the folder, and a file that does not fit (its size, less what is already fetched, plus 256 MiB to spare) is refused with the numbers. When the file is verified and the server has a configuration file it can edit, the file is added as a `zim` source named after it (`wikipedia_en_all_maxi_2026-01.zim` becomes `wikipedia-en-all-maxi`, numbered if taken) and applies at once; importing it is still a separate step you start. |
 
 
