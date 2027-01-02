@@ -49,6 +49,20 @@ pub fn formatOf(path: []const u8) ?Format {
     return null;
 }
 
+/// An MPEG transport stream, as saved from streamed video. It shares the ending `.ts` with TypeScript,
+/// so it is known by its content (`isTransportStream`) and is not in the table of endings.
+pub const transport_stream: Format = .{ .ext = "ts", .content_type = "video/mp2t", .kind = .video };
+
+const packet_bytes = 188;
+/// How much of the start of a file `isTransportStream` needs.
+pub const transport_head_bytes = 3 * packet_bytes;
+
+/// Whether `head` starts like a transport stream: the sync byte at the start of three packets in a row.
+pub fn isTransportStream(head: []const u8) bool {
+    if (head.len < transport_head_bytes) return false;
+    return head[0] == 0x47 and head[packet_bytes] == 0x47 and head[2 * packet_bytes] == 0x47;
+}
+
 pub const sidecar_exts = [_][]const u8{ "srt", "vtt", "lrc" };
 
 pub fn isSidecar(path: []const u8) bool {
@@ -283,6 +297,14 @@ test "formats by extension" {
     try testing.expect(formatOf("x.mp4").?.kind == .video);
     try testing.expect(formatOf("x.txt") == null);
     try testing.expect(formatOf("noext") == null);
+    try testing.expect(formatOf("clip.ts") == null); // by content only
+
+    var head: [transport_head_bytes]u8 = @splat(0xff);
+    for (0..3) |i| head[i * packet_bytes] = 0x47;
+    try testing.expect(isTransportStream(&head));
+    try testing.expect(!isTransportStream(head[0 .. head.len - 1]));
+    head[packet_bytes] = 'x';
+    try testing.expect(!isTransportStream(&head));
     try testing.expect(isSidecar("a/b.SRT"));
     try testing.expect(!isSidecar("a/b.mp3"));
 }

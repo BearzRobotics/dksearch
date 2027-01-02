@@ -629,7 +629,7 @@ A spreadsheet's text is its sheet names, then each row on a line with the cells 
 
 HTML files with `html = true`: the page's text, with scripts, styles and markup dropped, and its `<title>` as the document title. Files must be valid UTF-8 (a page in another encoding is refused), at most `max_file_bytes`.
 
-Audio and video with `media = true`: files ending in `mp3`, `m4a`, `m4b`, `aac`, `ogg`, `oga`, `opus`, `flac`, `wav`, `wma`, `mp4`, `m4v`, `mkv`, `webm`, `mov` or `avi` become documents whose text is what **ffprobe** reports: title (else the file name), artist, album artist, album, composer, genre, date, track, comment, and the kind and duration, plus a lyrics tag if the file has one.
+Audio and video with `media = true`: files ending in `mp3`, `m4a`, `m4b`, `aac`, `ogg`, `oga`, `opus`, `flac`, `wav`, `wma`, `mp4`, `m4v`, `mkv`, `webm`, `mov` or `avi` (and `ts`, when the file holds an MPEG transport stream rather than TypeScript) become documents whose text is what **ffprobe** reports: title (else the file name), artist, album artist, album, composer, genre, date, track, comment, and the kind and duration, plus a lyrics tag if the file has one.
 
 The same values are kept as fields, so `meta.artist:davis`, `meta.genre:jazz`, `type:audio` or `type:video` narrow a search, and `size:` is the size of the media file.
 

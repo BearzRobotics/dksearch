@@ -855,7 +855,7 @@ pub const FilesConnector = struct {
         const st = dir.statFile(io, rel, .{ .follow_symlinks = false }) catch return .refused;
         if (st.kind != .file) return .refused; // replaced by a link or directory since listing
         if (hasExtension(rel, ".pdf")) return self.readPdf(arena, io, st, base_abs, rel);
-        if (self.media) if (avmeta.formatOf(rel)) |fmt| return self.readMedia(arena, io, dir, st, base_abs, rel, fmt);
+        if (self.media) if (mediaFormat(io, dir, rel)) |fmt| return self.readMedia(arena, io, dir, st, base_abs, rel, fmt);
         if (self.images) if (imageFormat(rel)) |fmt| return readImageImpl(self, arena, io, dir, st, base_abs, rel, fmt);
         if (self.office) if (officetext.kindOf(rel)) |office_kind| return readOfficeImpl(self, arena, io, dir, st, base_abs, rel, office_kind);
         if (self.office) if (ebooks.kindOf(rel)) |book_kind| return readBookImpl(self, arena, io, dir, st, base_abs, rel, book_kind);
@@ -1650,7 +1650,7 @@ fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.A
             },
             .file => {
                 const wanted = hasExtension(entry.path, ".txt") or hasExtension(entry.path, ".md") or
-                    (pdf and hasExtension(entry.path, ".pdf")) or (media and avmeta.formatOf(entry.path) != null) or
+                    (pdf and hasExtension(entry.path, ".pdf")) or (media and mediaFormat(io, dir, entry.path) != null) or
                     (want.office and (officetext.kindOf(entry.path) != null or ebooks.kindOf(entry.path) != null)) or
                     (want.code and codeLanguage(entry.path) != null) or (want.images and imageFormat(entry.path) != null) or
                     (want.html and (hasExtension(entry.path, ".html") or hasExtension(entry.path, ".htm")));
@@ -1669,6 +1669,15 @@ fn collect(arena: Allocator, io: Io, dir: Io.Dir, want: Wanted, sidecars: *std.A
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
+}
+
+/// The audio or video format of a file: by its ending, or, for `.ts`, by what it starts with.
+fn mediaFormat(io: Io, dir: Io.Dir, rel: []const u8) ?avmeta.Format {
+    if (avmeta.formatOf(rel)) |f| return f;
+    if (!hasExtension(rel, ".ts")) return null;
+    var head: [avmeta.transport_head_bytes]u8 = undefined;
+    const got = dir.readFile(io, rel, &head) catch return null;
+    return if (avmeta.isTransportStream(got)) avmeta.transport_stream else null;
 }
 
 fn hasExtension(path: []const u8, ext: []const u8) bool {
@@ -2325,6 +2334,18 @@ test "media = true: audio is found by its name, with its subtitle or lyrics text
     try testing.expectEqualStrings("audio", page.hits[0].kind.?);
     try testing.expectEqualStrings("audio/wav", page.hits[0].content_type.?);
     try testing.expectEqual(@as(?u64, wav.len), page.hits[0].size); // the file's size, not the text's
+}
+
+test "media = true: a .ts file is video when it holds a transport stream, and left alone when it is TypeScript" {
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var head: [avmeta.transport_head_bytes]u8 = @splat(0);
+    for (0..3) |i| head[i * 188] = 0x47;
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "clip.ts", .data = &head });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "tool.ts", .data = "export const lamp = 1;\n" });
+    try testing.expectEqualStrings("video/mp2t", mediaFormat(testing.io, tmp.dir, "clip.ts").?.content_type);
+    try testing.expect(mediaFormat(testing.io, tmp.dir, "tool.ts") == null);
+    try testing.expect(mediaFormat(testing.io, tmp.dir, "missing.ts") == null);
 }
 
 test "code = true: source and configuration files are indexed with their language, generated directories are not" {
