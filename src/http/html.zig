@@ -1317,16 +1317,17 @@ fn writeForm(w: *Writer, f: Form) Writer.Error!void {
     }
     if (f.semantic_offered) try w.print("<label class=\"check\"><input type=\"checkbox\" name=\"semantic\" value=\"1\"{s}> Also search by meaning (AI)</label>", .{if (f.semantic_checked) " checked" else ""});
     if (f.answers_offered) try w.print("<label class=\"check\"><input type=\"checkbox\" name=\"answer\" value=\"1\"{s}> Also write an answer with the local AI model (slower)</label>", .{if (f.answer_checked) " checked" else ""});
-    try w.writeAll("<label>Order <select name=\"sort\">");
-    const orders = [_][2][]const u8{ .{ "", "Best match" }, .{ "newest", "Newest" }, .{ "oldest", "Oldest" }, .{ "largest", "Largest" }, .{ "smallest", "Smallest" }, .{ "title", "Title" } };
-    for (orders) |o| {
-        try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ o[0], if (std.mem.eql(u8, o[0], f.sort)) " selected" else "", o[1] });
-    }
-    try w.writeAll("</select></label>");
     try w.writeAll("<label>Excerpts <select name=\"snippets\">");
     for ([_]u8{ 1, 2, 3, 5 }) |n| try w.print("<option value=\"{d}\"{s}>{d}</option>", .{ n, if (n == f.snippets) " selected" else "", n });
     try w.writeAll("</select></label>");
     try w.writeAll("</details>");
+    // Beside the Filters switch, not inside it, so the order can be changed without opening the filters.
+    try w.writeAll("<select class=\"order\" name=\"sort\" aria-label=\"Order of results\" title=\"Order of results\">");
+    const orders = [_][2][]const u8{ .{ "", "Best match" }, .{ "newest", "Newest" }, .{ "oldest", "Oldest" }, .{ "largest", "Largest" }, .{ "smallest", "Smallest" }, .{ "title", "Title" } };
+    for (orders) |o| {
+        try w.print("<option value=\"{s}\"{s}>{s}</option>", .{ o[0], if (std.mem.eql(u8, o[0], f.sort)) " selected" else "", o[1] });
+    }
+    try w.writeAll("</select>");
     try writeSafeNote(w, f.safe_note);
     try w.writeAll("</div></form>\n");
     try writeSafeForms(w, f.safe_note, f.back);

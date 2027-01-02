@@ -531,3 +531,14 @@
     });
   });
 })();
+
+// Choosing another order on a results page searches again at once. Without this script the Search button applies it.
+(function () {
+  var order = document.querySelector("form.search select.order");
+  if (!order || document.body.classList.contains("home") || !order.form.requestSubmit) return;
+  order.addEventListener("change", function () {
+    var q = order.form.querySelector('[name="q"]');
+    // The Search button is named as the sender: it carries the search type.
+    if (q && q.value.trim()) order.form.requestSubmit(order.form.querySelector('button[type="submit"]'));
+  });
+})();

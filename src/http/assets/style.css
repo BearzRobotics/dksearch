@@ -395,6 +395,8 @@ form.zimfilter select, form.zimfilter input[type=search], form.zimfilter input[t
 /* The safe-search state sits on the line of the Filters switch, at the right. */
 form.search .filterrow { flex-basis: 100%; position: relative; margin: 1.4rem 0 0.6rem; }
 .filterrow details { margin: 0; }
+/* The order sits on the line of the Filters switch, just right of it. */
+.filterrow .order { position: absolute; top: -0.15rem; left: 4.2rem; font: inherit; font-size: 0.9rem; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 0.3rem; padding: 0.15rem 0.4rem; cursor: pointer; }
 .filterrow .safenote { position: absolute; top: 0; right: 0; line-height: 1.2; display: flex; gap: 0.5rem; align-items: center; min-height: 1.6rem; }
 .filterrow .safenote input[type=password] { width: 4.5rem; padding: 0.15rem 0.35rem; }
 .filterrow .safenote button { padding: 0.15rem 0.6rem; }
