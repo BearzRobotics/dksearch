@@ -68,6 +68,7 @@ pub const answer = @import("answer.zig");
 pub const attachments = @import("attachments.zig");
 pub const profile = @import("profile.zig");
 pub const catalog = @import("catalog.zig");
+pub const movedocs = @import("movedocs.zig");
 pub const works = @import("works.zig");
 pub const accounts = @import("accounts.zig");
 pub const chats = @import("chats.zig");
@@ -122,6 +123,7 @@ pub const jobs = @import("jobs.zig");
 
 test {
     _ = config;
+    _ = movedocs;
     _ = material;
     _ = document;
     _ = connector;

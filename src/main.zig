@@ -336,6 +336,37 @@ fn run(init: std.process.Init) u8 {
         return if (eq(first, "embed")) embedCmd(io, gpa, config_path) else if (eq(first, "embed")) embedCmd(io, gpa, config_path) else rebuildCmd(io, gpa, config_path);
     }
 
+    if (eq(first, "move")) {
+        var config_path: ?[]const u8 = null;
+        var from: ?[]const u8 = null;
+        var to: [max_move_destinations][]const u8 = undefined;
+        var n: usize = 0;
+        var yes = false;
+        while (args.next()) |a| {
+            if (eq(a, "--config")) {
+                config_path = args.next() orelse return usageError(io, "--config needs a FILE");
+            } else if (std.mem.startsWith(u8, a, "--config=")) {
+                config_path = a["--config=".len..];
+            } else if (eq(a, "--to")) {
+                if (n == to.len) return usageError(io, "move takes at most 64 --to sources");
+                to[n] = args.next() orelse return usageError(io, "--to needs a SOURCE");
+                n += 1;
+            } else if (eq(a, "--yes")) {
+                yes = true;
+            } else if (std.mem.startsWith(u8, a, "-")) {
+                err(io, "unknown option for move: {s}", .{a});
+                return exit_usage;
+            } else if (from == null) {
+                from = a;
+            } else {
+                return usageError(io, "move takes one SOURCE");
+            }
+        }
+        if (config_path == null) return usageError(io, "move needs --config FILE");
+        if (n == 0) return usageError(io, "move needs at least one --to SOURCE");
+        return moveCmd(io, gpa, config_path.?, from orelse return usageError(io, "move needs a SOURCE name"), to[0..n], yes);
+    }
+
     if (eq(first, "remove")) {
         var config_path: ?[]const u8 = null;
         var source: ?[]const u8 = null;
@@ -2683,6 +2714,78 @@ fn removeCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, source: []
     };
     if (r.removed > 0) dk.sourcestore.forgetValidators(io, cfg.sources, source);
     out(io, "{s}: removed {d} of {d} document{s}{s}\n", .{ source, r.removed, n, if (n == 1) "" else "s", if (r.complete) "" else " (stopped early; run again to finish)" });
+    return if (r.complete) exit_ok else exit_failure;
+}
+
+const max_move_destinations = 64;
+
+/// `dksearch move`: hands a crawl source's documents to other crawl sources, each page to the one whose seeds file
+/// lists the closest starting address, without fetching anything. Without --yes it only counts them.
+fn moveCmd(io: Io, gpa: std.mem.Allocator, config_path: []const u8, from: []const u8, to: []const []const u8, yes: bool) u8 {
+    var diag: dk.config.Diagnostic = .{};
+    var cfg = loadAndValidate(gpa, io, config_path, &diag) catch |e| return configFailure(io, e, &diag);
+    defer cfg.deinit();
+    if (!prepareDataDir(io, cfg.data_dir)) return exit_io;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const la = arena_state.allocator();
+    const dests = la.alloc(dk.movedocs.Destination, to.len) catch return exit_io;
+    for (to, dests, 0..) |name, *d, i| {
+        if (eq(name, from)) return usageError(io, "--to cannot name the source the documents come from");
+        for (to[0..i]) |earlier| if (eq(name, earlier)) return usageError(io, "--to names a source twice");
+        const source = for (cfg.sources) |s| {
+            if (eq(s.name, name)) break s;
+        } else {
+            err(io, "no source named \"{s}\" in {s}", .{ name, config_path });
+            return exit_usage;
+        };
+        const file = source.optionString("seeds_file") orelse "";
+        if (!eq(source.kind, "crawl") or file.len == 0 or std.mem.endsWith(u8, file, ".toml")) {
+            err(io, "source \"{s}\" is not a crawl source with a plain seeds_file", .{name});
+            return exit_usage;
+        }
+        d.* = .{ .name = name, .seeds = Io.Dir.cwd().readFileAlloc(io, file, la, .limited(4 * 1024 * 1024)) catch |e| {
+            err(io, "cannot read the seeds file {s}: {t}", .{ file, e });
+            return exit_io;
+        } };
+    }
+
+    const paths = Paths.make(la, cfg.data_dir) catch return exit_io;
+    const lock = lockWriters(io, cfg.data_dir, "move") orelse return exit_io;
+    defer lock.release(io);
+    var state = openState(io, gpa, paths.state) orelse return exit_io;
+    defer state.close();
+    state.recoverJobs() catch {};
+    var content = openContent(io, gpa, paths.content) orelse return exit_io;
+    defer content.close();
+    var index = openIndex(io, paths.index, &cfg, false) orelse return exit_io;
+    defer index.close();
+    const vec_path = std.fmt.allocPrintSentinel(la, "{s}/vectors.db", .{cfg.data_dir}, 0) catch return exit_io;
+    var vectors: ?dk.embed.Store = null;
+    if (Io.Dir.cwd().access(io, vec_path, .{})) |_| {
+        vectors = dk.embed.Store.open(vec_path) catch |e| {
+            err(io, "cannot open {s}: {t}", .{ vec_path, e });
+            return exit_io;
+        };
+    } else |e| if (e != error.FileNotFound) {
+        err(io, "cannot open {s}: {t}", .{ vec_path, e });
+        return exit_io;
+    }
+    defer if (vectors) |*v| v.close();
+
+    installSignalHandlers(onImportSignal);
+    const r = dk.movedocs.run(la, .{ .state = state.db, .content = content.db, .index = index.db, .vectors = if (vectors) |v| v.db else null }, from, dests, yes, &import_control) catch |e| {
+        err(io, "move failed: {t}. Run it again to finish", .{e});
+        return exit_io;
+    };
+    var total: u64 = 0;
+    for (to, r.moved) |name, count| {
+        out(io, "{s}: {d}\n", .{ name, count });
+        total += count;
+    }
+    out(io, "{d} of {d} documents of \"{s}\" {s}; {d} stay because no seeds file lists their site, {d} because the destination has them already\n", .{ total, r.seen, from, if (yes) "moved" else "would move", r.unmatched, r.duplicate });
+    if (!yes) out(io, "Nothing was changed; run again with --yes to move them\n", .{});
+    if (!r.complete) out(io, "stopped early; run again to finish\n", .{});
     return if (r.complete) exit_ok else exit_failure;
 }
 

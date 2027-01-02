@@ -11,6 +11,7 @@ dksearch - self-hosted search engine: import documents, serve a search index ove
     dksearch import --config FILE (SOURCE | --all) [--prune] [--reread]
 
     dksearch remove --config FILE (SOURCE | --blocked) [--yes]
+    dksearch move --config FILE SOURCE --to SOURCE [--to SOURCE...] [--yes]
 
     dksearch rebuild [--config FILE]
     dksearch test-source --config FILE SOURCE
@@ -179,6 +180,18 @@ Usage: dksearch remove --config FILE SOURCE [--yes]
 Arguments: SOURCE, the name the documents were imported under. **--config** is required because it names the data directory. **--yes** performs the removal.
 
 Examples: dksearch remove --config dksearch.toml old-notes --yes
+
+move
+
+Hand a crawl source's documents to other crawl sources without fetching them again, for instance to split one large crawl into several by subject. Give the new sources their seeds files and add them to the configuration first. Each page goes to the **--to** source whose `seeds_file` lists the closest starting address: the same site (`www.` aside), then the most leading parts of the path in common, then the shorter starting address, then the order the sources are named in. A page whose site no destination lists stays where it is, as does one the destination already holds. Because a document's id is made from its source's name and address, the id is rewritten in the records, the retained text, the index and the vectors; the next crawl of the destination then finds the page unchanged rather than storing it twice. Thumbnails are made again when next shown.
+
+Stop **serve** first, since **move** needs the write lock. Without **--yes** nothing is changed: it reports how many documents each destination would get. It works in batches and can be interrupted (SIGINT); run it again to finish. To undo it, move the documents back with a seeds file for the old source, or restore a backup.
+
+Usage: dksearch move --config FILE SOURCE --to SOURCE [--to SOURCE...] [--yes]
+
+Arguments: SOURCE, the name the documents are under now; it need not be configured. **--to**, a configured crawl source with a plain-text `seeds_file` (up to 64). **--config** is required. **--yes** performs the move.
+
+Examples: dksearch move --config dksearch.toml bookmarks --to law --to science
 
 test-source
 
