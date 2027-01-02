@@ -4586,7 +4586,7 @@ fn writeSources(app: *App, arena: Allocator, w: *Io.Writer, snap: App.Snapshot, 
     if (snap.sources.len == 0) {
         try w.writeAll("<p>No sources are configured. dksearch works without them; a source tells it what to index.</p>\n");
     } else {
-        try w.writeAll("<div class=\"tablewrap\"><table class=\"data\"><thead><tr><th>Name</th><th>Kind</th><th>Where from</th><th>Documents</th><th>State</th>");
+        try w.writeAll("<div class=\"tablewrap\"><table class=\"data\" id=\"sourcelist\"><thead><tr><th>Name</th><th>Kind</th><th>Where from</th><th>Documents</th><th>State</th>");
         if (editable) try w.writeAll("<th></th>");
         try w.writeAll("</tr></thead><tbody>\n");
         for (snap.sources, 0..) |s, i| {

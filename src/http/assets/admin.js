@@ -148,3 +148,49 @@ document.addEventListener("change", function (e) {
     form.elements.type.value = "helper";
   }
 });
+
+// A search box and a kind filter above the list of sources. Without this script the whole list is shown.
+(function () {
+  var table = document.getElementById("sourcelist");
+  if (!table || !table.tBodies.length) return;
+  var rows = Array.prototype.slice.call(table.tBodies[0].rows);
+  var bar = document.createElement("p"), box = document.createElement("input"), pick = document.createElement("select"), count = document.createElement("span");
+  box.type = "search";
+  box.placeholder = "Search sources";
+  box.setAttribute("aria-label", "Search sources by name, kind, place or state");
+  pick.setAttribute("aria-label", "Kind of source");
+  count.className = "muted small";
+  count.setAttribute("aria-live", "polite");
+  function add(value, label) {
+    var o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
+    pick.appendChild(o);
+  }
+  add("", "All kinds");
+  rows.map(function (r) { return r.cells[1].textContent; })
+    .filter(function (k, i, all) { return all.indexOf(k) === i; })
+    .sort()
+    .forEach(function (k) { add(k, k); });
+  // Name, kind, where from, documents and state: not the buttons, or "test" would match every row.
+  var texts = rows.map(function (r) {
+    return Array.prototype.slice.call(r.cells, 0, 5).map(function (c) { return c.textContent; }).join(" ").toLowerCase();
+  });
+  function apply() {
+    var words = box.value.toLowerCase().split(/\s+/).filter(Boolean), shown = 0;
+    rows.forEach(function (r, i) {
+      var ok = (!pick.value || r.cells[1].textContent === pick.value) && words.every(function (w) { return texts[i].indexOf(w) >= 0; });
+      r.hidden = !ok;
+      if (ok) shown++;
+    });
+    count.textContent = shown === rows.length ? rows.length + " sources" : shown + " of " + rows.length + " sources";
+  }
+  box.addEventListener("input", apply);
+  pick.addEventListener("change", apply);
+  [box, pick, count].forEach(function (e) {
+    bar.appendChild(e);
+    bar.appendChild(document.createTextNode(" "));
+  });
+  table.parentNode.parentNode.insertBefore(bar, table.parentNode);
+  apply();
+})();
